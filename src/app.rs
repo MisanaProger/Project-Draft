@@ -165,8 +165,8 @@ impl Tool {
             Tool::Dimension => "Размер в проекции: отрезок → длина проекции; две точки или точка и прямая → \
                                 расстояние; две прямые → угол",
             Tool::Coincident => "Совпадение проекций двух точек или принадлежность проекции точки проекции прямой",
-            Tool::Parallel => "Параллельность проекций двух прямых",
-            Tool::Perp => "Перпендикулярность проекций двух прямых",
+            Tool::Parallel => "Параллельность проекций двух прямых или прямой и прямой через две точки; ось доп. плоскости ∥ прямой",
+            Tool::Perp => "Перпендикулярность проекций двух прямых или прямой и прямой через две точки; ось доп. плоскости ⊥ прямой",
             Tool::Horizontal => "Проекция прямой (или двух точек) параллельна оси эпюра",
             Tool::Vertical => "Проекция прямой (или двух точек) по линии связи — перпендикулярна оси",
             Tool::Equal => "Равенство длин проекций двух отрезков",
@@ -330,6 +330,8 @@ struct Form {
     xyz: [f64; 3],
     /// Выбранные объекты (для построений — по слотам, для ограничений — по порядку).
     slots: Vec<Id>,
+    /// Поле эпюра, в котором выбран каждый объект из `slots` (для ограничений).
+    slot_projs: Vec<Option<Proj>>,
     axis: Option<Axis>,
     level: f64,
     proj: Option<ProjKind>,
@@ -391,6 +393,7 @@ impl Form {
 
     fn reset_input(&mut self) {
         self.slots.clear();
+        self.slot_projs.clear();
         self.pending = None;
         self.cproj = None;
         self.aux_first = None;
@@ -505,7 +508,22 @@ impl Form {
                 [Linear, Point] => Step::Done(CKind::Coincident { a: id(1), b: id(0) }),
                 _ => Step::Err("Нужны точка и точка/прямая".into()),
             },
-            Tool::Parallel | Tool::Perp | Tool::Equal => match kinds[..] {
+            Tool::Parallel | Tool::Perp => {
+                let perp = self.tool == Tool::Perp;
+                match kinds[..] {
+                    [] | [_] | [Linear, Point] | [Point, Linear] | [Point, Point] => Step::Wait,
+                    [Linear, Linear] => Step::Done(if perp {
+                        CKind::Perp { a: id(0), b: id(1) }
+                    } else {
+                        CKind::Parallel { a: id(0), b: id(1) }
+                    }),
+                    [Linear, Point, Point] => Step::Done(CKind::DirPts { line: id(0), p: id(1), q: id(2), perp }),
+                    [Point, Linear, Point] => Step::Done(CKind::DirPts { line: id(1), p: id(0), q: id(2), perp }),
+                    [Point, Point, Linear] => Step::Done(CKind::DirPts { line: id(2), p: id(0), q: id(1), perp }),
+                    _ => Step::Err("Укажите две прямые или прямую и две точки".into()),
+                }
+            }
+            Tool::Equal => match kinds[..] {
                 [] | [Linear] => Step::Wait,
                 [Linear, Linear] => Step::Done(match self.tool {
                     Tool::Parallel => CKind::Parallel { a: id(0), b: id(1) },
@@ -590,6 +608,10 @@ impl Form {
                 ),
                 _ => String::new(),
             },
+            Tool::Parallel | Tool::Perp if !self.slots.is_empty() => format!(
+                "{}: укажите вторую прямую или две точки{pr} (прямая через них) — объекты из одного поля.",
+                self.tool.title()
+            ),
             t if t.is_constraint() => {
                 if self.slots.is_empty() {
                     format!("{}: щёлкните проекцию объекта на эпюре.", t.title())
@@ -697,7 +719,8 @@ fn constraint_icon(k: &CKind) -> Icon {
         CKind::Fix { .. } => Icon::Fix,
         CKind::Coincident { .. } => Icon::Coincident,
         CKind::Parallel { .. } => Icon::Parallel,
-        CKind::Perp { .. } => Icon::Perp,
+        CKind::Perp { .. } | CKind::DirPts { perp: true, .. } => Icon::Perp,
+        CKind::DirPts { .. } => Icon::Parallel,
         CKind::Horizontal { .. } => Icon::Horizontal,
         CKind::Vertical { .. } => Icon::Vertical,
         CKind::Equal { .. } => Icon::Equal,
@@ -778,9 +801,8 @@ impl DgApp {
         }
         if t.is_constraint() && !self.sel.is_empty() {
             let sel = std::mem::take(&mut self.sel);
-            let ids: Vec<Id> = sel.iter().map(|s| s.0).collect();
             self.set_tool(t);
-            if self.try_aux_align(t, &ids) {
+            if self.try_aux_align(t, &sel) {
                 if self.form.slots.is_empty() {
                     let msg = self.form.message.take();
                     self.set_tool(Tool::Select);
@@ -1054,61 +1076,115 @@ impl DgApp {
     }
 
     /// ∥/⊥ между осью дополнительной плоскости и проекцией прямой.
-    /// Возвращает `true`, если выбор относится к доп. плоскости (обработан здесь).
-    fn try_aux_align(&mut self, tool: Tool, ids: &[Id]) -> bool {
+    /// ∥/⊥ между осью дополнительной плоскости и проекцией прямой (или прямой
+    /// через проекции двух точек). Возвращает `true`, если выбор относится к доп.
+    /// плоскости (обработан здесь).
+    fn try_aux_align(&mut self, tool: Tool, picks: &[(Id, Option<Proj>)]) -> bool {
         let is_aux = |s: &Scene, id: Id| s.get(id).is_some_and(|o| matches!(o.def, Def::AuxProj { .. }));
-        let Some(&aux) = ids.iter().find(|&&id| is_aux(&self.scene, id)) else { return false };
+        let Some(&(aux, aux_pr)) = picks.iter().find(|p| is_aux(&self.scene, p.0)) else { return false };
         self.form.reset_input();
         if !matches!(tool, Tool::Parallel | Tool::Perp) {
             self.form.message =
                 Some((false, "К оси доп. плоскости применимы только параллельность и перпендикулярность".into()));
             return true;
         }
-        let others: Vec<Id> = ids.iter().copied().filter(|&id| id != aux).collect();
         let g = self.scene.evaluate();
-        let linear = |id: Id| matches!(g.get(&id), Some(Geo::Segment(..) | Geo::Line(_)));
-        let Some(&line) = others.first() else {
-            // ждём вторым щелчком прямую
-            self.form.slots = vec![aux];
-            self.form.cproj = None;
-            self.form.message = Some((true, "Теперь щёлкните прямую или отрезок".into()));
+        let Some(Geo::Aux(ag)) = g.get(&aux) else {
+            self.form.message = Some((false, "Плоскость не определена".into()));
             return true;
         };
-        if others.len() > 1 || !linear(line) {
-            self.form.message = Some((false, "Ось доп. плоскости можно связать только с прямой или отрезком".into()));
+        let ag = **ag;
+        let others: Vec<(Id, Option<Proj>)> = picks.iter().copied().filter(|p| p.0 != aux).collect();
+        if others.iter().any(|p| p.0 == aux || is_aux(&self.scene, p.0)) {
+            self.form.message = Some((false, "Укажите одну доп. плоскость и прямую (или две точки)".into()));
             return true;
         }
-        if self.scene.dependents(aux).contains(&line) || line == aux {
-            self.form.message = Some((false, "Прямая построена на этой плоскости — связь создала бы цикл".into()));
+        // для П₄ от основной плоскости — проекции берутся в поле этой плоскости
+        if ag.parent.is_none()
+            && let Some((_, Some(pr))) = others.iter().find(|p| p.1.is_some_and(|pr| pr != ag.base))
+        {
+            let an = o_name(&self.scene, aux);
+            self.form.message = Some((
+                false,
+                format!(
+                    "Ось {an} лежит в поле {} — укажите проекции там, а не в поле {}",
+                    ag.base.name(),
+                    pr.name()
+                ),
+            ));
+            return true;
+        }
+        let kind = |id: Id| self.scene.get(id).map(|o| o.def.kind());
+        let wait = |me: &mut Self, msg: &str| {
+            me.form.slots = picks.iter().map(|p| p.0).collect();
+            me.form.slot_projs = picks.iter().map(|p| p.1).collect();
+            me.form.cproj = aux_pr;
+            me.form.message = Some((true, msg.into()));
+        };
+        let (line, to) = match others.iter().map(|p| kind(p.0)).collect::<Vec<_>>()[..] {
+            [] => {
+                wait(self, "Теперь щёлкните прямую (отрезок) или две точки");
+                return true;
+            }
+            [Some(Kind::Point)] => {
+                wait(self, "Щёлкните вторую точку");
+                return true;
+            }
+            [Some(Kind::Linear)] => (others[0].0, None),
+            [Some(Kind::Point), Some(Kind::Point)] => (others[0].0, Some(others[1].0)),
+            _ => {
+                self.form.message =
+                    Some((false, "Ось доп. плоскости связывается с прямой (отрезком) или двумя точками".into()));
+                return true;
+            }
+        };
+        let deps = self.scene.dependents(aux);
+        if deps.contains(&line) || to.is_some_and(|t| deps.contains(&t)) {
+            self.form.message = Some((false, "Объект построен на этой плоскости — связь создала бы цикл".into()));
             return true;
         }
         let perp = tool == Tool::Perp;
+        let mut al = AuxAlign { line, to, perp, flip: false };
+        let Some((mut du, mut dv)) = align_dir(&al, &ag.base_frame, &g) else {
+            self.form.message = Some((
+                false,
+                if to.is_some() {
+                    "Проекции точек совпадают — направление не определено".into()
+                } else {
+                    "Прямая проецируется в точку — направление не определено".into()
+                },
+            ));
+            return true;
+        };
+        if perp {
+            (du, dv) = (-dv, du);
+        }
+        // ось сохраняет своё направление (а новые проекции — свою сторону)
+        let (o0, o1) = (ag.base_frame.st(ag.frame.o3), ag.base_frame.st(ag.frame.o3 + ag.frame.eu));
+        al.flip = du * (o1.0 - o0.0) + dv * (o1.1 - o0.1) < 0.0;
         let old = self.scene.objects.clone();
-        // прямая должна вычисляться раньше плоскости: переносим плоскость и всё зависящее от неё в конец
-        let ai = self.scene.objects.iter().position(|o| o.id == aux);
-        let li = self.scene.objects.iter().position(|o| o.id == line);
-        if let (Some(ai), Some(li)) = (ai, li)
-            && li > ai
-        {
-            let mut moved = vec![aux];
-            moved.extend(self.scene.dependents(aux));
+        // прямая и точки должны вычисляться раньше плоскости: переносим плоскость
+        // и всё зависящее от неё в конец
+        let pos = |s: &Scene, id: Id| s.objects.iter().position(|o| o.id == id);
+        let ai = pos(&self.scene, aux).unwrap_or(0);
+        if al.refs().iter().any(|r| pos(&self.scene, *r).is_some_and(|i| i > ai)) {
             let (mv, keep): (Vec<Object>, Vec<Object>) =
-                self.scene.objects.drain(..).partition(|o| moved.contains(&o.id));
+                self.scene.objects.drain(..).partition(|o| deps.contains(&o.id));
             self.scene.objects = keep;
             self.scene.objects.extend(mv);
         }
         if let Some(Object { def: Def::AuxProj { align, .. }, .. }) = self.scene.get_mut(aux) {
-            *align = Some(AuxAlign { line, perp });
+            *align = Some(al);
         }
         let g = self.scene.evaluate();
         if !matches!(g.get(&aux), Some(Geo::Aux(_))) {
             self.scene.objects = old;
-            self.form.message = Some((false, "Не удалось выровнять ось по этой прямой".into()));
+            self.form.message = Some((false, "Не удалось выровнять ось".into()));
             return true;
         }
-        let an = self.scene.get(aux).map(|o| o.name.clone()).unwrap_or_default();
-        let ln = self.scene.get(line).map(|o| o.name.clone()).unwrap_or_default();
-        self.form.message = Some((true, format!("Ось {an} {} {ln}", if perp { "⊥" } else { "∥" })));
+        let an = o_name(&self.scene, aux);
+        self.form.message =
+            Some((true, format!("Ось {an} {} {}", if perp { "⊥" } else { "∥" }, align_name(&self.scene, &al, None))));
         self.dirty = true;
         true
     }
@@ -1154,9 +1230,15 @@ impl DgApp {
             if self.form.slots.contains(&id) {
                 return;
             }
-            let mut ids = self.form.slots.clone();
-            ids.push(id);
-            if self.try_aux_align(tool, &ids) {
+            let mut picks: Vec<(Id, Option<Proj>)> = self
+                .form
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (*id, self.form.slot_projs.get(i).copied().flatten()))
+                .collect();
+            picks.push((id, proj));
+            if self.try_aux_align(tool, &picks) {
                 return;
             }
             let Some(pr) = proj else {
@@ -1184,6 +1266,7 @@ impl DgApp {
             self.form.cproj = Some(pr);
             self.form.message = None;
             self.form.slots.push(id);
+            self.form.slot_projs.push(proj);
             self.advance_constraint(false);
             return;
         }
@@ -2128,7 +2211,7 @@ impl DgApp {
                 let o3 = ag.frame.o3;
                 let q3 = o3 + ag.frame.eu * len;
                 let (a, b) = (ag.base_frame.st(o3), ag.base_frame.st(q3));
-                let name = self.scene.get(al.line).map(|l| l.name.clone()).unwrap_or_default();
+                let name = align_name(&self.scene, al, None);
                 Some((name, al.perp, [a.0, a.1], [b.0, b.1]))
             }
             _ => None,

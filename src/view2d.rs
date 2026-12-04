@@ -207,6 +207,8 @@ impl View2D {
         let mut shapes: Vec<Shape> = Vec::new();
         let mut top: Vec<Shape> = Vec::new(); // точки и подписи — поверх
         let font = FontId::proportional(14.0);
+        // подписи проекций точек: совпавшие проекции подписываются вместе «A′ ≡ B′»
+        let mut point_labels: Vec<(Pos2, String, Color32)> = Vec::new();
 
         // --- сетка
         if st.show_grid {
@@ -309,14 +311,7 @@ impl View2D {
                         }
                         hits.push(Hit::Point(q, o.id, *pr, free));
                         if st.show_labels {
-                            top.push(painter_text(
-                                ui,
-                                q + Vec2::new(5.0, -4.0),
-                                Align2::LEFT_BOTTOM,
-                                sub(&o.name, i as u8 + 1),
-                                font.clone(),
-                                col,
-                            ));
+                            point_labels.push((q, sub(&o.name, i as u8 + 1), col));
                         }
                     }
                 }
@@ -342,9 +337,12 @@ impl View2D {
                             shapes.push(Shape::line_segment([qa, qb], stroke));
                         }
                         hits.push(Hit::Seg(qa, qb, o.id, *pr));
-                        if st.show_labels {
-                            let at = qb + (qb - qa).normalized() * -14.0;
-                            let n = (qb - qa).normalized().rot90() * 8.0;
+                        let is_seg = matches!(g, Geo::Segment(..));
+                        // вырожденный отрезок подписан совпавшими проекциями концов (A ≡ B)
+                        if st.show_labels && !(is_seg && (qa - qb).length() < 0.8) {
+                            // отрезок — у середины (у концов подписи точек), прямая — у конца
+                            let at = if is_seg { qa + (qb - qa) * 0.5 } else { qb + (qb - qa).normalized() * -14.0 };
+                            let n = (qb - qa).normalized().rot90() * if is_seg { 10.0 } else { 8.0 };
                             top.push(painter_text(
                                 ui,
                                 at + n,
@@ -548,10 +546,8 @@ impl View2D {
                     Align2::CENTER_CENTER,
                     {
                         let mut t = format!("x{}{}", subscript(bi), subscript(n));
-                        if let Def::AuxProj { align: Some(al), .. } = &o.def
-                            && let Some(l) = scene.get(al.line)
-                        {
-                            t += &format!(" {} {}", if al.perp { "⊥" } else { "∥" }, sub(&l.name, bi));
+                        if let Def::AuxProj { align: Some(al), .. } = &o.def {
+                            t += &format!(" {} {}", if al.perp { "⊥" } else { "∥" }, crate::scene::align_name(scene, al, Some(bi)));
                         }
                         t
                     },
@@ -590,14 +586,7 @@ impl View2D {
                         }
                         top.push(Shape::circle_filled(q, 3.4, oc));
                         if st.show_labels {
-                            top.push(painter_text(
-                                ui,
-                                q + Vec2::new(5.0, -4.0),
-                                Align2::LEFT_BOTTOM,
-                                sub(&other.name, n),
-                                font.clone(),
-                                oc,
-                            ));
+                            point_labels.push((q, sub(&other.name, n), oc));
                         }
                     }
                     Geo::Segment(..) | Geo::Line(_) => {
@@ -613,9 +602,12 @@ impl View2D {
                         } else {
                             shapes.push(Shape::line_segment([qa, qb], st2));
                         }
-                        if st.show_labels {
-                            let at = qb + (qb - qa).normalized() * -14.0;
-                            let nn = (qb - qa).normalized().rot90() * 8.0;
+                        let is_seg = matches!(g2, Geo::Segment(..));
+                        // вырожденный отрезок подписан совпавшими проекциями концов (A ≡ B)
+                        if st.show_labels && !(is_seg && (qa - qb).length() < 0.8) {
+                            // отрезок — у середины (у концов подписи точек), прямая — у конца
+                            let at = if is_seg { qa + (qb - qa) * 0.5 } else { qb + (qb - qa).normalized() * -14.0 };
+                            let nn = (qb - qa).normalized().rot90() * if is_seg { 10.0 } else { 8.0 };
                             top.push(painter_text(
                                 ui,
                                 at + nn,
@@ -697,6 +689,30 @@ impl View2D {
                 )),
             }
             painter.circle_filled(q, 5.0, SELECT_COLOR);
+        }
+
+        // --- подписи проекций точек (совпавшие — одной подписью)
+        let mut groups: Vec<(Pos2, Vec<String>, Color32)> = Vec::new();
+        for (q, t, c) in point_labels {
+            match groups.iter_mut().find(|g| (g.0 - q).length() < 1.5) {
+                Some(g) => {
+                    if !g.1.contains(&t) {
+                        g.1.push(t);
+                        g.2 = AXIS_COLOR;
+                    }
+                }
+                None => groups.push((q, vec![t], c)),
+            }
+        }
+        for (q, names, c) in groups {
+            painter.add(painter_text(
+                ui,
+                q + Vec2::new(5.0, -4.0),
+                Align2::LEFT_BOTTOM,
+                names.join(" ≡ "),
+                font.clone(),
+                c,
+            ));
         }
 
         // --- первая точка новой оси дополнительной плоскости проекций

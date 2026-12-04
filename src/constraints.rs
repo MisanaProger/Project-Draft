@@ -26,6 +26,8 @@ pub enum CKind {
     Parallel { a: Id, b: Id },
     /// Проекции прямых перпендикулярны.
     Perp { a: Id, b: Id },
+    /// Проекция прямой ∥ (или ⊥, `perp`) прямой, проведённой через проекции двух точек.
+    DirPts { line: Id, p: Id, q: Id, perp: bool },
     /// Проекция прямой (или пары точек) горизонтальна — параллельна оси поля.
     Horizontal { a: Id, b: Option<Id> },
     /// Проекция прямой (или пары точек) вертикальна — по линии связи.
@@ -54,6 +56,7 @@ impl CKind {
                 std::iter::once(a).chain(b).collect()
             }
             CKind::Length { seg, .. } => vec![seg],
+            CKind::DirPts { line, p, q, .. } => vec![line, p, q],
         }
     }
     pub fn value_mut(&mut self) -> Option<&mut f64> {
@@ -175,6 +178,11 @@ pub fn residuals(c: &Constraint, geo: &HashMap<Id, Geo>) -> Option<Vec<f64>> {
             let (da, _) = proj_dir(g(a)?, pr)?;
             let (db, _) = proj_dir(g(b)?, pr)?;
             vec![cross2(da, db) * L]
+        }
+        CKind::DirPts { line, p, q, perp } => {
+            let (da, _) = proj_dir(g(line)?, pr)?;
+            let db = unit2(sub2(proj_point(g(q)?, pr)?, proj_point(g(p)?, pr)?))?;
+            vec![if perp { dot2(da, db) } else { cross2(da, db) } * L]
         }
         CKind::Perp { a, b } => {
             let (da, _) = proj_dir(g(a)?, pr)?;
@@ -309,6 +317,9 @@ pub fn describe(c: &Constraint, scene: &Scene) -> String {
         }
         CKind::Parallel { a, b } => format!("{} ∥ {}", n(a), n(b)),
         CKind::Perp { a, b } => format!("{} ⊥ {}", n(a), n(b)),
+        CKind::DirPts { line, p, q, perp } => {
+            format!("{} {} {}{}", n(line), if perp { "⊥" } else { "∥" }, n(p), n(q))
+        }
         CKind::Horizontal { a, b } => match b {
             Some(b) => format!("{}{} — горизонтально", n(a), n(b)),
             None => format!("{} — горизонтально", n(a)),
@@ -337,6 +348,7 @@ pub fn glyph(kind: &CKind) -> String {
         CKind::Coincident { .. } => "∈".into(),
         CKind::Parallel { .. } => "∥".into(),
         CKind::Perp { .. } => "⊥".into(),
+        CKind::DirPts { perp, .. } => if perp { "⊥" } else { "∥" }.into(),
         CKind::Horizontal { .. } => "═".into(),
         CKind::Vertical { .. } => "‖".into(),
         CKind::Equal { .. } => "=".into(),
@@ -370,6 +382,7 @@ pub fn validate(kind: &CKind, scene: &Scene) -> Result<(), String> {
             "Размер: точка–точка или точка–прямая",
         ),
         CKind::Length { seg: s, .. } => (seg(s), "Длина задаётся для отрезка"),
+        CKind::DirPts { line, p, q, .. } => (lin(line) && pt(p) && pt(q) && p != q, "Нужны прямая и две разные точки"),
     };
     if !ok {
         return Err(msg.into());
@@ -634,6 +647,25 @@ mod tests {
         s.add_constraint(CKind::Perp { a: ab, b: cd }, Proj::V);
         assert!(try_solve(&s).is_some());
         assert!(duplicate(&s, &CKind::Parallel { a: cd, b: ab }, Proj::H).is_some());
+    }
+
+    #[test]
+    fn parallel_to_two_points() {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(0.0, 0.0, 0.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(30.0, 10.0, 5.0) });
+        let d = s.add("D".into(), Def::Point { p: V3::new(25.0, 40.0, 10.0) });
+        let e = s.add("E".into(), Def::Point { p: V3::new(60.0, 5.0, 30.0) });
+        let ab = s.add("AB".into(), Def::Segment { a, b });
+        for perp in [false, true] {
+            s.constraints.clear();
+            s.add_constraint(CKind::Fix { p: a }, Proj::V);
+            s.add_constraint(CKind::Fix { p: d }, Proj::V);
+            s.add_constraint(CKind::Fix { p: e }, Proj::V);
+            s.add_constraint(CKind::DirPts { line: ab, p: d, q: e, perp }, Proj::V);
+            solve(&mut s, &[]);
+            assert!(max_error(&s) <= SATISFIED, "perp = {perp}");
+        }
     }
 
     use super::*;
