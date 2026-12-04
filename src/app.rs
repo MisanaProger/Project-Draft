@@ -673,6 +673,10 @@ impl Form {
 
 // ---------------------------------------------------------------------------
 
+/// Логотип Project Draft 64×64, RGBA (иконка окна и значок в строке меню).
+pub const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo-64.rgba");
+pub const LOGO_SIZE: u32 = 64;
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct DgApp {
@@ -682,6 +686,9 @@ pub struct DgApp {
     view3d: View3D,
     #[serde(skip)]
     form: Form,
+    /// Текстура логотипа для строки меню.
+    #[serde(skip)]
+    logo: Option<egui::TextureHandle>,
     /// Выбранные объекты (как в Onshape — щелчки добавляют к выбору) и поле,
     /// в котором объект выбран на эпюре.
     #[serde(skip)]
@@ -726,6 +733,7 @@ impl Default for DgApp {
             view2d: View2D::default(),
             view3d: View3D::default(),
             form: Form::default(),
+            logo: None,
             sel: Vec::new(),
             editing: None,
             note_rects: Vec::new(),
@@ -2092,8 +2100,14 @@ impl DgApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("НГ").strong().size(16.0).color(Color32::from_rgb(33, 118, 220)));
-            ui.label(RichText::new("Начертательная геометрия").strong());
+            let logo = self.logo.get_or_insert_with(|| {
+                let n = LOGO_SIZE as usize;
+                let img = egui::ColorImage::from_rgba_unmultiplied([n, n], LOGO_RGBA);
+                ui.ctx().load_texture("logo", img, egui::TextureOptions::LINEAR)
+            });
+            ui.add(egui::Image::new((logo.id(), egui::vec2(20.0, 20.0))))
+                .on_hover_text("Project Draft — начертательная геометрия");
+            ui.label(RichText::new("Project Draft").strong());
             ui.separator();
             ui.menu_button("Файл", |ui| {
                 if ui.button("Пример: пересечение прямой с плоскостью").clicked() {

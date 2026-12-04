@@ -20,7 +20,12 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 850.0])
-            .with_title("Начертательная геометрия"),
+            .with_title("Project Draft — начертательная геометрия")
+            .with_icon(egui::IconData {
+                rgba: app::LOGO_RGBA.to_vec(),
+                width: app::LOGO_SIZE,
+                height: app::LOGO_SIZE,
+            }),
         ..Default::default()
     };
     eframe::run_native(

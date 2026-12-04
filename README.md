@@ -1,4 +1,6 @@
-# Визуализатор начертательной геометрии
+<p align="center"><img src="assets/logo.png" width="200" alt="Project Draft"></p>
+
+# Project Draft — визуализатор начертательной геометрии
 
 Веб-приложение на **Rust + WebAssembly** ([egui/eframe](https://github.com/emilk/egui)) для построений
 начертательной геометрии. Экран разделён на два вьюпорта:
