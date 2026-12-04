@@ -634,6 +634,28 @@ impl View2D {
             }
         }
 
+        // кривые Безье: опорная ломаная штрихом во всех полях
+        for o in scene.objects.iter().filter(|o| o.visible) {
+            if let Def::Bezier { pts } = &o.def {
+                let ctrl: Vec<V3> = pts.iter().filter_map(|p| geo.get(p).and_then(|x| x.as_point())).collect();
+                if ctrl.len() != pts.len() {
+                    continue;
+                }
+                let ls = Stroke::new(0.8, with_alpha(color(o.color), 150));
+                let mut frames = vec![crate::scene::Frame::main(Proj::H), crate::scene::Frame::main(Proj::V)];
+                if st.show_p3 {
+                    frames.push(crate::scene::Frame::main(Proj::W));
+                }
+                frames.extend(geo.values().filter_map(|g| match g {
+                    Geo::Aux(ag) => Some(ag.frame),
+                    _ => None,
+                }));
+                for f in frames {
+                    let q: Vec<Pos2> = ctrl.iter().map(|p| m.map2(f.epure_of(*p))).collect();
+                    shapes.extend(Shape::dashed_line(&q, ls, 4.0, 3.0));
+                }
+            }
+        }
         // способ вращения: дуги — траектории точек в поле плоскости вращения
         for o in scene.objects.iter().filter(|o| o.visible) {
             if let Def::PointRot { p, c, plane, angle } = o.def

@@ -64,6 +64,22 @@ pub fn circle_3p(a: V3, b: V3, c: V3, count: usize) -> Option<Vec<V3>> {
 }
 
 /// Сплайн Кэтмелла–Рома через точки.
+/// Кривая Безье по опорным точкам (алгоритм де Кастельжо), `n` отрезков.
+pub fn bezier(ctrl: &[V3], n: usize) -> Vec<V3> {
+    (0..=n)
+        .map(|k| {
+            let t = k as f64 / n as f64;
+            let mut b = ctrl.to_vec();
+            for r in 1..b.len() {
+                for i in 0..b.len() - r {
+                    b[i] = b[i] * (1.0 - t) + b[i + 1] * t;
+                }
+            }
+            b[0]
+        })
+        .collect()
+}
+
 pub fn spline(pts: &[V3], closed: bool, per_seg: usize) -> Vec<V3> {
     let n = pts.len();
     if n < 2 {

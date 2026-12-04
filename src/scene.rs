@@ -83,6 +83,12 @@ pub enum Def {
     Circle3P { a: Id, b: Id, c: Id },
     /// Кривая (сплайн) через точки.
     Spline { pts: Vec<Id>, closed: bool },
+    /// Кривая Безье по опорным (управляющим) точкам; степень = число точек − 1.
+    /// Проходит через первую и последнюю точки, касается сторон опорной ломаной.
+    Bezier { pts: Vec<Id> },
+    /// Параметрическая кривая, заданная уравнениями x(t), y(t), z(t), t ∈ [t0, t1];
+    /// если указано `origin` — координаты отсчитываются от этой точки.
+    CurveEq { x: String, y: String, z: String, t0: f64, t1: f64, origin: Option<Id> },
 
     // ----- линейчатые поверхности
     /// Цилиндрическая: направляющая, образующая (отрезок задаёт направление и длину),
@@ -221,7 +227,11 @@ impl Def {
         match self {
             Def::Point { .. } | Def::PointLL { .. } | Def::PointLP { .. } | Def::PointRot { .. } => Kind::Point,
             Def::Segment { .. } | Def::Line { .. } | Def::LinePP { .. } => Kind::Linear,
-            Def::Circle { .. } | Def::Circle3P { .. } | Def::Spline { .. } => Kind::Curve,
+            Def::Circle { .. }
+            | Def::Circle3P { .. }
+            | Def::Spline { .. }
+            | Def::Bezier { .. }
+            | Def::CurveEq { .. } => Kind::Curve,
             Def::SurfCyl { .. }
             | Def::SurfCone { .. }
             | Def::SurfRuled { .. }
@@ -237,7 +247,8 @@ impl Def {
         match *self {
             Def::Circle { c, .. } | Def::Sphere { c, .. } | Def::Torus { c, .. } => vec![c],
             Def::Circle3P { a, b, c } => vec![a, b, c],
-            Def::Spline { ref pts, .. } => pts.clone(),
+            Def::Spline { ref pts, .. } | Def::Bezier { ref pts } => pts.clone(),
+            Def::CurveEq { origin, .. } => origin.into_iter().collect(),
             Def::SurfCyl { dir, genr, bound } => std::iter::once(dir).chain([genr]).chain(bound).collect(),
             Def::SurfCone { dir, apex } => vec![dir, apex],
             Def::SurfRuled { a, b } => vec![a, b],
@@ -689,6 +700,17 @@ impl Scene {
                 pts.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "),
                 if closed { ", замкнутая" } else { "" }
             ),
+            Def::Bezier { ref pts } => format!(
+                "кривая Безье {}-й степени ({})",
+                pts.len().saturating_sub(1),
+                pts.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", ")
+            ),
+            Def::CurveEq { ref x, ref y, ref z, t0, t1, origin } => format!(
+                "x = {x}, y = {y}, z = {z}; t ∈ [{}; {}]{}",
+                fmt(t0),
+                fmt(t1),
+                origin.map(|o| format!(", от точки {}", n(o))).unwrap_or_default()
+            ),
             Def::SurfCyl { dir, genr, bound } => match bound {
                 Some(b) => format!("цилиндрическая: {}, ∥ {}, до {}", n(dir), n(genr), n(b)),
                 None => format!("цилиндрическая: {}, образующая {}", n(dir), n(genr)),
@@ -988,6 +1010,23 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 }
                 Geo::Curve(sf::spline(&p, closed, 16), closed)
             }
+            Def::Bezier { ref pts } => {
+                let p: Vec<V3> = pts.iter().map(|id| point(*id)).collect::<Result<_, _>>()?;
+                if p.len() < 2 {
+                    return Err(Invalid("мало точек".into()));
+                }
+                Geo::Curve(sf::bezier(&p, (24 * (p.len() - 1)).clamp(48, 400)), false)
+            }
+            Def::CurveEq { ref x, ref y, ref z, t0, t1, origin } => {
+                let o = match origin {
+                    Some(o) => point(o)?,
+                    None => V3::ZERO,
+                };
+                match eval_curve_eq([x, y, z], t0, t1, CURVE_EQ_SAMPLES) {
+                    Ok((pts, closed)) => Geo::Curve(pts.into_iter().map(|p| p + o).collect(), closed),
+                    Err(e) => Invalid(e),
+                }
+            }
             Def::SurfCyl { dir, genr, bound } => {
                 let (d, closed) = path(dir)?;
                 let d = sf::resample(&d, closed, sf::NU);
@@ -1077,6 +1116,36 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
     match r {
         Ok(g) | Err(g) => g,
     }
+}
+
+/// Число отрезков ломаной параметрической кривой.
+pub const CURVE_EQ_SAMPLES: usize = 360;
+
+/// Точки параметрической кривой x(t), y(t), z(t) на [t0, t1] (n отрезков) и признак
+/// замкнутости (начало совпало с концом).
+pub fn eval_curve_eq(f: [&str; 3], t0: f64, t1: f64, n: usize) -> Result<(Vec<V3>, bool), String> {
+    let mut e = Vec::new();
+    for (name, s) in ["x", "y", "z"].iter().zip(f) {
+        e.push(crate::expr::parse(s).map_err(|err| format!("{name}(t): {err}"))?);
+    }
+    if !(t0.is_finite() && t1.is_finite()) || (t1 - t0).abs() < 1e-12 {
+        return Err("пустой интервал t".into());
+    }
+    let mut pts = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let t = t0 + (t1 - t0) * k as f64 / n as f64;
+        let p = V3::new(e[0].eval(t), e[1].eval(t), e[2].eval(t));
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(format!("значение не определено при t = {}", fmt(t)));
+        }
+        pts.push(p);
+    }
+    let size = pts.iter().fold(0.0f64, |m, p| m.max((*p - pts[0]).len()));
+    let closed = pts.len() > 3 && (pts[n] - pts[0]).len() <= 1e-9 * size.max(1.0);
+    if closed {
+        pts.pop();
+    }
+    Ok((pts, closed))
 }
 
 #[cfg(test)]

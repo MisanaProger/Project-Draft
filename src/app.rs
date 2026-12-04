@@ -32,6 +32,8 @@ enum Tool {
     Plane,
     Circle,
     Spline,
+    Bezier,
+    CurveEq,
     Ruled,
     NonRuled,
     PointLL,
@@ -59,7 +61,7 @@ impl Tool {
     const GROUPS: [&'static [Tool]; 8] = [
         &[Tool::Select],
         &[Tool::Point, Tool::Segment, Tool::Line, Tool::Plane3, Tool::Plane],
-        &[Tool::Circle, Tool::Spline],
+        &[Tool::Circle, Tool::Spline, Tool::Bezier, Tool::CurveEq],
         &[Tool::Ruled, Tool::NonRuled],
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
         &[Tool::AuxPlane, Tool::Rotate],
@@ -92,6 +94,8 @@ impl Tool {
             Tool::Plane3 => Icon::Plane3,
             Tool::Circle => Icon::Circle,
             Tool::Spline => Icon::Spline,
+            Tool::Bezier => Icon::Bezier,
+            Tool::CurveEq => Icon::CurveEq,
             Tool::Ruled => Icon::Ruled,
             Tool::NonRuled => Icon::NonRuled,
             Tool::PointLL => Icon::LineLine,
@@ -125,6 +129,8 @@ impl Tool {
             Tool::Plane3 => "Плоскость по 3 точкам",
             Tool::Circle => "Окружность",
             Tool::Spline => "Кривая по точкам",
+            Tool::Bezier => "Кривая Безье",
+            Tool::CurveEq => "Кривая по уравнениям",
             Tool::Ruled => "Линейчатая поверхность",
             Tool::NonRuled => "Поверхность вращения / нелинейчатая",
             Tool::PointLL => "Пересечение прямых",
@@ -159,6 +165,10 @@ impl Tool {
             Tool::Circle => "Окружность уровня (центр, радиус) или через три точки",
             Tool::Spline => "Кривая через точки: щёлкайте точки по порядку; ✔ или Enter — готово, \
                              щелчок по первой точке — замкнуть",
+            Tool::Bezier => "Кривая Безье по опорным точкам: щёлкайте точки по порядку (первая и последняя лежат \
+                             на кривой, остальные её «притягивают»); ✔ или Enter — готово",
+            Tool::CurveEq => "Параметрическая кривая x(t), y(t), z(t): винтовая линия, спираль, эллипс… \
+                              Можно отсчитывать координаты от точки",
             Tool::Ruled => "Линейчатая поверхность: цилиндрическая, коническая, с двумя направляющими \
                             (цилиндроид, косая плоскость); ограничивается направляющими или плоскостью",
             Tool::NonRuled => "Поверхность вращения (ось + образующая), сфера, тор",
@@ -214,7 +224,7 @@ impl Tool {
         match self {
             Tool::Segment | Tool::Line | Tool::LinePP => Kind::Linear,
             Tool::Plane | Tool::Plane3 => Kind::Plane,
-            Tool::Circle | Tool::Spline => Kind::Curve,
+            Tool::Circle | Tool::Spline | Tool::Bezier | Tool::CurveEq => Kind::Curve,
             Tool::Ruled | Tool::NonRuled => Kind::Surface,
             Tool::AuxPlane => Kind::Aux,
             _ => Kind::Point,
@@ -372,6 +382,33 @@ struct Form {
     /// Вращение: угол (°) и плоскость, ⊥ которой ось (None — текущая).
     rot_angle: f64,
     rot_plane: Option<PlaneRef>,
+    /// Кривая по уравнениям: x(t), y(t), z(t), границы t (формулы-константы, например 2pi)
+    /// и отсчёт от точки.
+    eq: [String; 3],
+    eq_t: [String; 2],
+    eq_origin: bool,
+}
+
+/// Готовые кривые для инструмента «Кривая по уравнениям»: название, x, y, z, t0, t1.
+const EQ_PRESETS: [(&str, [&str; 5]); 8] = [
+    ("Винтовая линия", ["50 + 25cos(t)", "40 + 25sin(t)", "10 + 4t", "0", "4pi"]),
+    ("Коническая спираль", ["50 + 2t cos(t)", "40 + 2t sin(t)", "5 + 3t", "0", "4pi"]),
+    ("Окружность уровня", ["50 + 30cos(t)", "40 + 30sin(t)", "30", "0", "2pi"]),
+    ("Эллипс (фронтальный)", ["50 + 35cos(t)", "30", "40 + 20sin(t)", "0", "2pi"]),
+    ("Парабола (фронтальная)", ["t", "30", "10 + 0.02(t - 50)^2", "0", "100"]),
+    ("Синусоида (горизонтальная)", ["t", "40 + 15sin(t/8)", "20", "0", "100"]),
+    ("Кривая Вивиани", ["50 + 20(1 + cos(t))", "40 + 20sin(t)", "10 + 40sin(t/2)", "0", "4pi"]),
+    ("Сферическая локсодрома", ["50 + 35cos(t)/cosh(t/4)", "40 + 35sin(t)/cosh(t/4)", "45 + 35tanh(t/4)", "-6pi", "6pi"]),
+];
+
+/// Значение константной формулы (граница параметра t).
+fn eval_const(s: &str) -> Result<f64, String> {
+    let e = crate::expr::parse(s)?;
+    let v = e.eval(0.0);
+    if e.uses_t() || !v.is_finite() {
+        return Err("граница t должна быть числом (можно pi, 2pi…)".into());
+    }
+    Ok(v)
 }
 
 /// Плоскость проекций: основная или дополнительная.
@@ -387,8 +424,13 @@ impl Default for PlaneRef {
     }
 }
 
-
 impl Form {
+    fn set_eq_preset(&mut self, i: usize) {
+        let f = EQ_PRESETS[i].1;
+        self.eq = [f[0], f[1], f[2]].map(String::from);
+        self.eq_t = [f[3], f[4]].map(String::from);
+    }
+
     fn slot_spec(&self) -> Vec<Slot> {
         match self.tool {
             Tool::PointLL => vec![("Прямая 1", LN), ("Прямая 2", LN)],
@@ -396,6 +438,7 @@ impl Form {
             Tool::Segment | Tool::Line => vec![("Точка 1", P), ("Точка 2", P)],
             Tool::LinePP => vec![("Плоскость 1", PL), ("Плоскость 2", PL)],
             Tool::Rotate => vec![("Центр (ось через точку)", P), ("Объект", ROT)],
+            Tool::CurveEq if self.eq_origin => vec![("Начало отсчёта", P)],
             Tool::Plane3 => vec![("Точка 1", P), ("Точка 2", P), ("Точка 3", P)],
             Tool::Circle => match self.circle_mode {
                 CircleMode::Level => vec![("Центр", P)],
@@ -443,7 +486,7 @@ impl Form {
 
     fn build_object(&self) -> Result<Def, String> {
         let spec = self.slot_spec();
-        if self.tool == Tool::Spline && self.slots.len() < 2 {
+        if matches!(self.tool, Tool::Spline | Tool::Bezier) && self.slots.len() < 2 {
             return Err("Укажите хотя бы две точки".into());
         }
         if self.slots.len() < spec.len() {
@@ -468,6 +511,14 @@ impl Form {
                 CircleMode::ThreePoints => Def::Circle3P { a: ids[0], b: ids[1], c: ids[2] },
             },
             Tool::Spline => Def::Spline { pts: ids.clone(), closed: false },
+            Tool::Bezier => Def::Bezier { pts: ids.clone() },
+            Tool::CurveEq => {
+                let t0 = eval_const(&self.eq_t[0]).map_err(|e| format!("t от: {e}"))?;
+                let t1 = eval_const(&self.eq_t[1]).map_err(|e| format!("t до: {e}"))?;
+                let [x, y, z] = self.eq.clone().map(|f| f.trim().to_string());
+                eval_curve_eq([&x, &y, &z], t0, t1, 8)?;
+                Def::CurveEq { x, y, z, t0, t1, origin: ids.first().copied() }
+            }
             Tool::Ruled => match self.ruled_mode {
                 RuledMode::Cylinder => Def::SurfCyl { dir: ids[0], genr: ids[1], bound: None },
                 RuledMode::CylinderToPlane => {
@@ -636,6 +687,16 @@ impl Form {
                 "Щёлкайте точки кривой по порядку (выбрано {}). ✔ или Enter — готово, щелчок по первой точке — замкнуть.",
                 self.slots.len()
             ),
+            Tool::Bezier => format!(
+                "Щёлкайте опорные точки кривой Безье по порядку (выбрано {}, степень {}). ✔ или Enter — готово, \
+                 щелчок по первой точке — замкнуть.",
+                self.slots.len(),
+                self.slots.len().saturating_sub(1)
+            ),
+            Tool::CurveEq if self.eq_origin && self.slots.is_empty() => {
+                "Щёлкните точку — начало отсчёта координат кривой.".into()
+            }
+            Tool::CurveEq => "Задайте x(t), y(t), z(t) и границы t в диалоге (или выберите готовую кривую), затем ✔ / Enter.".into(),
             Tool::Plane if self.plane_mode == PlaneMode::Level => {
                 "Задайте вид и значение в диалоге и нажмите ✓.".into()
             }
@@ -771,6 +832,8 @@ fn kind_icon(def: &Def) -> Icon {
         Def::Plane3P { .. } => Icon::Plane3,
         Def::Circle { .. } | Def::Circle3P { .. } => Icon::Circle,
         Def::Spline { .. } => Icon::Spline,
+        Def::Bezier { .. } => Icon::Bezier,
+        Def::CurveEq { .. } => Icon::CurveEq,
         Def::SurfCyl { .. } | Def::SurfCone { .. } | Def::SurfRuled { .. } => Icon::Ruled,
         Def::SurfRev { .. } | Def::Sphere { .. } | Def::Torus { .. } => Icon::NonRuled,
         Def::AuxProj { .. } => Icon::AuxPlane,
@@ -818,6 +881,9 @@ impl DgApp {
             if self.form.radius <= 0.0 {
                 self.form.radius = 25.0;
                 self.form.small = 8.0;
+            }
+            if t == Tool::CurveEq && self.form.eq[0].is_empty() {
+                self.form.set_eq_preset(0);
             }
         }
     }
@@ -1569,12 +1635,17 @@ impl DgApp {
         }
         let Some(id) = picked else { return };
         let Some(kind) = self.scene.get(id).map(|o| o.def.kind()) else { return };
-        if tool == Tool::Spline {
+        if matches!(tool, Tool::Spline | Tool::Bezier) {
             if kind != Kind::Point {
                 return;
             }
             if self.form.slots.first() == Some(&id) && self.form.slots.len() >= 3 {
-                self.form.spline_closed = true;
+                // замкнуть: сплайн — признаком, Безье — повтором первой опорной точки
+                if tool == Tool::Spline {
+                    self.form.spline_closed = true;
+                } else {
+                    self.form.slots.push(id);
+                }
                 self.create_object();
             } else if !self.form.slots.contains(&id) {
                 self.form.slots.push(id);
@@ -2842,6 +2913,76 @@ impl DgApp {
                 reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0)));
                 ui.end_row();
             }
+            if tool == Tool::CurveEq {
+                ui.label("Готовая");
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("dlg_eq_preset")
+                    .width(170.0)
+                    .selected_text(
+                        EQ_PRESETS
+                            .iter()
+                            .find(|(_, f)| f[..3] == self.form.eq.each_ref().map(|s| s.as_str()))
+                            .map(|(n, _)| *n)
+                            .unwrap_or("своя"),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (i, (n, _)) in EQ_PRESETS.iter().enumerate() {
+                            if ui.selectable_label(false, *n).clicked() {
+                                pick = Some(i);
+                            }
+                        }
+                    });
+                if let Some(i) = pick {
+                    self.form.set_eq_preset(i);
+                }
+                ui.end_row();
+                for (i, c) in ["x(t) =", "y(t) =", "z(t) ="].iter().enumerate() {
+                    ui.label(*c);
+                    reg(
+                        &mut self.form.fields,
+                        false,
+                        ui.add(egui::TextEdit::singleline(&mut self.form.eq[i]).desired_width(170.0).code_editor()),
+                    );
+                    ui.end_row();
+                }
+                ui.label("t от … до");
+                ui.horizontal(|ui| {
+                    for i in 0..2 {
+                        reg(
+                            &mut self.form.fields,
+                            false,
+                            ui.add(egui::TextEdit::singleline(&mut self.form.eq_t[i]).desired_width(78.0)),
+                        );
+                    }
+                });
+                ui.end_row();
+                ui.label("");
+                if ui.checkbox(&mut self.form.eq_origin, "от точки (x, y, z — смещения)").changed() {
+                    self.form.reset_input();
+                }
+                ui.end_row();
+                // проверка формул на лету
+                let check = eval_const(&self.form.eq_t[0])
+                    .and_then(|a| Ok((a, eval_const(&self.form.eq_t[1])?)))
+                    .and_then(|(a, b)| {
+                        eval_curve_eq(self.form.eq.each_ref().map(|s| s.as_str()), a, b, CURVE_EQ_SAMPLES)
+                    });
+                ui.label("");
+                match check {
+                    Ok((pts, closed)) => {
+                        let len: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+                        ui.label(
+                            RichText::new(format!("✔ длина ≈ {}{}", fmt(len), if closed { ", замкнутая" } else { "" }))
+                                .small()
+                                .color(themed(Color32::from_rgb(30, 130, 60), Color32::from_rgb(120, 210, 140))),
+                        );
+                    }
+                    Err(e) => {
+                        ui.label(RichText::new(e).small().color(Color32::from_rgb(200, 60, 50)));
+                    }
+                }
+                ui.end_row();
+            }
             if tool == Tool::Point {
                 for (i, c) in ["x", "y", "z"].iter().enumerate() {
                     ui.label(*c);
@@ -2906,7 +3047,7 @@ impl DgApp {
                     self.selection_box(ui, &format!("Объект {i}"), i);
                 }
             }
-            if tool == Tool::Spline {
+            if matches!(tool, Tool::Spline | Tool::Bezier) {
                 let n = self.form.slots.len();
                 for i in 0..=n {
                     self.selection_box(ui, &format!("Точка {}", i + 1), i);
@@ -2918,6 +3059,11 @@ impl DgApp {
             Tool::Rotate => "Плюс — против часовой стрелки на эпюре. Создаётся повёрнутая копия (A → A₁), \
                              она следует за исходным объектом.",
             Tool::Spline => "✔ / Enter — готово; щелчок по первой точке — замкнуть кривую.",
+            Tool::Bezier => "Кривая проходит через первую и последнюю точки и касается опорной ломаной \
+                             (на эпюре — штриховая). ✔ / Enter — готово; щелчок по первой точке — замкнуть.",
+            Tool::CurveEq => "Переменная t; π — pi; функции sin, cos, tan, sqrt, exp, ln, abs, atan2…; \
+                              степень — ^; умножение можно не писать: 2t, 25cos(t). Ось x — к началу координат O, \
+                              y — к наблюдателю, z — вверх.",
             Tool::Ruled => match self.form.ruled_mode {
                 RuledMode::Cylinder => "Образующие ∥ отрезку и равны ему по длине.",
                 RuledMode::CylinderToPlane => "Образующие ∥ прямой, проведены от направляющей до плоскости.",
@@ -3154,12 +3300,39 @@ impl DgApp {
                     changed |= ui.checkbox(closed, "").changed();
                     ui.end_row();
                 }
+                Def::CurveEq { x, y, z, t0, t1, .. } => {
+                    for (c, f) in [("x(t) =", x), ("y(t) =", y), ("z(t) =", z)] {
+                        ui.label(c);
+                        changed |= reg(
+                            &mut self.form.fields,
+                            false,
+                            ui.add(egui::TextEdit::singleline(f).desired_width(170.0).code_editor()),
+                        )
+                        .changed();
+                        ui.end_row();
+                    }
+                    ui.label("t от … до");
+                    ui.horizontal(|ui| {
+                        changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(t0).speed(0.05))).changed();
+                        changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(t1).speed(0.05))).changed();
+                    });
+                    ui.end_row();
+                }
                 _ => {}
             }
             match geo.get(&id) {
                 Some(Geo::Point(p)) if !matches!(o.def, Def::Point { .. }) => {
                     ui.label("Координаты");
                     ui.label(format!("({}; {}; {})", fmt(p.x), fmt(p.y), fmt(p.z)));
+                    ui.end_row();
+                }
+                Some(Geo::Curve(pts, closed)) => {
+                    let mut len: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+                    if *closed && pts.len() > 2 {
+                        len += (pts[0] - pts[pts.len() - 1]).len();
+                    }
+                    ui.label("Длина");
+                    ui.label(format!("≈ {}{}", fmt(len), if *closed { " (замкнутая)" } else { "" }));
                     ui.end_row();
                 }
                 Some(Geo::Segment(a, b)) => {
@@ -3594,7 +3767,7 @@ impl eframe::App for DgApp {
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                 match self.form.tool {
-                    Tool::Spline => self.create_object(),
+                    Tool::Spline | Tool::Bezier | Tool::CurveEq => self.create_object(),
                     Tool::Dimension => self.advance_constraint(true),
                     _ => {}
                 }
@@ -3914,6 +4087,109 @@ mod tests {
         app.form.rot_angle = 30.0;
         app.create_object();
         assert!(app.scene.objects.iter().any(|o| o.name == "B₂"));
+    }
+
+    /// Кривая Безье по щелчкам: проходит через крайние точки, касается опорной ломаной,
+    /// следует за опорными точками; щелчок по первой точке замыкает кривую.
+    #[test]
+    fn bezier_by_clicks() {
+        let mut s = Scene::default();
+        let pa = V3::new(80.0, 10.0, 10.0);
+        let pb = V3::new(60.0, 50.0, 60.0);
+        let pc = V3::new(30.0, 50.0, 60.0);
+        let pd = V3::new(10.0, 10.0, 20.0);
+        let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
+            .iter()
+            .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
+            .collect();
+        let mut app = DgApp { scene: s, ..Default::default() };
+        app.set_tool(Tool::Bezier);
+        for id in &v {
+            app.handle_pick(Some(*id), Some(Proj::V));
+        }
+        app.create_object();
+        let b = app.scene.objects.last().unwrap();
+        assert!(matches!(&b.def, Def::Bezier { pts } if *pts == v), "{:?}", app.form.message);
+        let bid = b.id;
+        let g = app.scene.evaluate();
+        let (pts, closed) = g[&bid].as_path().unwrap();
+        assert!(!closed);
+        assert!((pts[0] - pa).len() < 1e-9 && (pts[pts.len() - 1] - pd).len() < 1e-9);
+        // кубическая: B(1/2) = (A + 3B + 3C + D) / 8; касательная в начале ∥ AB
+        let mid = pts[pts.len() / 2];
+        assert!((mid - (pa + pb * 3.0 + pc * 3.0 + pd) * 0.125).len() < 1e-9);
+        let t0 = (pts[1] - pts[0]).normalized();
+        assert!((t0 - (pb - pa).normalized()).len() < 0.05);
+        // перемещение опорной точки меняет кривую
+        if let Def::Point { p } = &mut app.scene.get_mut(v[1]).unwrap().def {
+            p.z = 0.0;
+        }
+        let g2 = app.scene.evaluate();
+        assert!((g2[&bid].as_path().unwrap().0[pts.len() / 2] - mid).len() > 1.0);
+        // замыкание щелчком по первой точке
+        app.set_tool(Tool::Bezier);
+        for id in [v[0], v[1], v[2], v[0]] {
+            app.handle_pick(Some(id), Some(Proj::V));
+        }
+        let b2 = app.scene.objects.last().unwrap();
+        assert!(matches!(&b2.def, Def::Bezier { pts } if pts.len() == 4 && pts[3] == v[0]));
+        assert!(app.scene.evaluate()[&b2.id].as_path().is_some());
+        assert!(app.scene.describe(&b2.def).contains("Безье 3-й степени"), "{}", app.scene.describe(&b2.def));
+    }
+
+    /// Кривая по уравнениям: винтовая линия из готовых, проверка формул, отсчёт от точки.
+    #[test]
+    fn curve_by_equations() {
+        let mut app = DgApp { scene: Scene::default(), ..Default::default() };
+        app.set_tool(Tool::CurveEq);
+        assert_eq!(app.form.eq[0], EQ_PRESETS[0].1[0], "по умолчанию — винтовая линия");
+        app.create_object();
+        let h = app.scene.objects.last().expect("винтовая линия").id;
+        let g = app.scene.evaluate();
+        let (pts, closed) = g[&h].as_path().unwrap();
+        assert!(!closed);
+        // все точки на цилиндре R = 25 с осью (50, 40), шаг 4·2π
+        for p in &pts {
+            assert!(((p.x - 50.0).hypot(p.y - 40.0) - 25.0).abs() < 1e-9);
+        }
+        assert!((pts[0] - V3::new(75.0, 40.0, 10.0)).len() < 1e-9);
+        assert!((pts[pts.len() - 1].z - (10.0 + 16.0 * std::f64::consts::PI)).abs() < 1e-9);
+        // замкнутая окружность распознаётся
+        app.set_tool(Tool::CurveEq);
+        app.form.set_eq_preset(2);
+        app.create_object();
+        let c = app.scene.objects.last().unwrap().id;
+        assert!(app.scene.evaluate()[&c].as_path().unwrap().1, "окружность замкнута");
+        // ошибка в формуле — объект не создаётся
+        let n = app.scene.objects.len();
+        app.set_tool(Tool::CurveEq);
+        app.form.eq[1] = "40 + sin(".into();
+        app.create_object();
+        assert_eq!(app.scene.objects.len(), n);
+        assert!(app.form.message.as_ref().is_some_and(|m| !m.0 && m.1.starts_with("y(t)")), "{:?}", app.form.message);
+        app.form.eq_t = ["0".into(), "t".into()];
+        app.form.eq[1] = "0".into();
+        app.create_object();
+        assert_eq!(app.scene.objects.len(), n);
+        // отсчёт от точки: кривая следует за точкой
+        let o = app.scene.add("O".into(), Def::Point { p: V3::new(10.0, 20.0, 30.0) });
+        app.set_tool(Tool::CurveEq);
+        app.form.eq = ["10cos(t)".into(), "10sin(t)".into(), "2t".into()];
+        app.form.eq_t = ["0".into(), "2pi".into()];
+        app.form.eq_origin = true;
+        app.handle_pick(Some(o), Some(Proj::H));
+        let e = app.scene.objects.last().unwrap();
+        assert!(matches!(e.def, Def::CurveEq { origin: Some(x), .. } if x == o), "{:?}", app.form.message);
+        let e = e.id;
+        let first = |app: &DgApp| app.scene.evaluate()[&e].as_path().unwrap().0[0];
+        assert!((first(&app) - V3::new(20.0, 20.0, 30.0)).len() < 1e-9);
+        if let Def::Point { p } = &mut app.scene.get_mut(o).unwrap().def {
+            p.x = 0.0;
+        }
+        assert!((first(&app) - V3::new(10.0, 20.0, 30.0)).len() < 1e-9);
+        // удаление точки удаляет и кривую
+        app.scene.remove_cascade(o);
+        assert!(app.scene.get(e).is_none());
     }
 
     /// Несколько объектов вращаются вместе: параллелограмм ABCD из четырёх отрезков
