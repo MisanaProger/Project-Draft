@@ -647,7 +647,7 @@ impl Form {
                 _ => String::new(),
             },
             Tool::Rotate if self.slots.len() >= 2 => {
-                "Задайте угол в диалоге (плюс — против часовой стрелки) или нажмите «∥ оси», затем ✔ / Enter.".into()
+                "Щёлкните ещё объекты (повернутся вместе) или задайте угол (плюс — против часовой стрелки) / «∥ оси», затем ✔ / Enter.".into()
             }
             Tool::Parallel | Tool::Perp if !self.slots.is_empty() => format!(
                 "{}: укажите вторую прямую или две точки{pr} (прямая через них) — объекты из одного поля.",
@@ -969,6 +969,18 @@ impl DgApp {
             }
         })
     }
+    /// Все точки всех вращаемых объектов (без повторов, в порядке выбора).
+    fn rot_all_points(&self) -> Result<Vec<Id>, String> {
+        let mut out: Vec<Id> = Vec::new();
+        for &o in self.form.slots.iter().skip(1) {
+            for p in self.rot_points(o)? {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        Ok(out)
+    }
     /// Имя повёрнутой точки: A → A₁ (A₁ → A₂…), первое свободное.
     fn rot_name(&self, n: &str) -> String {
         let base = n.trim_end_matches(|ch: char| ('₀'..='₉').contains(&ch));
@@ -997,7 +1009,7 @@ impl DgApp {
         let (Some(f), Some(pc), Ok(pts)) = (
             Self::rot_plane_ref(self.rot_plane()).frame(geo),
             geo.get(&c).and_then(|x| x.as_point()),
-            self.rot_points(self.form.slots[1]),
+            self.rot_all_points(),
         ) else {
             return Vec::new();
         };
@@ -1013,8 +1025,9 @@ impl DgApp {
             self.form.message = Some((false, format!("Укажите: {}", spec[self.form.slots.len()].0.to_lowercase())));
             return;
         }
-        let (c, obj) = (self.form.slots[0], self.form.slots[1]);
-        let pts = match self.rot_points(obj) {
+        let c = self.form.slots[0];
+        let objs: Vec<Id> = self.form.slots[1..].to_vec();
+        let all = match self.rot_all_points() {
             Ok(p) => p,
             Err(e) => {
                 self.form.message = Some((false, e));
@@ -1023,50 +1036,66 @@ impl DgApp {
         };
         let plane = Self::rot_plane_ref(self.rot_plane());
         let angle = self.form.rot_angle;
-        let src = self.scene.get(obj).cloned().unwrap();
-        let mut map = Vec::new();
-        for p in &pts {
-            if *p == c {
-                map.push(c); // центр остаётся на месте
+        // общая таблица «исходная точка → повёрнутая»: вершина, общая для нескольких
+        // объектов, поворачивается один раз; центр остаётся на месте
+        let mut map: HashMap<Id, Id> = HashMap::new();
+        map.insert(c, c);
+        for p in all {
+            if map.contains_key(&p) {
                 continue;
             }
-            let name = self.rot_name(&o_name(&self.scene, *p));
-            let color = self.scene.get(*p).map(|o| o.color);
-            let id = self.scene.add(name, Def::PointRot { p: *p, c, plane, angle });
+            let name = self.rot_name(&o_name(&self.scene, p));
+            let color = self.scene.get(p).map(|o| o.color);
+            let id = self.scene.add(name, Def::PointRot { p, c, plane, angle });
             if let (Some(col), Some(o)) = (color, self.scene.get_mut(id)) {
                 o.color = col;
             }
-            map.push(id);
+            map.insert(p, id);
         }
-        let names: Vec<String> = pts.iter().map(|p| o_name(&self.scene, *p)).collect();
-        let new_name = if src.name == names.concat() {
-            map.iter().map(|p| o_name(&self.scene, *p)).collect::<String>()
-        } else {
-            self.rot_name(&src.name)
-        };
-        let new = match src.def {
-            Def::Segment { .. } => Some(Def::Segment { a: map[0], b: map[1] }),
-            Def::Line { .. } => Some(Def::Line { a: map[0], b: map[1] }),
-            Def::Plane3P { .. } => Some(Def::Plane3P { a: map[0], b: map[1], c: map[2] }),
-            _ => None,
-        };
-        let result = match new {
-            Some(d) => {
-                let id = self.scene.add(new_name, d);
-                if let Some(o) = self.scene.get_mut(id) {
-                    o.color = src.color;
+        let mut results = Vec::new();
+        let mut names = Vec::new();
+        for obj in objs {
+            let src = self.scene.get(obj).cloned().unwrap();
+            let m = |p: Id| map[&p];
+            let new = match src.def {
+                Def::Segment { a, b } => Some(Def::Segment { a: m(a), b: m(b) }),
+                Def::Line { a, b } => Some(Def::Line { a: m(a), b: m(b) }),
+                Def::Plane3P { a, b, c } => Some(Def::Plane3P { a: m(a), b: m(b), c: m(c) }),
+                _ => None,
+            };
+            let result = match new {
+                Some(d) => {
+                    let pts = self.rot_points(obj).unwrap_or_default();
+                    let old_names: String = pts.iter().map(|p| o_name(&self.scene, *p)).collect();
+                    let new_name = if src.name == old_names {
+                        pts.iter().map(|p| o_name(&self.scene, map[p])).collect::<String>()
+                    } else {
+                        self.rot_name(&src.name)
+                    };
+                    let id = self.scene.add(new_name, d);
+                    if let Some(o) = self.scene.get_mut(id) {
+                        o.color = src.color;
+                    }
+                    id
                 }
-                id
-            }
-            None => map[0],
-        };
-        let rn = o_name(&self.scene, result);
+                None => map[&obj],
+            };
+            names.push(format!("{} → {}", src.name, o_name(&self.scene, result)));
+            results.push(result);
+        }
         self.form.message = Some((
             true,
-            format!("{} → {rn}: поворот на {}° вокруг оси ⊥ {} через {}", src.name, fmt(angle), self.plane_name(self.rot_plane()), o_name(&self.scene, c)),
+            format!(
+                "{}: поворот на {}° вокруг оси ⊥ {} через {}",
+                names.join(", "),
+                fmt(angle),
+                self.plane_name(self.rot_plane()),
+                o_name(&self.scene, c)
+            ),
         ));
         self.form.reset_input();
-        self.select_one(result, None);
+        self.sel = results.into_iter().map(|r| (r, None)).collect();
+        self.selected_c = None;
         self.dirty = true;
     }
 
@@ -1541,6 +1570,21 @@ impl DgApp {
                 self.create_object();
             } else if !self.form.slots.contains(&id) {
                 self.form.slots.push(id);
+            }
+            return;
+        }
+        // вращение: после центра и первого объекта щелчки добавляют / убирают объекты —
+        // все поворачиваются вместе, общие вершины — один раз
+        if tool == Tool::Rotate && self.form.slots.len() >= 2 {
+            if ROT.contains(&kind) && id != self.form.slots[0] {
+                if let Some(i) = self.form.slots.iter().position(|s| *s == id) {
+                    if self.form.slots.len() > 2 {
+                        self.form.slots.remove(i);
+                    }
+                } else {
+                    self.form.slots.push(id);
+                }
+                self.form.refocus = true;
             }
             return;
         }
@@ -2631,7 +2675,11 @@ impl DgApp {
             })
             .response;
         if filled && resp.interact(egui::Sense::click()).on_hover_text("Щёлкните, чтобы очистить").clicked() {
-            self.form.slots.truncate(idx);
+            if self.form.tool == Tool::Rotate && idx >= 2 {
+                self.form.slots.remove(idx); // дополнительный объект вращения
+            } else {
+                self.form.slots.truncate(idx);
+            }
         }
         ui.end_row();
     }
@@ -2837,6 +2885,12 @@ impl DgApp {
             let spec = self.form.slot_spec();
             for (i, (label, _)) in spec.iter().enumerate() {
                 self.selection_box(ui, label, i);
+            }
+            if tool == Tool::Rotate && self.form.slots.len() >= 2 {
+                let n = self.form.slots.len();
+                for i in 2..=n {
+                    self.selection_box(ui, &format!("Объект {i}"), i);
+                }
             }
             if tool == Tool::Spline {
                 let n = self.form.slots.len();
@@ -3846,6 +3900,137 @@ mod tests {
         app.form.rot_angle = 30.0;
         app.create_object();
         assert!(app.scene.objects.iter().any(|o| o.name == "B₂"));
+    }
+
+    /// Несколько объектов вращаются вместе: параллелограмм ABCD из четырёх отрезков
+    /// вокруг внешней точки O — общие вершины поворачиваются один раз, фигура остаётся
+    /// параллелограммом; ограничение на одну сторону поворачивает всю фигуру.
+    #[test]
+    fn rotate_parallelogram_together() {
+        let mut s = Scene::default();
+        let pa = V3::new(20.0, 10.0, 30.0);
+        let pb = V3::new(60.0, 15.0, 40.0);
+        let pc = V3::new(80.0, 40.0, 25.0);
+        let pd = pa + pc - pb;
+        let o = s.add("O".into(), Def::Point { p: V3::new(5.0, 5.0, 5.0) });
+        let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
+            .iter()
+            .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
+            .collect();
+        let sides: Vec<Id> = (0..4)
+            .map(|i| {
+                let (a, b) = (v[i], v[(i + 1) % 4]);
+                let n = format!("{}{}", o_name(&s, a), o_name(&s, b));
+                s.add(n, Def::Segment { a, b })
+            })
+            .collect();
+        let before = s.evaluate();
+        let n0 = s.objects.len();
+        let mut app = DgApp { scene: s, ..Default::default() };
+        app.set_tool(Tool::Rotate);
+        app.handle_pick(Some(o), Some(Proj::H));
+        for sd in &sides {
+            app.handle_pick(Some(*sd), Some(Proj::H));
+        }
+        // повторный щелчок убирает объект, ещё один — возвращает
+        app.handle_pick(Some(sides[2]), Some(Proj::H));
+        assert_eq!(app.form.slots.len(), 4);
+        app.handle_pick(Some(sides[2]), Some(Proj::H));
+        assert_eq!(app.form.slots.len(), 5, "{:?}", app.form.message);
+        assert_eq!(app.rot_preview(&before).len(), 4, "по дуге на каждую вершину");
+        app.form.rot_angle = 40.0;
+        app.create_object();
+        // 4 новые точки + 4 стороны
+        assert_eq!(app.scene.objects.len(), n0 + 8, "{:?}", app.form.message);
+        assert_eq!(app.sel.len(), 4);
+        let g = app.scene.evaluate();
+        let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+        for (sn, a, b) in [("A₁B₁", "A₁", "B₁"), ("B₁C₁", "B₁", "C₁"), ("C₁D₁", "C₁", "D₁"), ("D₁A₁", "D₁", "A₁")] {
+            let Def::Segment { a: sa, b: sb } = app.scene.get(id(&app, sn)).unwrap().def else { panic!("{sn}") };
+            assert_eq!((sa, sb), (id(&app, a), id(&app, b)), "{sn} соединяет общие повёрнутые вершины");
+        }
+        // форма сохранена: длины сторон, параллелограмм, высоты z не меняются (ось ⊥ π₁)
+        for (x, y) in [("A", "B"), ("B", "C"), ("C", "D"), ("D", "A")] {
+            let (x1, y1) = (format!("{x}₁"), format!("{y}₁"));
+            assert!(((p(&x1) - p(&y1)).len() - (p(x) - p(y)).len()).abs() < 1e-9);
+            assert!((p(&x1).z - p(x).z).abs() < 1e-9);
+        }
+        assert!((p("A₁") + p("C₁") - p("B₁") - p("D₁")).len() < 1e-9);
+        // одна сторона ∥ x в π₁ — поворачивается вся фигура одним углом
+        app.set_tool(Tool::Horizontal);
+        app.handle_pick(Some(id(&app, "A₁B₁")), Some(Proj::H));
+        constraints::solve(&mut app.scene, &[]);
+        let g = app.scene.evaluate();
+        let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+        assert!((p("A₁").y - p("B₁").y).abs() < 1e-6, "A′₁B′₁ ∥ x");
+        assert!((p("C₁").y - p("D₁").y).abs() < 1e-6, "C′₁D′₁ тоже ∥ x");
+        assert!((p("A₁") + p("C₁") - p("B₁") - p("D₁")).len() < 1e-6, "по-прежнему параллелограмм");
+        let angles: Vec<f64> = app
+            .scene
+            .objects
+            .iter()
+            .filter_map(|o| match o.def {
+                Def::PointRot { angle, .. } => Some(angle),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(angles.len(), 4);
+        assert!(angles.iter().all(|a| (a - angles[0]).abs() < 1e-9) && (angles[0] - 40.0).abs() > 1.0, "{angles:?}");
+        for n in ["O", "A", "B", "C", "D"] {
+            let i = id(&app, n);
+            assert!((g[&i].as_point().unwrap() - before[&i].as_point().unwrap()).len() < 1e-6, "{n} сдвинулась");
+        }
+    }
+
+    /// Треугольник ABC (три стороны и плоскость ABC) вокруг своей вершины A:
+    /// A остаётся, B и C поворачиваются по одному разу, все объекты на общих вершинах.
+    #[test]
+    fn rotate_triangle_together() {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(70.0, 20.0, 10.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(30.0, 50.0, 45.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(15.0, 15.0, 30.0) });
+        let ab = s.add("AB".into(), Def::Segment { a, b });
+        let bc = s.add("BC".into(), Def::Segment { a: b, b: c });
+        let ca = s.add("CA".into(), Def::Segment { a: c, b: a });
+        let abc = s.add("ABC".into(), Def::Plane3P { a, b, c });
+        let n0 = s.objects.len();
+        let before = s.evaluate();
+        let mut app = DgApp { scene: s, ..Default::default() };
+        app.set_tool(Tool::Rotate);
+        app.set_cur_plane(PlaneRef::Main(Proj::V)); // ось ⊥ π₂
+        app.handle_pick(Some(a), Some(Proj::V));
+        for o in [ab, bc, ca, abc] {
+            app.handle_pick(Some(o), Some(Proj::V));
+        }
+        app.handle_pick(Some(a), Some(Proj::V)); // центр не становится объектом
+        assert_eq!(app.form.slots, vec![a, ab, bc, ca, abc]);
+        app.form.rot_angle = -65.0;
+        app.create_object();
+        assert_eq!(app.scene.objects.len(), n0 + 2 + 4, "B₁, C₁ и четыре объекта: {:?}", app.form.message);
+        assert!(!app.scene.objects.iter().any(|o| o.name == "A₁"), "центр не поворачивается");
+        let (b1, c1) = (id(&app, "B₁"), id(&app, "C₁"));
+        let def = |n: &str| app.scene.get(id(&app, n)).unwrap().def.clone();
+        assert!(matches!(def("AB₁"), Def::Segment { a: x, b: y } if x == a && y == b1));
+        assert!(matches!(def("B₁C₁"), Def::Segment { a: x, b: y } if x == b1 && y == c1));
+        assert!(matches!(def("C₁A"), Def::Segment { a: x, b: y } if x == c1 && y == a));
+        assert!(matches!(def("AB₁C₁"), Def::Plane3P { a: x, b: y, c: z } if x == a && y == b1 && z == c1));
+        let g = app.scene.evaluate();
+        let p = |i: Id| g[&i].as_point().unwrap();
+        // треугольник конгруэнтен, y (удаление от π₂) не изменились
+        let side = |x: Id, y: Id| (p(x) - p(y)).len();
+        assert!((side(a, b1) - side(a, b)).abs() < 1e-9);
+        assert!((side(b1, c1) - side(b, c)).abs() < 1e-9);
+        assert!((side(c1, a) - side(c, a)).abs() < 1e-9);
+        assert!((p(b1).y - p(b).y).abs() < 1e-9 && (p(c1).y - p(c).y).abs() < 1e-9);
+        // фронтальная проекция повёрнута на один угол для обеих вершин
+        let ang = |x: V3| (x.z - p(a).z).atan2(x.x - p(a).x);
+        let d1 = ang(p(b1)) - ang(p(b));
+        let d2 = ang(p(c1)) - ang(p(c));
+        let w = |d: f64| (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        assert!((w(d1 - d2)).abs() < 1e-9 && w(d1).abs() > 0.5);
+        assert!(g.contains_key(&id(&app, "AB₁C₁")));
+        let _ = before;
     }
 
     /// Угол поворота подбирается решателем по ограничениям ∥ / ⊥ / ∥ оси на повёрнутый
