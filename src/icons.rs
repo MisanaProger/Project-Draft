@@ -1,5 +1,6 @@
 //! Векторные иконки панели инструментов (рисуются средствами egui).
 
+use crate::common::{gray, themed};
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub enum Icon {
     MeasPointPlane,
     MeasLinePlane,
     MeasPlanes,
+    Undo,
+    Redo,
 }
 
 /// Нарисовать иконку в квадрате `r` цветом `c` (акцент — `acc`).
@@ -195,6 +198,21 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
                 .collect();
             p.add(Shape::line(eq, Stroke::new(1.0 * s, acc)));
         }
+        Icon::Undo | Icon::Redo => {
+            // дуга со стрелкой
+            let flip: f32 = if icon == Icon::Redo { -1.0 } else { 1.0 };
+            let c0 = (12.0, 14.0);
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = (200.0 - i as f32 * 13.0f32).to_radians();
+                    at(c0.0 + flip * 7.0 * a.cos(), c0.1 - 7.0 * a.sin())
+                })
+                .collect();
+            let tip = pts[0];
+            p.add(Shape::line(pts, st));
+            line(tip, tip + vec2(-4.0 * s, -4.0 * s), st);
+            line(tip, tip + vec2(4.0 * s, -4.0 * s), st);
+        }
         Icon::AuxPlane => {
             // ось x12, новая ось x14 и проекции точки: A' → Aᴵⱽ
             line(at(2.0, 9.0), at(22.0, 9.0), thin);
@@ -285,9 +303,9 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str) -> egui::R
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let visuals = ui.visuals();
     let bg = if active {
-        Color32::from_rgb(210, 228, 250)
+        themed(Color32::from_rgb(210, 228, 250), Color32::from_rgb(40, 70, 110))
     } else if resp.hovered() {
-        Color32::from_gray(232)
+        gray(232)
     } else {
         Color32::TRANSPARENT
     };
@@ -301,7 +319,7 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str) -> egui::R
         );
     }
     let c = if active {
-        Color32::from_rgb(20, 70, 150)
+        themed(Color32::from_rgb(20, 70, 150), Color32::from_rgb(170, 210, 255))
     } else {
         visuals.text_color()
     };

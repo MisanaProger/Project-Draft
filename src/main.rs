@@ -5,6 +5,7 @@ mod app;
 mod common;
 mod constraints;
 mod geom;
+mod history;
 mod icons;
 mod measure;
 mod scene;

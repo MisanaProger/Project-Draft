@@ -75,7 +75,7 @@ impl CKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Constraint {
     pub id: Id,
     pub kind: CKind,

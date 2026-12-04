@@ -47,7 +47,7 @@ impl ProjKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Def {
     /// Точка по координатам.
     Point { p: V3 },
@@ -198,7 +198,7 @@ impl Def {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub id: Id,
     pub name: String,
@@ -330,6 +330,16 @@ pub fn align_dir(al: &AuxAlign, base: &Frame, g: &HashMap<Id, Geo>) -> Option<(f
     (len > 1e-6).then(|| (du / len, dv / len))
 }
 
+/// Точка пространства по двум проекциям на взаимно перпендикулярных плоскостях
+/// (точки эпюра `e1` в поле `f1` и `e2` в поле `f2`): положение в первой
+/// плоскости берётся из `e1`, удаление от неё — из `e2`.
+pub fn point_from_projections(f1: &Frame, e1: (f64, f64), f2: &Frame, e2: (f64, f64)) -> V3 {
+    let q1 = f1.point3(f1.st_of(e1));
+    let q2 = f2.point3(f2.st_of(e2));
+    let n1 = f1.eu.cross(f1.ev).normalized();
+    q1 + n1 * (q2 - q1).dot(n1)
+}
+
 /// Обозначение того, с чем связана ось: «AB» / «A′B′» (`idx` — номер поля для штрихов).
 pub fn align_name(scene: &Scene, al: &AuxAlign, idx: Option<u8>) -> String {
     al.refs()
@@ -394,7 +404,7 @@ impl Geo {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub objects: Vec<Object>,
     pub next_id: Id,
@@ -1045,6 +1055,22 @@ mod tests {
             assert!(e.dot(prev) > 0.5, "ось перескочила на шаге {k}");
             prev = e;
         }
+    }
+
+    #[test]
+    fn point_from_aux_projections() {
+        let s = Scene::demo_aux();
+        let g = s.evaluate();
+        let aux: Vec<Id> = s.objects.iter().filter(|o| o.def.kind() == Kind::Aux).map(|o| o.id).collect();
+        let Some(Geo::Aux(a4)) = g.get(&aux[0]) else { panic!() };
+        let Some(Geo::Aux(a5)) = g.get(&aux[1]) else { panic!() };
+        let p = V3::new(37.0, 21.0, 14.0);
+        for (f1, f2) in [(a4.base_frame, a4.frame), (a4.frame, a4.base_frame), (a5.base_frame, a5.frame), (a5.frame, a5.base_frame)] {
+            let q = point_from_projections(&f1, f1.epure_of(p), &f2, f2.epure_of(p));
+            assert!((q - p).len() < 1e-9, "{q:?}");
+        }
+        let (h, v) = (Frame::main(Proj::H), Frame::main(Proj::V));
+        assert!((point_from_projections(&v, v.epure_of(p), &h, h.epure_of(p)) - p).len() < 1e-9);
     }
 
     #[test]

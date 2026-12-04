@@ -181,7 +181,7 @@ impl View3D {
         };
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(244, 246, 250));
+        painter.rect_filled(rect, 0.0, themed(Color32::from_rgb(244, 246, 250), Color32::from_rgb(26, 28, 34)));
         let font = FontId::proportional(14.0);
         let text = |pos: Pos2, anchor: Align2, t: String, font: FontId, col: Color32| {
             ui.ctx()
@@ -225,12 +225,12 @@ impl View3D {
                 painter.add(Shape::convex_polygon(
                     sp.clone(),
                     *col,
-                    Stroke::new(1.0, Color32::from_gray(170)),
+                    Stroke::new(1.0, gray(170)),
                 ));
                 // подпись в углу плоскости
                 let corner = poly[2];
                 if let Some(q) = cam.point(corner * 0.92 + centroid(poly) * 0.08) {
-                    painter.text(q, Align2::CENTER_CENTER, *name, font.clone(), Color32::from_gray(110));
+                    painter.text(q, Align2::CENTER_CENTER, *name, font.clone(), gray(110));
                 }
             }
         }
@@ -243,18 +243,18 @@ impl View3D {
         ];
         for (a, b, name) in axes {
             if let Some((qa, qb)) = cam.seg(a, b) {
-                painter.line_segment([qa, qb], Stroke::new(1.6, AXIS_COLOR));
+                painter.line_segment([qa, qb], Stroke::new(1.6, axis_color()));
                 painter.text(
                     qb + (qb - qa).normalized() * 10.0,
                     Align2::CENTER_CENTER,
                     name,
                     FontId::proportional(16.0),
-                    AXIS_COLOR,
+                    axis_color(),
                 );
             }
         }
         if let Some(q) = cam.point(V3::ZERO) {
-            painter.text(q + Vec2::new(4.0, 2.0), Align2::LEFT_TOP, "O", font.clone(), AXIS_COLOR);
+            painter.text(q + Vec2::new(4.0, 2.0), Align2::LEFT_TOP, "O", font.clone(), axis_color());
         }
 
         // --- пользовательские плоскости
@@ -265,10 +265,12 @@ impl View3D {
             if let Some(Geo::Aux(ag)) = geo.get(&o.id) {
                 let poly = aux_rect(ag, bx);
                 let c = color(o.color);
+                // цвет, смешанный с фоном (бледнее основной плоскости)
+                let bgc: u16 = if is_dark() { 40 } else { 255 };
                 let light = Color32::from_rgb(
-                    ((c.r() as u16 + 2 * 255) / 3) as u8,
-                    ((c.g() as u16 + 2 * 255) / 3) as u8,
-                    ((c.b() as u16 + 2 * 255) / 3) as u8,
+                    ((c.r() as u16 + 2 * bgc) / 3) as u8,
+                    ((c.g() as u16 + 2 * bgc) / 3) as u8,
+                    ((c.b() as u16 + 2 * bgc) / 3) as u8,
                 );
                 planes.push((cam.depth(centroid(&poly)), poly, light, selected.contains(&o.id), None));
             }
@@ -418,7 +420,7 @@ impl View3D {
                         let pr = projections(p);
                         for (i, q) in pr.iter().enumerate() {
                             if let Some((a, b)) = cam.seg(p, *q) {
-                                shapes.extend(Shape::dashed_line(&[a, b], thin(LINK_COLOR), 4.0, 3.0));
+                                shapes.extend(Shape::dashed_line(&[a, b], thin(link_color()), 4.0, 3.0));
                             }
                             if let Some(s) = cam.point(*q) {
                                 top.push(Shape::circle_filled(s, 2.6, with_alpha(col, 200)));
@@ -437,7 +439,7 @@ impl View3D {
                         let ax = V3::new(p.x, 0.0, 0.0);
                         for q in [pr[0], pr[1]] {
                             if let Some((a, b)) = cam.seg(q, ax) {
-                                shapes.extend(Shape::dashed_line(&[a, b], thin(LINK_COLOR), 3.0, 3.0));
+                                shapes.extend(Shape::dashed_line(&[a, b], thin(link_color()), 3.0, 3.0));
                             }
                         }
                     }
@@ -589,7 +591,7 @@ impl View3D {
                     }
                     // новая ось — линия пересечения с базовой плоскостью
                     if let Some((qa, qb)) = cam.seg(poly[0], poly[1]) {
-                        shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.6, AXIS_COLOR)));
+                        shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.6, axis_color())));
                     }
                     if !st.show_3d_projections {
                         continue;
@@ -600,7 +602,7 @@ impl View3D {
                             Some(Geo::Point(p)) => {
                                 let f = ag.foot(*p);
                                 if let Some((a, b)) = cam.seg(*p, f) {
-                                    shapes.extend(Shape::dashed_line(&[a, b], thin(LINK_COLOR), 4.0, 3.0));
+                                    shapes.extend(Shape::dashed_line(&[a, b], thin(link_color()), 4.0, 3.0));
                                 }
                                 if let Some(s) = cam.point(f) {
                                     top.push(Shape::circle_filled(s, 2.6, with_alpha(oc, 200)));
@@ -658,7 +660,7 @@ impl View3D {
             Align2::LEFT_TOP,
             "3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб, двойной щелчок — сброс",
             FontId::proportional(12.0),
-            Color32::from_gray(90),
+            gray(90),
         );
 
         if resp.clicked()

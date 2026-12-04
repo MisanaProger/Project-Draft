@@ -190,7 +190,7 @@ impl View2D {
         }
         let resp = ui.interact(rect, ui.scope_id().with("view2d"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, BG_COLOR);
+        painter.rect_filled(rect, 0.0, bg_color());
 
         let m = Mapper {
             o: rect.center() + self.offset,
@@ -217,7 +217,7 @@ impl View2D {
                 .find(|s| s * self.scale >= 18.0)
                 .unwrap_or(500.0)
                 * self.scale;
-            let gc = Color32::from_gray(232);
+            let gc = gray(232);
             let mut x = m.o.x - ((m.o.x - rect.left()) / step).floor() * step;
             while x < rect.right() {
                 shapes.push(Shape::line_segment(
@@ -237,7 +237,7 @@ impl View2D {
         }
 
         // --- оси
-        let ax = Stroke::new(1.3, AXIS_COLOR);
+        let ax = Stroke::new(1.3, axis_color());
         let right_end = if st.show_p3 { rect.right() } else { m.o.x };
         shapes.push(Shape::line_segment(
             [Pos2::new(rect.left(), m.o.y), Pos2::new(right_end, m.o.y)],
@@ -265,19 +265,19 @@ impl View2D {
             let len = (rect.right() - m.o.x).max(rect.bottom() - m.o.y).max(0.0);
             shapes.push(Shape::line_segment(
                 [m.o, m.o + Vec2::new(len, len)],
-                Stroke::new(1.0, Color32::from_gray(150)),
+                Stroke::new(1.0, gray(150)),
             ));
         }
         // подписи полей
         let field_font = FontId::proportional(13.0);
-        let fc = Color32::from_gray(160);
+        let fc = gray(160);
         let field_labels = [
             (m.o + Vec2::new(-10.0, -10.0), Align2::RIGHT_BOTTOM, "П₂"),
             (m.o + Vec2::new(-10.0, 10.0), Align2::RIGHT_TOP, "П₁"),
         ];
 
         // --- объекты
-        let link = Stroke::new(0.8, LINK_COLOR);
+        let link = Stroke::new(0.8, link_color());
         for o in scene.objects.iter().filter(|o| o.visible) {
             let Some(g) = geo.get(&o.id) else { continue };
             let sel = selected.contains(&o.id);
@@ -367,7 +367,7 @@ impl View2D {
                             ));
                             let mut closed = poly.clone();
                             closed.push(poly[0]);
-                            shapes.push(Shape::line(closed, Stroke::new(1.2, Color32::from_gray(70))));
+                            shapes.push(Shape::line(closed, Stroke::new(1.2, gray(70))));
                             for i in 0..poly.len() {
                                 hits.push(Hit::Seg(poly[i], poly[(i + 1) % poly.len()], o.id, *pr));
                             }
@@ -528,7 +528,7 @@ impl View2D {
             if sel {
                 shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
             }
-            shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.3, AXIS_COLOR)));
+            shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.3, axis_color())));
             // видимая часть оси — для выбора щелчком
             if let Some((ca, cb)) = clip_to_rect(qa, qb, rect) {
                 hits.push(Hit::Seg(ca, cb, o.id, ag.base));
@@ -552,7 +552,7 @@ impl View2D {
                         t
                     },
                     FontId::proportional(15.0),
-                    AXIS_COLOR,
+                    axis_color(),
                 ));
                 top.push(painter_text(
                     ui,
@@ -623,7 +623,7 @@ impl View2D {
                         shapes.push(Shape::convex_polygon(poly.clone(), with_alpha(oc, 30), Stroke::NONE));
                         let mut closed = poly.clone();
                         closed.push(poly[0]);
-                        shapes.push(Shape::line(closed, Stroke::new(1.2, Color32::from_gray(70))));
+                        shapes.push(Shape::line(closed, Stroke::new(1.2, gray(70))));
                     }
                     Geo::Curve(pts, closed) => {
                         let mut q: Vec<Pos2> = pts.iter().map(|p| pnt(*p)).collect();
@@ -649,7 +649,7 @@ impl View2D {
 
         painter.extend(shapes);
         for (p, a, t) in axis_labels {
-            painter.text(p, a, t, afont.clone(), AXIS_COLOR);
+            painter.text(p, a, t, afont.clone(), axis_color());
         }
         for (p, a, t) in field_labels {
             painter.text(p, a, t, field_font.clone(), fc);
@@ -691,6 +691,26 @@ impl View2D {
             painter.circle_filled(q, 5.0, SELECT_COLOR);
         }
 
+        // --- ось перехода, по которой строится точка
+        if let Some((o, d)) = overlay.hl_axis {
+            let a = m.map2(o);
+            let b = m.map2((o.0 + d.0, o.1 + d.1));
+            let dir = (b - a).normalized();
+            let len = rect.width() + rect.height();
+            painter.line_segment(
+                [a - dir * len * 2.0, a + dir * len * 2.0],
+                Stroke::new(6.0, with_alpha(Color32::from_rgb(33, 150, 243), 90)),
+            );
+        }
+        if let Some((w, d)) = overlay.pending_link {
+            let q = m.map2(w);
+            let b = m.map2((w.0 + d.0, w.1 + d.1));
+            let dir = (b - q).normalized();
+            let len = rect.width() + rect.height();
+            painter.extend(Shape::dashed_line(&[q - dir * len, q + dir * len], Stroke::new(1.2, SELECT_COLOR), 6.0, 4.0));
+            painter.circle_filled(q, 5.0, SELECT_COLOR);
+        }
+
         // --- подписи проекций точек (совпавшие — одной подписью)
         let mut groups: Vec<(Pos2, Vec<String>, Color32)> = Vec::new();
         for (q, t, c) in point_labels {
@@ -698,7 +718,7 @@ impl View2D {
                 Some(g) => {
                     if !g.1.contains(&t) {
                         g.1.push(t);
-                        g.2 = AXIS_COLOR;
+                        g.2 = axis_color();
                     }
                 }
                 None => groups.push((q, vec![t], c)),
@@ -864,7 +884,7 @@ impl View2D {
                 Align2::LEFT_BOTTOM,
                 txt,
                 FontId::monospace(12.0),
-                Color32::from_gray(90),
+                gray(90),
             );
         }
         painter.text(
@@ -872,7 +892,7 @@ impl View2D {
             Align2::LEFT_TOP,
             "Эпюр (комплексный чертёж)",
             FontId::proportional(14.0),
-            Color32::from_gray(70),
+            gray(70),
         );
 
         let note_at = |pos: Pos2| {
@@ -930,7 +950,7 @@ impl View2D {
 use crate::scene::fmt;
 
 /// Цифра нижним индексом.
-fn subscript(n: u8) -> char {
+pub fn subscript(n: u8) -> char {
     ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'][(n % 10) as usize]
 }
 

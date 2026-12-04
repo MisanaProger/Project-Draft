@@ -88,8 +88,9 @@ impl Neg for V3 {
 }
 
 /// Плоскость проекций эпюра: H = П₁ (x, y), V = П₂ (x, z), W = П₃ (y, z).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Proj {
+    #[default]
     H,
     V,
     W,

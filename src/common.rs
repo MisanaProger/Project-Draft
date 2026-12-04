@@ -29,6 +29,9 @@ pub struct Settings {
     pub show_constraints: bool,
     /// Образующие линейчатых поверхностей.
     pub show_generators: bool,
+    /// Тёмная тема.
+    #[serde(default)]
+    pub dark: bool,
 }
 
 impl Default for Settings {
@@ -44,6 +47,7 @@ impl Default for Settings {
             show_hidden: true,
             show_constraints: true,
             show_generators: true,
+            dark: false,
         }
     }
 }
@@ -129,10 +133,37 @@ pub fn sub(name: &str, idx: u8) -> String {
     }
 }
 
-pub const AXIS_COLOR: Color32 = Color32::from_rgb(40, 40, 40);
-pub const LINK_COLOR: Color32 = Color32::from_rgb(120, 120, 120);
+// --- тема оформления: светлая / тёмная
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_dark(d: bool) {
+    DARK.store(d, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn is_dark() -> bool {
+    DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// Цвет в зависимости от темы.
+pub fn themed(light: Color32, dark: Color32) -> Color32 {
+    if is_dark() { dark } else { light }
+}
+/// Оттенок серого, заданный для светлой темы; в тёмной — «вывернутый».
+pub fn gray(v: u8) -> Color32 {
+    if is_dark() {
+        Color32::from_gray((275 - v as i32).clamp(20, 225) as u8)
+    } else {
+        Color32::from_gray(v)
+    }
+}
+pub fn axis_color() -> Color32 {
+    gray(40)
+}
+pub fn link_color() -> Color32 {
+    gray(120)
+}
+pub fn bg_color() -> Color32 {
+    themed(Color32::from_rgb(252, 252, 248), Color32::from_rgb(30, 32, 36))
+}
 pub const SELECT_COLOR: Color32 = Color32::from_rgb(255, 170, 0);
-pub const BG_COLOR: Color32 = Color32::from_rgb(252, 252, 248);
 
 /// Подпись ограничения на чертеже.
 pub struct Note {
@@ -154,6 +185,10 @@ pub struct Overlay {
     pub aux_first: Option<(f64, f64)>,
     /// Первая указанная проекция строящейся точки: (поле, координаты в поле).
     pub pending: Option<(crate::geom::Proj, f64, f64)>,
+    /// Подсвеченная ось перехода (точка эпюра и направление), при построении точки.
+    pub hl_axis: Option<((f64, f64), (f64, f64))>,
+    /// Первая проекция точки в паре с доп. плоскостью: точка эпюра и направление линии связи.
+    pub pending_link: Option<((f64, f64), (f64, f64))>,
     pub notes: Vec<Note>,
     /// Подсказка-курсор: инструмент ждёт щелчка.
     pub placing: bool,
@@ -192,7 +227,7 @@ pub fn note_label(
     let fill = if n.selected {
         with_alpha(SELECT_COLOR, 200)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 225)
+        themed(Color32::from_rgba_unmultiplied(255, 255, 255, 225), Color32::from_rgba_unmultiplied(40, 42, 48, 230))
     };
     painter.rect_filled(rect, 3.0, fill);
     painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, col), egui::StrokeKind::Inside);

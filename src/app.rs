@@ -330,6 +330,12 @@ struct Form {
     xyz: [f64; 3],
     /// Выбранные объекты (для построений — по слотам, для ограничений — по порядку).
     slots: Vec<Id>,
+    /// Поля ввода открытого диалога по порядку (id, числовое ли) — для клавиатуры.
+    fields: Vec<(egui::Id, bool)>,
+    /// Какой диалог открыт: при смене — фокус на первое поле.
+    dlg_key: Option<(Tool, Option<Id>, Option<Id>)>,
+    /// Поставить фокус на первое поле в следующем кадре.
+    refocus: bool,
     /// Поле эпюра, в котором выбран каждый объект из `slots` (для ограничений).
     slot_projs: Vec<Option<Proj>>,
     axis: Option<Axis>,
@@ -348,9 +354,29 @@ struct Form {
     /// и поле, в котором она указана (для основной базовой плоскости).
     aux_first: Option<(f64, f64)>,
     aux_field: Option<Proj>,
-    /// Базовая дополнительная плоскость (None — П₁/П₂/П₃ по полю щелчка).
+    /// Текущая дополнительная плоскость (None — текущая основная `cur_main`).
     aux_base: Option<Id>,
+    /// Текущая основная плоскость, когда доп. не выбрана.
+    cur_main: Proj,
+    /// Ось перехода, по которой строится точка двумя щелчками.
+    pt_axis: Option<(PlaneRef, PlaneRef)>,
+    /// Первая проекция точки в паре с доп. плоскостью: (в поле второй плоскости?, точка эпюра).
+    pending_aux: Option<(bool, (f64, f64))>,
 }
+
+/// Плоскость проекций: основная или дополнительная.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaneRef {
+    Main(Proj),
+    Aux(Id),
+}
+
+impl Default for PlaneRef {
+    fn default() -> Self {
+        PlaneRef::Main(Proj::H)
+    }
+}
+
 
 impl Form {
     fn slot_spec(&self) -> Vec<Slot> {
@@ -397,10 +423,11 @@ impl Form {
         self.pending = None;
         self.cproj = None;
         self.aux_first = None;
+        self.pending_aux = None;
     }
 
     fn busy(&self) -> bool {
-        !self.slots.is_empty() || self.pending.is_some() || self.aux_first.is_some()
+        !self.slots.is_empty() || self.pending.is_some() || self.aux_first.is_some() || self.pending_aux.is_some()
     }
 
     fn build_object(&self) -> Result<Def, String> {
@@ -571,8 +598,8 @@ impl Form {
                 (None, None) => {
                     "Щёлкните первую точку новой оси в поле П₁ или П₂ (можно по проекции точки).".into()
                 }
-                (None, Some(_)) => "Щёлкните первую точку новой оси рядом с проекциями на базовой \
-                                    плоскости (база выбрана в диалоге)."
+                (None, Some(_)) => "Щёлкните первую точку новой оси рядом с проекциями на текущей \
+                                    плоскости (выбрана справа на панели)."
                     .into(),
                 (Some(_), _) => "Щёлкните вторую точку новой оси (Esc — отмена).".into(),
             },
@@ -668,6 +695,9 @@ pub struct DgApp {
     /// Координаты, заданные пользователем (перетаскиванием или вводом).
     #[serde(skip)]
     lock: Option<(Id, [bool; 3])>,
+    /// История операций (undo/redo).
+    #[serde(skip)]
+    history: Option<crate::history::History>,
 }
 
 impl Default for DgApp {
@@ -688,8 +718,15 @@ impl Default for DgApp {
             renaming: None,
             dirty: true,
             lock: None,
+            history: None,
         }
     }
+}
+
+/// Зарегистрировать поле ввода диалога для перехода Enter / ↑ / ↓.
+fn reg(fields: &mut Vec<(egui::Id, bool)>, numeric: bool, r: egui::Response) -> egui::Response {
+    fields.push((r.id, numeric));
+    r
 }
 
 fn red() -> Color32 {
@@ -730,11 +767,12 @@ fn constraint_icon(k: &CKind) -> Icon {
 
 impl DgApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::light());
         let mut app: DgApp = cc
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
+        set_dark(app.settings.dark);
+        cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         app.form.name = app.scene.suggest_name(Kind::Point);
         app.dirty = true;
         app
@@ -747,18 +785,6 @@ impl DgApp {
             self.form.message = None;
             self.form.last_dim = None;
             self.form.name = self.scene.suggest_name(t.result_kind());
-            // перенос плоскостей продолжает цепочку: база — последняя доп. плоскость
-            if t == Tool::AuxPlane
-                && self.form.aux_base.is_none_or(|b| self.scene.get(b).is_none())
-            {
-                self.form.aux_base = self
-                    .scene
-                    .objects
-                    .iter()
-                    .rev()
-                    .find(|o| o.def.kind() == Kind::Aux)
-                    .map(|o| o.id);
-            }
             if self.form.radius <= 0.0 {
                 self.form.radius = 25.0;
                 self.form.small = 8.0;
@@ -852,6 +878,8 @@ impl DgApp {
 
     fn load_scene(&mut self, s: Scene) {
         self.scene = s;
+        self.form.aux_base = None;
+        self.form.pt_axis = None;
         self.sel.clear();
         self.selected_c = None;
         self.editing = None;
@@ -862,6 +890,36 @@ impl DgApp {
         self.view2d.reset();
         let g = self.scene.evaluate();
         self.view3d.fit(&work_box(&g));
+    }
+
+    fn undo(&mut self) {
+        if let Some(s) = self.history.as_mut().and_then(|h| h.undo()) {
+            self.restore(s);
+        }
+    }
+    fn redo(&mut self) {
+        if let Some(s) = self.history.as_mut().and_then(|h| h.redo()) {
+            self.restore(s);
+        }
+    }
+    fn history_goto(&mut self, i: usize) {
+        if let Some(s) = self.history.as_mut().and_then(|h| h.goto(i)) {
+            self.restore(s);
+        }
+    }
+    /// Восстановить состояние из истории (без запуска решателя — снимок уже согласован).
+    fn restore(&mut self, s: Scene) {
+        self.scene = s;
+        self.sel.retain(|x| self.scene.get(x.0).is_some());
+        self.selected_c = None;
+        self.editing = None;
+        self.conflicts.clear();
+        self.lock = None;
+        self.form.reset_input();
+        self.form.name = self.scene.suggest_name(self.form.tool.result_kind());
+        if self.form.aux_base.is_some_and(|b| self.scene.get(b).is_none()) {
+            self.form.aux_base = None;
+        }
     }
 
     fn delete_object(&mut self, id: Id) {
@@ -1307,7 +1365,7 @@ impl DgApp {
             return;
         }
         if matches!(tool, Tool::Segment | Tool::Line) {
-            self.segment_click(c);
+            self.segment_click(c, geo);
             return;
         }
         if tool != Tool::Point {
@@ -1348,21 +1406,21 @@ impl DgApp {
                 _ => {}
             }
         }
-        if let Some(id) = self.point_by_clicks(&c) {
+        if let Some(id) = self.point_by_clicks(&c, geo) {
             self.select_one(id, None);
         }
     }
 
     /// Отрезок/прямая без диалога: точки берутся щелчком по проекциям или
     /// создаются двумя щелчками в разных полях; отрезки строятся цепочкой.
-    fn segment_click(&mut self, c: Click2D) {
+    fn segment_click(&mut self, c: Click2D, geo: &HashMap<Id, Geo>) {
         let tool = self.form.tool;
         let pid = match c.obj {
             Some(id) if self.scene.get(id).is_some_and(|o| o.def.kind() == Kind::Point) => {
                 self.form.pending = None;
                 Some(id)
             }
-            _ => self.point_by_clicks(&c),
+            _ => self.point_by_clicks(&c, geo),
         };
         let Some(pid) = pid else { return };
         if self.form.slots.last() == Some(&pid) {
@@ -1383,7 +1441,13 @@ impl DgApp {
     }
 
     /// Новая точка двумя щелчками в разных полях эпюра (первый — запоминается).
-    fn point_by_clicks(&mut self, c: &Click2D) -> Option<Id> {
+    fn point_by_clicks(&mut self, c: &Click2D, geo: &HashMap<Id, Geo>) -> Option<Id> {
+        if let Some((pa, pb)) = self.point_axis(geo)
+            && matches!(pb, PlaneRef::Aux(_))
+        {
+            let p = self.aux_point_click(c, pa, pb, geo)?;
+            return Some(self.add_point_at(p));
+        }
         let (a, b) = c.uv;
         let Some((pp, pa, pb)) = self.form.pending else {
             self.form.pending = Some((c.proj, a, b));
@@ -1400,28 +1464,163 @@ impl DgApp {
             _ => None,
         };
         match xyz {
-            Some((x, y, z)) => {
-                let name = if self.form.tool == Tool::Point {
-                    self.form.name.clone()
-                } else {
-                    self.scene.suggest_name(Kind::Point)
-                };
-                let id = self.scene.add(name, Def::Point { p: V3::new(x, y, z) });
-                let n = o_name(&self.scene, id);
-                self.form.message =
-                    Some((true, format!("Точка {n} ({}; {}; {})", fmt(x), fmt(y), fmt(z))));
-                if self.form.tool == Tool::Point {
-                    self.form.name = self.scene.suggest_name(Kind::Point);
-                }
-                self.form.pending = None;
-                self.dirty = true;
-                Some(id)
-            }
+            Some((x, y, z)) => Some(self.add_point_at(V3::new(x, y, z))),
             None => {
                 self.form.pending = Some((c.proj, a, b));
                 None
             }
         }
+    }
+
+    fn add_point_at(&mut self, p: V3) -> Id {
+        let name = if self.form.tool == Tool::Point {
+            self.form.name.clone()
+        } else {
+            self.scene.suggest_name(Kind::Point)
+        };
+        let id = self.scene.add(name, Def::Point { p });
+        let n = o_name(&self.scene, id);
+        self.form.message = Some((true, format!("Точка {n} ({}; {}; {})", fmt(p.x), fmt(p.y), fmt(p.z))));
+        if self.form.tool == Tool::Point {
+            self.form.name = self.scene.suggest_name(Kind::Point);
+        }
+        self.form.pending = None;
+        self.dirty = true;
+        id
+    }
+
+    // --- текущая плоскость и оси перехода
+
+    fn cur_plane(&self) -> PlaneRef {
+        match self.form.aux_base {
+            Some(id) => PlaneRef::Aux(id),
+            None => PlaneRef::Main(self.form.cur_main),
+        }
+    }
+    fn set_cur_plane(&mut self, p: PlaneRef) {
+        if p == self.cur_plane() {
+            return;
+        }
+        match p {
+            PlaneRef::Main(pr) => {
+                self.form.aux_base = None;
+                self.form.cur_main = pr;
+            }
+            PlaneRef::Aux(id) => self.form.aux_base = Some(id),
+        }
+        self.form.pt_axis = None;
+        self.form.reset_input();
+    }
+    /// Все плоскости проекций сцены (для выбора текущей).
+    fn planes(&self) -> Vec<PlaneRef> {
+        let mut v = vec![PlaneRef::Main(Proj::H), PlaneRef::Main(Proj::V)];
+        if self.settings.show_p3 {
+            v.push(PlaneRef::Main(Proj::W));
+        }
+        v.extend(self.scene.objects.iter().filter(|o| o.def.kind() == Kind::Aux).map(|o| PlaneRef::Aux(o.id)));
+        v
+    }
+    fn plane_name(&self, p: PlaneRef) -> String {
+        match p {
+            PlaneRef::Main(pr) => pr.name().to_string(),
+            PlaneRef::Aux(id) => o_name(&self.scene, id),
+        }
+    }
+    fn plane_index(&self, p: PlaneRef) -> u8 {
+        match p {
+            PlaneRef::Main(pr) => pr.index(),
+            PlaneRef::Aux(id) => self.scene.aux_index(id),
+        }
+    }
+    /// Базовая плоскость доп. плоскости.
+    fn plane_parent(&self, id: Id) -> Option<PlaneRef> {
+        match self.scene.get(id).map(|o| &o.def) {
+            Some(Def::AuxProj { parent: Some(p), .. }) => Some(PlaneRef::Aux(*p)),
+            Some(Def::AuxProj { base, .. }) => Some(PlaneRef::Main(*base)),
+            _ => None,
+        }
+    }
+    /// Оси перехода от текущей плоскости: пары (база, вторая плоскость).
+    fn point_axes(&self) -> Vec<(PlaneRef, PlaneRef)> {
+        use PlaneRef::*;
+        let cur = self.cur_plane();
+        let mut v = Vec::new();
+        match cur {
+            Main(Proj::H) => v.push((Main(Proj::H), Main(Proj::V))),
+            Main(Proj::V) => {
+                v.push((Main(Proj::H), Main(Proj::V)));
+                if self.settings.show_p3 {
+                    v.push((Main(Proj::V), Main(Proj::W)));
+                }
+            }
+            Main(Proj::W) => v.push((Main(Proj::V), Main(Proj::W))),
+            Aux(id) => v.extend(self.plane_parent(id).map(|p| (p, cur))),
+        }
+        for o in &self.scene.objects {
+            if o.def.kind() == Kind::Aux && self.plane_parent(o.id) == Some(cur) {
+                v.push((cur, Aux(o.id)));
+            }
+        }
+        v
+    }
+    /// Выбранная ось перехода (по умолчанию — первая).
+    fn point_axis(&self, geo: &HashMap<Id, Geo>) -> Option<(PlaneRef, PlaneRef)> {
+        let axes: Vec<_> = self.point_axes().into_iter().filter(|a| self.axis_geom(a.0, a.1, geo).is_some()).collect();
+        self.form.pt_axis.filter(|a| axes.contains(a)).or(axes.first().copied())
+    }
+    fn axis_label(&self, a: PlaneRef, b: PlaneRef) -> String {
+        use crate::view2d::subscript;
+        format!(
+            "x{}{} ({} / {})",
+            subscript(self.plane_index(a)),
+            subscript(self.plane_index(b)),
+            self.plane_name(a),
+            self.plane_name(b)
+        )
+    }
+    fn plane_frame(&self, p: PlaneRef, geo: &HashMap<Id, Geo>) -> Option<Frame> {
+        match p {
+            PlaneRef::Main(pr) => Some(Frame::main(pr)),
+            PlaneRef::Aux(id) => match geo.get(&id) {
+                Some(Geo::Aux(ag)) => Some(ag.frame),
+                _ => None,
+            },
+        }
+    }
+    /// Ось между плоскостями `a` (база) и `b`: точка эпюра `o2`, направление `du`,
+    /// `dv` — нормаль к оси в сторону поля `b`.
+    fn axis_geom(&self, a: PlaneRef, b: PlaneRef, geo: &HashMap<Id, Geo>) -> Option<Frame> {
+        use PlaneRef::*;
+        self.plane_frame(a, geo)?;
+        match (a, b) {
+            (Main(Proj::H), Main(Proj::V)) => Some(Frame { o2: (0.0, 0.0), du: (1.0, 0.0), dv: (0.0, -1.0), ..Frame::main(Proj::V) }),
+            (Main(Proj::V), Main(Proj::W)) => Some(Frame { o2: (0.0, 0.0), du: (0.0, 1.0), dv: (1.0, 0.0), ..Frame::main(Proj::W) }),
+            (_, Aux(_)) => self.plane_frame(b, geo),
+            _ => None,
+        }
+    }
+
+    /// Точка по двум щелчкам в паре «плоскость — доп. плоскость»: поле щелчка
+    /// определяется стороной от оси перехода.
+    fn aux_point_click(&mut self, c: &Click2D, a: PlaneRef, b: PlaneRef, geo: &HashMap<Id, Geo>) -> Option<V3> {
+        let (fa, fb, ax) = (self.plane_frame(a, geo)?, self.plane_frame(b, geo)?, self.axis_geom(a, b, geo)?);
+        let w = c.epure;
+        let in_b = (w.0 - ax.o2.0) * ax.dv.0 + (w.1 - ax.o2.1) * ax.dv.1 > 0.0;
+        let Some((first_b, w0)) = self.form.pending_aux else {
+            self.form.pending_aux = Some((in_b, w));
+            self.form.message = None;
+            return None;
+        };
+        if first_b == in_b {
+            // щёлкнули в том же поле — заменить первую проекцию
+            self.form.pending_aux = Some((in_b, w));
+            return None;
+        }
+        let (f1, e1, f2, e2) = if first_b { (fb, w0, fa, w) } else { (fa, w0, fb, w) };
+        let p = point_from_projections(&f1, e1, &f2, e2);
+        let r = |v: f64| (v * 100.0).round() / 100.0;
+        self.form.pending_aux = None;
+        Some(V3::new(r(p.x), r(p.y), r(p.z)))
     }
 
     /// Базовая плоскость для новой дополнительной плоскости проекций:
@@ -1533,8 +1732,22 @@ impl DgApp {
                     self.json = Some((s, None));
                 }
             });
+            ui.menu_button("Правка", |ui| {
+                let (cu, cr) = self.history.as_ref().map_or((false, false), |h| (h.can_undo(), h.can_redo()));
+                if ui.add_enabled(cu, egui::Button::new("Отменить").shortcut_text("Ctrl+Z")).clicked() {
+                    self.undo();
+                }
+                if ui.add_enabled(cr, egui::Button::new("Повторить").shortcut_text("Ctrl+Y")).clicked() {
+                    self.redo();
+                }
+            });
             ui.menu_button("Вид", |ui| {
                 let s = &mut self.settings;
+                if ui.checkbox(&mut s.dark, "Тёмная тема").changed() {
+                    set_dark(s.dark);
+                    ui.ctx().set_visuals(if s.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+                }
+                ui.separator();
                 ui.checkbox(&mut s.show_p3, "Профильная плоскость П₃");
                 ui.checkbox(&mut s.show_links, "Линии связи");
                 ui.checkbox(&mut s.show_traces, "Следы плоскостей");
@@ -1597,6 +1810,22 @@ impl DgApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            let (ul, rl) = match &self.history {
+                Some(h) => (h.undo_label().map(str::to_string), h.redo_label().map(str::to_string)),
+                None => (None, None),
+            };
+            let tip_u = format!("Отменить (Ctrl+Z){}", ul.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
+            let tip_r =
+                format!("Повторить (Ctrl+Y, Ctrl+Shift+Z){}", rl.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
+            if ui.add_enabled_ui(ul.is_some(), |ui| icons::button(ui, Icon::Undo, false, &tip_u)).inner.clicked() {
+                self.undo();
+            }
+            if ui.add_enabled_ui(rl.is_some(), |ui| icons::button(ui, Icon::Redo, false, &tip_r)).inner.clicked() {
+                self.redo();
+            }
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
             for (gi, group) in Tool::GROUPS.iter().enumerate() {
                 if gi > 0 {
                     ui.add_space(4.0);
@@ -1610,6 +1839,35 @@ impl DgApp {
                     }
                 }
             }
+            // текущая плоскость проекций
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let cur = self.cur_plane();
+                let mut pick = cur;
+                egui::ComboBox::from_id_salt("cur_plane")
+                    .width(110.0)
+                    .selected_text(RichText::new(self.plane_name(cur)).strong())
+                    .show_ui(ui, |ui| {
+                        for p in self.planes() {
+                            let label = match p {
+                                PlaneRef::Aux(id) => match self.plane_parent(id) {
+                                    Some(b) => format!("{} ⊥ {}", self.plane_name(p), self.plane_name(b)),
+                                    None => self.plane_name(p),
+                                },
+                                PlaneRef::Main(_) => self.plane_name(p),
+                            };
+                            ui.selectable_value(&mut pick, p, label);
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Текущая плоскость проекций: от неё строятся новые доп. плоскости, \
+                         точки строятся по её осям перехода. Новая доп. плоскость становится текущей.",
+                    );
+                ui.label("Плоскость:");
+                if pick != cur {
+                    self.set_cur_plane(pick);
+                }
+            });
         });
     }
 
@@ -1706,6 +1964,34 @@ impl DgApp {
         egui::CollapsingHeader::new(RichText::new(format!("Анализ 3D ({})", self.measures.len())).strong())
             .default_open(true)
             .show(ui, |ui| self.measure_list(ui, geo));
+
+        ui.add_space(6.0);
+        ui.separator();
+        let n = self.history.as_ref().map_or(0, |h| h.len() - 1);
+        egui::CollapsingHeader::new(RichText::new(format!("История ({n})")).strong())
+            .default_open(false)
+            .show(ui, |ui| self.history_list(ui));
+    }
+
+    fn history_list(&mut self, ui: &mut egui::Ui) {
+        let Some(h) = &self.history else { return };
+        let pos = h.pos();
+        let mut go = None;
+        // свежие операции — сверху
+        let items: Vec<(usize, String)> = h.entries().map(|(i, l)| (i, l.to_string())).collect();
+        for (i, label) in items.into_iter().rev() {
+            let mut txt = RichText::new(&label);
+            if i > pos {
+                txt = txt.weak().italics(); // отменённые — можно повторить
+            }
+            let r = ui.selectable_label(i == pos, txt).on_hover_text("Вернуться к этому состоянию");
+            if r.clicked() {
+                go = Some(i);
+            }
+        }
+        if let Some(i) = go {
+            self.history_goto(i);
+        }
     }
 
     fn measure_list(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
@@ -1790,7 +2076,7 @@ impl DgApp {
                     if self.conflicts.contains(&id) {
                         txt = RichText::new(format!("⚠ {}", txt.text()))
                             .color(red())
-                            .background_color(Color32::from_rgb(255, 225, 225));
+                            .background_color(themed(Color32::from_rgb(255, 225, 225), Color32::from_rgb(90, 35, 35)));
                     }
                     ui.selectable_label(self.selected_c == Some(id), txt)
                         .on_hover_text(match err {
@@ -1853,6 +2139,41 @@ impl DgApp {
         };
         let mut ok = false;
         let mut cancel = false;
+        // клавиатура: Enter / ↓ — следующее поле, ↑ — предыдущее, Enter на последнем — завершить
+        let prev = std::mem::take(&mut self.form.fields);
+        let cur = ctx.memory(|m| m.focused()).and_then(|f| prev.iter().position(|x| x.0 == f));
+        let mut go: Option<usize> = None;
+        let mut enter_last = false;
+        if let Some(i) = cur {
+            let (down, up) = ctx.input_mut(|inp| {
+                (
+                    inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                )
+            });
+            let enter = ctx.input(|inp| inp.key_pressed(egui::Key::Enter));
+            if down || enter {
+                if i + 1 < prev.len() {
+                    go = Some(i + 1);
+                    // Enter не должен дойти до следующего поля (оно сразу потеряло бы фокус)
+                    ctx.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                } else if enter {
+                    enter_last = true;
+                }
+            }
+            if up {
+                go = Some(i.saturating_sub(1));
+            }
+        }
+        // фокус переносится до отрисовки полей: старое поле применит введённый текст,
+        // новое — выделит своё значение целиком (ввод сразу заменяет его)
+        if std::mem::take(&mut self.form.refocus) {
+            go = prev.iter().position(|f| f.1).or((!prev.is_empty()).then_some(0));
+        }
+        if let Some(j) = go.filter(|j| *j < prev.len()) {
+            let id = prev[j].0;
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
         egui::Window::new(RichText::new(&title).strong())
             .id(egui::Id::unique("op_dialog"))
             .default_pos(anchor)
@@ -1901,8 +2222,23 @@ impl DgApp {
                     ui.colored_label(if *good { OK_COLOR } else { red() }, msg);
                 }
             });
+        if enter_last && tool != Tool::Select {
+            ok = true;
+        }
+        // новый диалог построения — сразу ввод в первое (числовое, если есть) поле
+        let key = (tool, self.single(), self.selected_c);
+        if self.form.dlg_key != Some(key) {
+            self.form.dlg_key = Some(key);
+            if tool != Tool::Select {
+                self.form.refocus = true;
+                ctx.request_repaint();
+            }
+        }
         if ok {
             self.create_object();
+            // следующая точка/объект — снова с первого поля
+            self.form.refocus = true;
+            ctx.request_repaint();
         }
         if cancel {
             if tool == Tool::Select {
@@ -1927,15 +2263,15 @@ impl DgApp {
         let filled = txt.is_some();
         let active = idx == self.form.slots.len();
         let fill = if filled {
-            Color32::from_rgb(220, 235, 252)
+            themed(Color32::from_rgb(220, 235, 252), Color32::from_rgb(35, 55, 85))
         } else if active {
-            Color32::from_rgb(255, 248, 220)
+            themed(Color32::from_rgb(255, 248, 220), Color32::from_rgb(70, 60, 30))
         } else {
-            Color32::from_gray(245)
+            gray(245)
         };
         let resp = egui::Frame::new()
             .fill(fill)
-            .stroke(egui::Stroke::new(1.0, Color32::from_gray(200)))
+            .stroke(egui::Stroke::new(1.0, gray(200)))
             .corner_radius(3.0)
             .inner_margin(egui::Margin::symmetric(6, 2))
             .show(ui, |ui| {
@@ -2000,35 +2336,49 @@ impl DgApp {
             self.form.reset_input();
         }
         if tool == Tool::AuxPlane {
-            let auxes: Vec<(Id, String)> = self
-                .scene
-                .objects
-                .iter()
-                .filter(|o| o.def.kind() == Kind::Aux)
-                .map(|o| (o.id, o.name.clone()))
-                .collect();
-            if self.form.aux_base.is_some_and(|b| !auxes.iter().any(|a| a.0 == b)) {
-                self.form.aux_base = None;
-            }
-            let before = self.form.aux_base;
-            let cur = match self.form.aux_base {
-                Some(b) => format!("⊥ {}", o_name(&self.scene, b)),
-                None => "⊥ П₁ / П₂ / П₃ (по полю щелчка)".into(),
-            };
+            let cur = self.cur_plane();
+            let mut pick = cur;
             ui.horizontal(|ui| {
-                ui.label("Новая плоскость");
+                ui.label("Новая плоскость ⊥");
                 egui::ComboBox::from_id_salt("dlg_aux_base")
-                    .width(170.0)
-                    .selected_text(cur)
+                    .width(150.0)
+                    .selected_text(match cur {
+                        PlaneRef::Main(_) => "П₁ / П₂ / П₃ (по полю щелчка)".to_string(),
+                        PlaneRef::Aux(_) => self.plane_name(cur),
+                    })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.form.aux_base, None, "⊥ П₁ / П₂ / П₃ (по полю щелчка)");
-                        for (id, name) in &auxes {
-                            ui.selectable_value(&mut self.form.aux_base, Some(*id), format!("⊥ {name}"));
+                        ui.selectable_value(&mut pick, PlaneRef::Main(self.form.cur_main), "П₁ / П₂ / П₃ (по полю щелчка)");
+                        for p in self.planes().into_iter().filter(|p| matches!(p, PlaneRef::Aux(_))) {
+                            ui.selectable_value(&mut pick, p, self.plane_name(p));
                         }
                     });
             });
-            if before != self.form.aux_base {
-                self.form.reset_input();
+            if pick != cur {
+                self.set_cur_plane(pick);
+            }
+        }
+        if matches!(tool, Tool::Point) {
+            let axes = self.point_axes();
+            if !axes.is_empty() {
+                let cur = self.form.pt_axis.filter(|a| axes.contains(a)).unwrap_or(axes[0]);
+                let mut pick = cur;
+                ui.horizontal(|ui| {
+                    ui.label("Ось перехода");
+                    egui::ComboBox::from_id_salt("dlg_pt_axis")
+                        .width(170.0)
+                        .selected_text(self.axis_label(cur.0, cur.1))
+                        .show_ui(ui, |ui| {
+                            for a in &axes {
+                                ui.selectable_value(&mut pick, *a, self.axis_label(a.0, a.1));
+                            }
+                        });
+                });
+                if pick != cur || self.form.pt_axis.is_none() {
+                    if pick != cur {
+                        self.form.reset_input();
+                    }
+                    self.form.pt_axis = Some(pick);
+                }
             }
         }
         let level_axis = (tool == Tool::Circle && self.form.circle_mode == CircleMode::Level)
@@ -2036,12 +2386,12 @@ impl DgApp {
         let has_r = level_axis || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Sphere);
         egui::Grid::new("dlg_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Имя");
-            ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0));
+            reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0)));
             ui.end_row();
             if tool == Tool::Point {
                 for (i, c) in ["x", "y", "z"].iter().enumerate() {
                     ui.label(*c);
-                    ui.add(egui::DragValue::new(&mut self.form.xyz[i]).speed(0.5));
+                    reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.xyz[i]).speed(0.5)));
                     ui.end_row();
                 }
             }
@@ -2061,12 +2411,12 @@ impl DgApp {
                 } else {
                     "Радиус R"
                 });
-                ui.add(egui::DragValue::new(&mut self.form.radius).speed(0.5).range(0.1..=1000.0));
+                reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.radius).speed(0.5).range(0.1..=1000.0)));
                 ui.end_row();
             }
             if tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Torus {
                 ui.label("r (трубки)");
-                ui.add(egui::DragValue::new(&mut self.form.small).speed(0.25).range(0.1..=1000.0));
+                reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.small).speed(0.25).range(0.1..=1000.0)));
                 ui.end_row();
             }
             if tool == Tool::Plane && self.form.plane_mode == PlaneMode::Level {
@@ -2079,7 +2429,7 @@ impl DgApp {
                 });
                 ui.end_row();
                 ui.label("c");
-                ui.add(egui::DragValue::new(&mut self.form.level).speed(0.5));
+                reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.level).speed(0.5)));
                 ui.end_row();
             }
             if tool == Tool::Plane && self.form.plane_mode == PlaneMode::Projecting {
@@ -2171,7 +2521,7 @@ impl DgApp {
                     if angle {
                         dv = dv.suffix("°").range(0.0..=180.0);
                     }
-                    if ui.add(dv).changed() {
+                    if reg(&mut self.form.fields, true, ui.add(dv)).changed() {
                         new_value = Some(x);
                     }
                 });
@@ -2220,7 +2570,7 @@ impl DgApp {
         let mut changed = false;
         egui::Grid::new("props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Имя");
-            ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(150.0));
+            reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(150.0)));
             ui.end_row();
             ui.label("Цвет");
             ui.color_edit_button_srgb(&mut o.color);
@@ -2232,25 +2582,25 @@ impl DgApp {
                 Def::Point { p } => {
                     for (lbl, v) in [("x", &mut p.x), ("y", &mut p.y), ("z", &mut p.z)] {
                         ui.label(lbl);
-                        changed |= ui.add(egui::DragValue::new(v).speed(0.5)).changed();
+                        changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(0.5))).changed();
                         ui.end_row();
                     }
                 }
                 Def::PlaneLevel { value, .. } => {
                     ui.label("c");
-                    changed |= ui.add(egui::DragValue::new(value).speed(0.5)).changed();
+                    changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(value).speed(0.5))).changed();
                     ui.end_row();
                 }
                 Def::Circle { r, .. } | Def::Sphere { r, .. } => {
                     ui.label("Радиус R");
-                    changed |= ui.add(egui::DragValue::new(r).speed(0.5).range(0.1..=1000.0)).changed();
+                    changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(r).speed(0.5).range(0.1..=1000.0))).changed();
                     ui.end_row();
                 }
                 Def::Torus { big, small, .. } => {
                     ui.label("R / r");
                     ui.horizontal(|ui| {
-                        changed |= ui.add(egui::DragValue::new(big).speed(0.5).range(0.1..=1000.0)).changed();
-                        changed |= ui.add(egui::DragValue::new(small).speed(0.25).range(0.1..=1000.0)).changed();
+                        changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(big).speed(0.5).range(0.1..=1000.0))).changed();
+                        changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(small).speed(0.25).range(0.1..=1000.0))).changed();
                     });
                     ui.end_row();
                 }
@@ -2279,9 +2629,9 @@ impl DgApp {
                         ui.label(lbl);
                         ui.horizontal(|ui| {
                             ui.label(cu);
-                            changed |= ui.add(egui::DragValue::new(&mut pt[0]).speed(0.5)).changed();
+                            changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut pt[0]).speed(0.5))).changed();
                             ui.label(cv);
-                            changed |= ui.add(egui::DragValue::new(&mut pt[1]).speed(0.5)).changed();
+                            changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut pt[1]).speed(0.5))).changed();
                         });
                         ui.end_row();
                     }
@@ -2379,6 +2729,23 @@ impl DgApp {
         }
         if self.editing.is_some() {
             return "Введите значение размера и нажмите Enter (Esc — оставить как есть).".into();
+        }
+        if matches!(self.form.tool, Tool::Point | Tool::Segment | Tool::Line)
+            && self.form.slots.is_empty()
+            && let Some((a, b)) = self.point_axis(&self.scene.evaluate())
+            && matches!(b, PlaneRef::Aux(_))
+        {
+            let ax = self.axis_label(a, b);
+            return match self.form.pending_aux {
+                None => format!(
+                    "Точка по оси {ax}: щёлкните проекцию в поле {} или {} (по разные стороны оси).",
+                    self.plane_name(a),
+                    self.plane_name(b)
+                ),
+                Some(_) => "Первая проекция задана — щёлкните вторую по другую сторону оси, на линии связи \
+                            (Esc — отмена)."
+                    .into(),
+            };
         }
         self.form.hint()
     }
@@ -2524,11 +2891,19 @@ impl DgApp {
     }
 
     fn overlay(&self, geo: &HashMap<Id, Geo>, bx: &crate::geom::Aabb) -> Overlay {
+        let creates_points = matches!(self.form.tool, Tool::Point | Tool::Segment | Tool::Line);
+        let pair = if creates_points { self.point_axis(geo) } else { None };
+        let ax = pair.and_then(|(a, b)| self.axis_geom(a, b, geo));
         let mut ov = Overlay {
             pending: self.form.pending,
             aux_first: self.form.aux_first,
             notes: Vec::new(),
             placing: matches!(self.form.tool, Tool::Point | Tool::Dimension | Tool::Segment | Tool::Line),
+            hl_axis: ax.map(|g| (g.o2, g.du)),
+            pending_link: match (self.form.pending_aux, ax) {
+                (Some((_, w)), Some(g)) => Some((w, g.dv)),
+                _ => None,
+            },
             rubber: if matches!(self.form.tool, Tool::Segment | Tool::Line) {
                 self.form.slots.first().and_then(|id| geo.get(id)).and_then(|g| g.as_point())
             } else {
@@ -2599,6 +2974,17 @@ impl eframe::App for DgApp {
                     }
                 }
             }
+            let (redo, undo) = ctx.input_mut(|i| {
+                let r = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                (r, i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+            });
+            if undo {
+                self.undo();
+            }
+            if redo {
+                self.redo();
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                 match self.form.tool {
                     Tool::Spline => self.create_object(),
@@ -2629,21 +3015,37 @@ impl eframe::App for DgApp {
             }
         }
 
+        if self.form.aux_base.is_some_and(|b| self.scene.get(b).is_none_or(|o| o.def.kind() != Kind::Aux)) {
+            self.form.aux_base = None;
+        }
+
+        // история: снимок после завершённого изменения
+        {
+            let now = ctx.input(|i| i.time);
+            let pressed = ctx.input(|i| i.pointer.any_down()) || self.view2d.dragging().is_some();
+            let typing = ctx.memory(|m| m.focused().is_some()) || self.editing.is_some();
+            let scene = &self.scene;
+            let h = self.history.get_or_insert_with(|| crate::history::History::new(scene));
+            if h.track(scene, now, !typing, pressed) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(1100));
+            }
+        }
+
         let geo = self.scene.evaluate();
 
         egui::Panel::top("menu")
-            .frame(egui::Frame::new().fill(Color32::from_gray(238)).inner_margin(egui::Margin::symmetric(8, 4)))
+            .frame(egui::Frame::new().fill(gray(238)).inner_margin(egui::Margin::symmetric(8, 4)))
             .show(ui, |ui| self.menu_bar(ui, &geo));
         egui::Panel::top("toolbar")
-            .frame(egui::Frame::new().fill(Color32::from_gray(250)).inner_margin(egui::Margin::symmetric(8, 3)))
+            .frame(egui::Frame::new().fill(gray(250)).inner_margin(egui::Margin::symmetric(8, 3)))
             .show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(Color32::from_gray(238)).inner_margin(egui::Margin::symmetric(8, 3)))
+            .frame(egui::Frame::new().fill(gray(238)).inner_margin(egui::Margin::symmetric(8, 3)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     icons::small(ui, self.form.tool.icon());
                     ui.label(RichText::new(self.form.tool.title()).strong());
-                    ui.label(RichText::new(self.status_hint()).color(Color32::from_rgb(40, 90, 160)));
+                    ui.label(RichText::new(self.status_hint()).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))));
                     if let Some((good, msg)) = &self.form.message
                         && (self.form.tool.dialogless() || self.form.tool == Tool::Select)
                     {
@@ -2681,7 +3083,7 @@ impl eframe::App for DgApp {
                     egui::Rect::from_min_max(egui::pos2(rect.min.x, mid + 1.0), rect.max),
                 )
             };
-            ui.painter().rect_filled(rect, 0.0, Color32::from_gray(180));
+            ui.painter().rect_filled(rect, 0.0, gray(180));
             let out2 = self
                 .view2d
                 .show(ui, r2d, &mut self.scene, &geo, &bx, &self.settings, &hl, &overlay);
