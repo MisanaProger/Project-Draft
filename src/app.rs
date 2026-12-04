@@ -42,6 +42,10 @@ enum Tool {
     PointLL,
     PointLP,
     LinePP,
+    SurfPlane,
+    LineSurf,
+    SurfSurf,
+    PointSurf,
     Dimension,
     Coincident,
     Parallel,
@@ -64,12 +68,13 @@ enum Tool {
 
 impl Tool {
     /// Группы панели инструментов (разделяются чертой, как в Onshape).
-    const GROUPS: [&'static [Tool]; 9] = [
+    const GROUPS: [&'static [Tool]; 10] = [
         &[Tool::Select],
         &[Tool::Point, Tool::Segment, Tool::Line, Tool::Plane3, Tool::Plane],
         &[Tool::Circle, Tool::Arc, Tool::Spline, Tool::Bezier, Tool::CurveEq],
         &[Tool::Ruled, Tool::NonRuled, Tool::Loft, Tool::Sweep],
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
+        &[Tool::PointSurf, Tool::LineSurf, Tool::SurfPlane, Tool::SurfSurf],
         &[Tool::AuxPlane, Tool::Rotate, Tool::Align],
         &[Tool::TrueLen, Tool::EpLine],
         &[
@@ -111,6 +116,10 @@ impl Tool {
             Tool::PointLL => Icon::LineLine,
             Tool::PointLP => Icon::LinePlane,
             Tool::LinePP => Icon::PlanePlane,
+            Tool::SurfPlane => Icon::SurfPlane,
+            Tool::LineSurf => Icon::LineSurf,
+            Tool::SurfSurf => Icon::SurfSurf,
+            Tool::PointSurf => Icon::PointSurf,
             Tool::Dimension => Icon::Dimension,
             Tool::Coincident => Icon::Coincident,
             Tool::Parallel => Icon::Parallel,
@@ -152,6 +161,10 @@ impl Tool {
             Tool::PointLL => "Пересечение прямых",
             Tool::PointLP => "Пересечение прямой и плоскости",
             Tool::LinePP => "Пересечение плоскостей",
+            Tool::SurfPlane => "Сечение поверхности плоскостью",
+            Tool::LineSurf => "Пересечение прямой с поверхностью",
+            Tool::SurfSurf => "Пересечение поверхностей",
+            Tool::PointSurf => "Точка на поверхности",
             Tool::Dimension => "Размер",
             Tool::Coincident => "Совпадение / принадлежность",
             Tool::Parallel => "Параллельность",
@@ -201,6 +214,15 @@ impl Tool {
             Tool::PointLL => "Точка пересечения двух прямых",
             Tool::PointLP => "Точка пересечения прямой и плоскости",
             Tool::LinePP => "Линия пересечения двух плоскостей",
+            Tool::SurfPlane => "Сечение поверхности плоскостью: щёлкните поверхность, затем секущую плоскость. \
+                                Натуральную величину сечения можно построить в свойствах (совмещением)",
+            Tool::LineSurf => "Точки входа и выхода прямой: щёлкните прямую (отрезок), затем поверхность. \
+                               Для выбранной точки показано решение через вспомогательную проецирующую плоскость",
+            Tool::SurfSurf => "Линия пересечения двух поверхностей: щёлкните обе. Для выбранной линии \
+                               показан способ вспомогательных секущих плоскостей уровня",
+            Tool::PointSurf => "Точка на поверхности по одной проекции: щёлкните поверхность, затем место \
+                                в любом поле — недостающая проекция строится по параллели (сечению уровня). \
+                                Точки ставятся цепочкой, Esc — завершить",
             Tool::Dimension => "Размер в проекции: отрезок → длина проекции; две точки или точка и прямая → \
                                 расстояние; две прямые → угол",
             Tool::Coincident => "Совпадение проекций двух точек или принадлежность проекции точки проекции прямой",
@@ -382,6 +404,7 @@ const LN: &[Kind] = &[Kind::Linear];
 const PL: &[Kind] = &[Kind::Plane, Kind::Aux];
 const ROT: &[Kind] = &[Kind::Point, Kind::Linear, Kind::Plane, Kind::Curve];
 const PLN: &[Kind] = &[Kind::Plane];
+const SRF: &[Kind] = &[Kind::Surface];
 
 type Slot = (&'static str, &'static [Kind]);
 
@@ -461,6 +484,8 @@ struct Form {
     ep_first: Option<EpPt>,
     ep_dashed: bool,
     ep_ext: bool,
+    /// Точка на поверхности: дальняя от наблюдателя (невидимая).
+    surf_back: bool,
 }
 
 /// Определение объекта, построенного только по точкам, с заменой точек (`None` — объект
@@ -528,6 +553,10 @@ impl Form {
             Tool::PointLP => vec![("Прямая", LN), ("Плоскость", PL)],
             Tool::Segment | Tool::Line => vec![("Точка 1", P), ("Точка 2", P)],
             Tool::LinePP => vec![("Плоскость 1", PL), ("Плоскость 2", PL)],
+            Tool::SurfPlane => vec![("Поверхность", SRF), ("Секущая плоскость", PL)],
+            Tool::LineSurf => vec![("Прямая", LN), ("Поверхность", SRF)],
+            Tool::SurfSurf => vec![("Поверхность 1", SRF), ("Поверхность 2", SRF)],
+            Tool::PointSurf => vec![("Поверхность", SRF)],
             Tool::Rotate => vec![("Центр (ось через точку)", P), ("Объект", ROT)],
             Tool::Align if self.align_level => {
                 vec![("Плоскость", PLN), ("Точка линии уровня", P), ("Объект", ROT)]
@@ -613,6 +642,8 @@ impl Form {
             Tool::Segment => Def::Segment { a: ids[0], b: ids[1] },
             Tool::Line => Def::Line { a: ids[0], b: ids[1] },
             Tool::LinePP => Def::LinePP { a: ids[0], b: ids[1] },
+            Tool::SurfPlane => Def::SurfSection { surf: ids[0], plane: ids[1] },
+            Tool::SurfSurf => Def::SurfInter { a: ids[0], b: ids[1] },
             Tool::Plane3 => Def::Plane3P { a: ids[0], b: ids[1], c: ids[2] },
             Tool::Circle => match self.circle_mode {
                 CircleMode::Level => Def::Circle {
@@ -1001,6 +1032,10 @@ fn kind_icon(def: &Def) -> Icon {
         Def::PointAlign { .. } => Icon::Align,
         Def::TrueLen { .. } => Icon::TrueLen,
         Def::EpLine { .. } => Icon::EpLine,
+        Def::SurfSection { .. } | Def::SectionTrue { .. } => Icon::SurfPlane,
+        Def::SurfInter { .. } => Icon::SurfSurf,
+        Def::PointLS { .. } => Icon::LineSurf,
+        Def::PointSurf { .. } => Icon::PointSurf,
         _ => Icon::Plane,
     }
 }
@@ -1401,6 +1436,64 @@ impl DgApp {
         }
     }
 
+    /// Точки пересечения прямой с поверхностью — все сразу (вход, выход…).
+    fn create_line_surf(&mut self) {
+        let (line, surf) = match self.form.slots[..] {
+            [l, s, ..] => (l, s),
+            _ => return,
+        };
+        self.form.reset_input();
+        let mut names = Vec::new();
+        let mut last = None;
+        for index in 0..8 {
+            let def = Def::PointLS { line, surf, index };
+            let id = self.scene.add(self.scene.suggest_name(Kind::Point), def);
+            if matches!(self.scene.evaluate().get(&id), Some(Geo::Invalid(_))) {
+                self.scene.remove_cascade(id);
+                break;
+            }
+            names.push(o_name(&self.scene, id));
+            last = Some(id);
+        }
+        let (ln, sn) = (o_name(&self.scene, line), o_name(&self.scene, surf));
+        self.form.message = Some(match last {
+            Some(id) => {
+                self.select_one(id, None);
+                (true, format!("{ln} ∩ {sn}: {}", names.join(", ")))
+            }
+            None => (false, format!("{ln} не пересекает {sn}")),
+        });
+        self.form.name = self.scene.suggest_name(Kind::Point);
+        self.dirty = true;
+    }
+
+    /// Точка на поверхности: щелчок в поле задаёт одну её проекцию.
+    fn point_surf_click(&mut self, c: &Click2D) {
+        let Some(&surf) = self.form.slots.first() else {
+            match c.obj {
+                Some(id) if self.scene.get(id).is_some_and(|o| o.def.kind() == Kind::Surface) => {
+                    self.form.slots.push(id);
+                    self.form.message =
+                        Some((true, "Щёлкните место точки в любом поле (внутри проекции поверхности).".into()));
+                }
+                _ => self.form.message = Some((false, "Сначала щёлкните поверхность".into())),
+            }
+            return;
+        };
+        let r = |v: f64| (v * 100.0).round() / 100.0;
+        let def = Def::PointSurf { surf, proj: c.proj, uv: (r(c.uv.0), r(c.uv.1)), back: self.form.surf_back };
+        let id = self.scene.add(self.form.name.clone(), def);
+        if let Some(Geo::Invalid(e)) = self.scene.evaluate().get(&id) {
+            self.form.message = Some((false, e.clone()));
+            self.scene.remove_cascade(id);
+            return;
+        }
+        let n = o_name(&self.scene, id);
+        self.form.message = Some((true, format!("Точка {n} на {} — щёлкните ещё или Esc", o_name(&self.scene, surf))));
+        self.form.name = self.scene.suggest_name(Kind::Point);
+        self.dirty = true;
+    }
+
     /// Имя совмещённой точки: A → A₀ (если занято — A₀₁, A₀₂…).
     fn align_name(&self, n: &str) -> String {
         let free = |c: &String| !self.scene.objects.iter().any(|o| &o.name == c);
@@ -1428,6 +1521,10 @@ impl DgApp {
         }
         if self.form.tool == Tool::Align {
             self.create_alignment();
+            return;
+        }
+        if self.form.tool == Tool::LineSurf {
+            self.create_line_surf();
             return;
         }
         let mut def = match self.form.build_object() {
@@ -1997,6 +2094,10 @@ impl DgApp {
             self.ep_click(c);
             return;
         }
+        if tool == Tool::PointSurf {
+            self.point_surf_click(&c);
+            return;
+        }
         if tool != Tool::Point {
             self.handle_pick(c.obj, c.obj_proj);
             return;
@@ -2564,6 +2665,9 @@ impl DgApp {
                 }
                 if ui.button("Пример: дуги, эллипсоид, поверхности по сечениям").clicked() {
                     self.load_scene(Scene::demo_loft());
+                }
+                if ui.button("Пример: сечения и пересечения поверхностей").clicked() {
+                    self.load_scene(Scene::demo_sections());
                 }
                 ui.separator();
                 if ui.button("Новый (очистить)").clicked() {
@@ -3241,6 +3345,10 @@ impl DgApp {
                 self.set_cur_plane(pick);
             }
         }
+        if tool == Tool::PointSurf {
+            ui.checkbox(&mut self.form.surf_back, "невидимая точка (дальняя от наблюдателя)")
+                .on_hover_text("Одной проекции соответствуют две точки поверхности: ближняя (видимая) и дальняя");
+        }
         if tool == Tool::EpLine {
             ui.checkbox(&mut self.form.ep_dashed, "штриховая");
             ui.checkbox(&mut self.form.ep_ext, "прямая — продолжить в обе стороны");
@@ -3676,6 +3784,7 @@ impl DgApp {
         // угол повёрнутой точки: (старый, новый) — меняется у всех точек того же поворота
         let mut rot_edit: Option<(f64, f64)> = None;
         let mut align_edit: Option<(bool, f64)> = None;
+        let mut true_shape: Option<Proj> = None;
         egui::Grid::new("props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Имя");
             reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(150.0)));
@@ -3715,6 +3824,37 @@ impl DgApp {
                     }
                     ui.label("На другую сторону");
                     changed |= ui.checkbox(flip, "").changed();
+                    ui.end_row();
+                }
+                Def::SurfSection { .. } => {
+                    ui.label("Натур. величина");
+                    ui.horizontal(|ui| {
+                        for pr in [Proj::H, Proj::V, Proj::W] {
+                            if ui
+                                .small_button(format!("→ {}", pr.name()))
+                                .on_hover_text(format!(
+                                    "Совместить плоскость сечения с {} вокруг её следа — сечение в натуральную величину",
+                                    pr.name()
+                                ))
+                                .clicked()
+                            {
+                                true_shape = Some(pr);
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+                Def::SectionTrue { flip, .. } => {
+                    ui.label("На другую сторону");
+                    changed |= ui.checkbox(flip, "").changed();
+                    ui.end_row();
+                }
+                Def::PointSurf { back, proj, .. } => {
+                    ui.label("Задана проекция");
+                    ui.label(proj.name());
+                    ui.end_row();
+                    ui.label("Невидимая (дальняя)");
+                    changed |= ui.checkbox(back, "").changed();
                     ui.end_row();
                 }
                 Def::EpLine { dashed, ext, .. } => {
@@ -3864,12 +4004,19 @@ impl DgApp {
                     ui.end_row();
                 }
                 Some(Geo::Curve(pts, closed)) => {
-                    let mut len: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
-                    if *closed && pts.len() > 2 {
-                        len += (pts[0] - pts[pts.len() - 1]).len();
-                    }
+                    let len = crate::sections::poly_len(pts, *closed);
                     ui.label("Длина");
                     ui.label(format!("≈ {}{}", fmt(len), if *closed { " (замкнутая)" } else { "" }));
+                    ui.end_row();
+                }
+                Some(Geo::Curves(parts)) => {
+                    let len: f64 = parts.iter().map(|(p, c)| crate::sections::poly_len(p, *c)).sum();
+                    ui.label("Длина");
+                    ui.label(format!("≈ {}", fmt(len)));
+                    ui.end_row();
+                    ui.label("Частей");
+                    let closed = parts.iter().filter(|p| p.1).count();
+                    ui.label(format!("{} (замкнутых {closed})", parts.len()));
                     ui.end_row();
                 }
                 Some(Geo::Segment(a, b)) => {
@@ -3906,6 +4053,15 @@ impl DgApp {
                 _ => {}
             }
         });
+        if let Some(onto) = true_shape {
+            let name = format!("{}₀", o_name(&self.scene, id));
+            let nid = self.scene.add(name, Def::SectionTrue { sect: id, onto, flip: false });
+            if let Some(o) = self.scene.get_mut(nid) {
+                o.color = [214, 120, 30];
+            }
+            self.form.message = Some((true, format!("Натуральная величина сечения — совмещение с {}", onto.name())));
+            self.dirty = true;
+        }
         // положение и сторона совмещения — сразу у всех точек этого совмещения
         if let Some((nf, nr)) = align_edit
             && let Some(Def::PointAlign { plane, onto, level, back, .. }) = self.scene.get(id).map(|o| o.def.clone())
@@ -4829,6 +4985,44 @@ mod tests {
         let al = app.scene.add("α".into(), Def::Plane3P { a: v[0], b: v[1], c: v[2] });
         let a0 = app.scene.add("A₀".into(), Def::PointAlign { p: v[0], plane: al, onto: Proj::H, level: None, flip: false, frac: 1.0, back: false });
         assert!(matches!(app.scene.evaluate().get(&a0), Some(Geo::Invalid(e)) if e.contains("параллельна")));
+    }
+
+    /// Инструменты позиционных задач: сечение, прямая ∩ поверхность (все точки сразу),
+    /// пересечение поверхностей, натуральная величина сечения.
+    #[test]
+    fn surface_position_tools() {
+        let (mut app, p) = pts_scene(&[
+            ("O", V3::new(0.0, 0.0, 30.0)),
+            ("A", V3::new(-40.0, 0.0, 20.0)),
+            ("B", V3::new(40.0, 0.0, 40.0)),
+            ("C", V3::new(0.0, 30.0, 30.0)),
+            ("D", V3::new(-50.0, 2.0, 31.0)),
+            ("E", V3::new(50.0, 3.0, 29.0)),
+        ]);
+        app.scene.add("Σ".into(), Def::Sphere { c: p[0], r: 20.0 });
+        let sph = id(&app, "Σ");
+        let pl = build(&mut app, Tool::Plane3, &[p[1], p[2], p[3]]);
+        let sec = build(&mut app, Tool::SurfPlane, &[sph, pl]);
+        let g = app.scene.evaluate();
+        assert!(matches!(&g[&sec], Geo::Curves(v) if v.len() == 1 && v[0].1), "{:?}", app.form.message);
+        // прямая DE протыкает сферу — две точки
+        let de = build(&mut app, Tool::Segment, &[p[4], p[5]]);
+        let before = app.scene.objects.len();
+        build(&mut app, Tool::LineSurf, &[de, sph]);
+        assert_eq!(app.scene.objects.len(), before + 2, "{:?}", app.form.message);
+        let g = app.scene.evaluate();
+        for o in &app.scene.objects[before..] {
+            let q = g[&o.id].as_point().unwrap();
+            assert!(((q - V3::new(0.0, 0.0, 30.0)).len() - 20.0).abs() < 0.3);
+        }
+        // натуральная величина сечения из свойств: сечение большого круга сферы — окружность R = 20
+        app.scene.add("m₀".into(), Def::SectionTrue { sect: sec, onto: Proj::H, flip: false });
+        let g = app.scene.evaluate();
+        let Geo::Flat(segs, _) = &g[&id(&app, "m₀")] else { panic!() };
+        let len: f64 = segs.iter().map(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1)).sum();
+        let Geo::Curves(c) = &g[&sec] else { panic!() };
+        let r = len / std::f64::consts::TAU;
+        assert!((r - crate::sections::poly_len(&c[0].0, true) / std::f64::consts::TAU).abs() < 1e-6);
     }
 
     fn pts_scene(pts: &[(&str, V3)]) -> (DgApp, Vec<Id>) {

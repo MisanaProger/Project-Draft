@@ -25,6 +25,8 @@ pub struct Occluders {
     cells: Vec<Vec<u32>>,
     eps: f64,
     eps_own: f64,
+    /// Сдвиг отрезка в стороны при проверке (см. `hidden`).
+    margin: f64,
 }
 
 /// Треугольники непрозрачных объектов: фигура плоскости (веером) и ячейки сетки поверхности.
@@ -40,16 +42,7 @@ pub fn opaque_triangles(geo: &HashMap<Id, Geo>, visible: &dyn Fn(Id) -> bool) ->
                     out.push(([pts[0], pts[i], pts[i + 1]], *id));
                 }
             }
-            Geo::Surface(sg) => {
-                let nv = sg.grid.first().map(|c| c.len()).unwrap_or(0);
-                for (i0, i1) in sg.cells_u() {
-                    for j in 0..nv.saturating_sub(1) {
-                        let (a, b, c, d) = (sg.grid[i0][j], sg.grid[i1][j], sg.grid[i1][j + 1], sg.grid[i0][j + 1]);
-                        out.push(([a, b, c], *id));
-                        out.push(([a, c, d], *id));
-                    }
-                }
-            }
+            Geo::Surface(sg) => out.extend(crate::sections::surf_tris(sg).into_iter().map(|t| (t, *id))),
             _ => {}
         }
     }
@@ -105,16 +98,36 @@ impl Occluders {
                 }
             }
         }
-        Occluders { frame, tris, lo, cell, n, cells, eps: 1e-4 * size, eps_own: 4e-3 * size }
+        Occluders { frame, tris, lo, cell, n, cells, eps: 1e-4 * size, eps_own: 4e-3 * size, margin: 1e-6 * size }
     }
 
     /// Закрытые участки отрезка AB: отсортированные непересекающиеся интервалы параметра t ∈ [0, 1].
+    ///
+    /// Отрезок, лежащий на ребре сетки, закрыт, только если треугольники есть по обе его
+    /// стороны (внутреннее ребро), а не с одной (край проекции — например, очерк сферы):
+    /// поэтому проверяются два слегка сдвинутых в стороны отрезка и берётся общее.
     pub fn hidden(&self, a: V3, b: V3, own: Id) -> Vec<(f64, f64)> {
         if self.tris.is_empty() {
             return vec![];
         }
         let (pa, pb) = (self.frame.st(a), self.frame.st(b));
         let (da, db) = (a.dot(self.frame.n), b.dot(self.frame.n));
+        let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+        let l = dx.hypot(dy);
+        if l < 1e-12 {
+            return self.hidden_2d(pa, pb, da, db, own);
+        }
+        let (ox, oy) = (-dy / l * self.margin, dx / l * self.margin);
+        let sh = |p: (f64, f64), k: f64| (p.0 + ox * k, p.1 + oy * k);
+        let h1 = self.hidden_2d(sh(pa, 1.0), sh(pb, 1.0), da, db, own);
+        if h1.is_empty() {
+            return h1;
+        }
+        let h2 = self.hidden_2d(sh(pa, -1.0), sh(pb, -1.0), da, db, own);
+        intersect(&h1, &h2)
+    }
+
+    fn hidden_2d(&self, pa: (f64, f64), pb: (f64, f64), da: f64, db: f64, own: Id) -> Vec<(f64, f64)> {
         let (slo, shi) = ((pa.0.min(pb.0), pa.1.min(pb.1)), (pa.0.max(pb.0), pa.1.max(pb.1)));
         let idx = |v: f64, o: f64| ((v - o) / self.cell).floor();
         let (i0, i1) = (idx(slo.0, self.lo.0), idx(shi.0, self.lo.0));
@@ -247,6 +260,19 @@ pub fn chain(segs: &[(V3, V3)]) -> Vec<Vec<V3>> {
     out
 }
 
+fn intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for x in a {
+        for y in b {
+            let (lo, hi) = (x.0.max(y.0), x.1.min(y.1));
+            if hi - lo > 1e-6 {
+                out.push((lo, hi));
+            }
+        }
+    }
+    out
+}
+
 fn merge(mut v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     v.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out: Vec<(f64, f64)> = Vec::new();
@@ -281,7 +307,7 @@ mod tests {
         let hid = h.hidden(a, b, 99);
         assert_eq!(hid.len(), 1);
         // треугольник при y = 5 занимает x ∈ [0, 35] → t ∈ [0.25, 1]
-        assert!((hid[0].0 - 0.25).abs() < 1e-9 && (hid[0].1 - 1.0).abs() < 1e-9, "{hid:?}");
+        assert!((hid[0].0 - 0.25).abs() < 1e-4 && (hid[0].1 - 1.0).abs() < 1e-9, "{hid:?}");
         // на π₂ треугольник проецируется в отрезок — ничего не закрывает
         assert!(v.hidden(a, b, 99).is_empty());
         // над треугольником — видна
@@ -297,7 +323,7 @@ mod tests {
         let (a, b) = (V3::new(0.0, 5.0, 0.0), V3::new(20.0, 5.0, 20.0));
         let hid = h.hidden(a, b, 99);
         assert_eq!(hid.len(), 1);
-        assert!(hid[0].0.abs() < 1e-9 && (hid[0].1 - 0.5).abs() < 1e-3, "{hid:?}");
+        assert!(hid[0].0.abs() < 1e-4 && (hid[0].1 - 0.5).abs() < 1e-3, "{hid:?}");
         // прямая в самой плоскости — видима
         assert!(h.hidden(V3::new(1.0, 1.0, 10.0), V3::new(20.0, 10.0, 10.0), 99).is_empty());
         // стороны своей фигуры — видимы
@@ -360,6 +386,21 @@ mod tests {
         let c = chain(&[(p(0.0), p(1.0)), (p(5.0), p(6.0)), (p(2.0), p(1.0)), (p(2.0), p(3.0))]);
         assert_eq!(c.len(), 2);
         assert_eq!(c[0], vec![p(0.0), p(1.0), p(2.0), p(3.0)]);
+    }
+
+    #[test]
+    fn sphere_outline_visible() {
+        let sg = crate::surfaces::sphere(V3::new(0.0, 0.0, 30.0), 24.0);
+        let mut geo = HashMap::new();
+        geo.insert(3, Geo::Surface(Box::new(sg.clone())));
+        let tris = opaque_triangles(&geo, &|_| true);
+        for pr in [Proj::H, Proj::V, Proj::W] {
+            let f = Frame::main(pr);
+            let o = Occluders::new(f, &tris);
+            let sil = sg.silhouette(f.n, &sg.normals());
+            let hidden = sil.iter().filter(|(a, b)| !o.hidden(*a, *b, 3).is_empty()).count();
+            assert_eq!(hidden, 0, "{pr:?}: {hidden} из {}", sil.len());
+        }
     }
 
     #[test]

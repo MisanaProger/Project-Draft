@@ -43,6 +43,10 @@ pub enum Icon {
     Undo,
     Redo,
     Rotate,
+    SurfPlane,
+    LineSurf,
+    SurfSurf,
+    PointSurf,
 }
 
 /// Нарисовать иконку в квадрате `r` цветом `c` (акцент — `acc`).
@@ -243,6 +247,54 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             dot(at(12.0, 15.0), 1.8, acc);
             dot(a0, 2.0, acc);
             dot(a1, 2.0, acc);
+        }
+        Icon::SurfPlane => {
+            // цилиндр и наклонное сечение
+            line(at(6.0, 5.0), at(6.0, 19.0), st);
+            line(at(18.0, 5.0), at(18.0, 19.0), st);
+            let ell = |cy: f32, tilt: f32| -> Vec<Pos2> {
+                (0..=24)
+                    .map(|k| {
+                        let a = k as f32 / 24.0 * std::f32::consts::TAU;
+                        at(12.0 + 6.0 * a.cos(), cy + 1.8 * a.sin() - tilt * a.cos())
+                    })
+                    .collect()
+            };
+            p.add(Shape::line(ell(5.0, 0.0), thin));
+            p.add(Shape::line(ell(19.0, 0.0), thin));
+            p.add(Shape::convex_polygon(ell(12.0, 3.5), fill, Stroke::new(1.5 * s, acc)));
+        }
+        Icon::LineSurf => {
+            // шар, прямая насквозь, точки входа и выхода
+            p.circle_stroke(at(12.0, 12.0), 7.5 * s, st);
+            line(at(2.0, 17.0), at(22.0, 7.0), thin);
+            dot(at(5.5, 15.2), 2.0, acc);
+            dot(at(18.5, 8.8), 2.0, acc);
+        }
+        Icon::SurfSurf => {
+            // две поверхности и линия пересечения
+            p.circle_stroke(at(9.0, 12.0), 6.5 * s, st);
+            p.circle_stroke(at(15.0, 12.0), 6.5 * s, st);
+            let lens: Vec<Pos2> = (0..=16)
+                .map(|k| {
+                    let a = (k as f32 / 16.0 - 0.5) * 2.0;
+                    at(12.0 + 0.8 * (1.0 - a * a), 12.0 + a * 4.6)
+                })
+                .collect();
+            p.add(Shape::line(lens, Stroke::new(1.8 * s, acc)));
+        }
+        Icon::PointSurf => {
+            // конус, параллель и точка на ней
+            line(at(12.0, 3.0), at(4.0, 20.0), st);
+            line(at(12.0, 3.0), at(20.0, 20.0), st);
+            let par: Vec<Pos2> = (0..=16)
+                .map(|k| {
+                    let a = k as f32 / 16.0 * std::f32::consts::PI;
+                    at(12.0 - 5.2 * a.cos(), 14.0 + 1.5 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(par, Stroke::new(1.1 * s, acc)));
+            dot(at(14.5, 15.4), 2.2, acc);
         }
         Icon::Loft => {
             // три сечения-эллипса и образующие между ними

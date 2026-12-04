@@ -521,30 +521,32 @@ impl View3D {
                         }
                     }
                 }
-                Geo::Curve(pts, closed) => {
-                    let mut p = pts.clone();
-                    if *closed && !p.is_empty() {
-                        p.push(p[0]);
-                    }
-                    if st.show_3d_projections {
-                        for pp in [V3::new(1.0, 1.0, 0.0), V3::new(1.0, 0.0, 1.0)] {
-                            let q: Vec<Pos2> = p
-                                .iter()
-                                .filter_map(|v| cam.point(V3::new(v.x * pp.x, v.y * pp.y, v.z * pp.z)))
-                                .collect();
-                            shapes.push(Shape::line(q, thin(col)));
+                Geo::Curve(..) | Geo::Curves(..) => {
+                    for (pts, closed) in g.parts().unwrap_or_default() {
+                        let mut p = pts.to_vec();
+                        if closed && !p.is_empty() {
+                            p.push(p[0]);
                         }
-                    }
-                    let q: Vec<Pos2> = p.iter().filter_map(|v| cam.point(*v)).collect();
-                    if sel {
-                        shapes.push(Shape::line(q.clone(), Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
-                    }
-                    shapes.push(Shape::line(q.clone(), Stroke::new(2.0, col)));
-                    for w in q.windows(2) {
-                        hits.push((w[0], Some(w[1]), o.id));
-                    }
-                    if st.show_labels && q.len() > 4 {
-                        top.push(text(q[q.len() / 5] + Vec2::new(6.0, -6.0), Align2::LEFT_BOTTOM, o.name.clone(), font.clone(), col));
+                        if st.show_3d_projections {
+                            for pp in [V3::new(1.0, 1.0, 0.0), V3::new(1.0, 0.0, 1.0)] {
+                                let q: Vec<Pos2> = p
+                                    .iter()
+                                    .filter_map(|v| cam.point(V3::new(v.x * pp.x, v.y * pp.y, v.z * pp.z)))
+                                    .collect();
+                                shapes.push(Shape::line(q, thin(col)));
+                            }
+                        }
+                        let q: Vec<Pos2> = p.iter().filter_map(|v| cam.point(*v)).collect();
+                        if sel {
+                            shapes.push(Shape::line(q.clone(), Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
+                        }
+                        shapes.push(Shape::line(q.clone(), Stroke::new(2.0, col)));
+                        for w in q.windows(2) {
+                            hits.push((w[0], Some(w[1]), o.id));
+                        }
+                        if st.show_labels && q.len() > 4 {
+                            top.push(text(q[q.len() / 5] + Vec2::new(6.0, -6.0), Align2::LEFT_BOTTOM, o.name.clone(), font.clone(), col));
+                        }
                     }
                 }
                 Geo::Surface(sg) => {

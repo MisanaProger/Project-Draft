@@ -11,6 +11,7 @@ mod history;
 mod icons;
 mod measure;
 mod scene;
+mod sections;
 mod surfaces;
 mod view2d;
 mod view3d;
