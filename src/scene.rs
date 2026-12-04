@@ -101,6 +101,13 @@ pub enum Def {
     Sphere { c: Id, r: f64 },
     /// Тор: центр, ось ⊥ плоскости уровня, радиусы R (до центра образующей) и r.
     Torus { c: Id, axis: Axis, big: f64, small: f64 },
+
+    // ----- дополнительные плоскости проекций (способ замены плоскостей)
+    /// Дополнительная плоскость проекций П₄ (П₅…), перпендикулярная `base`
+    /// (П₁ или П₂). Новая ось проекций задана двумя точками `p`, `q` в поле
+    /// `base` (координаты поля: для П₁ — (x, y), для П₂ — (x, z)).
+    /// `side` (±1) — по какую сторону от новой оси откладываются новые проекции.
+    AuxProj { base: Proj, p: [f64; 2], q: [f64; 2], side: f64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +117,8 @@ pub enum Kind {
     Plane,
     Curve,
     Surface,
+    /// Дополнительная плоскость проекций.
+    Aux,
 }
 
 impl Def {
@@ -124,6 +133,7 @@ impl Def {
             | Def::SurfRev { .. }
             | Def::Sphere { .. }
             | Def::Torus { .. } => Kind::Surface,
+            Def::AuxProj { .. } => Kind::Aux,
             _ => Kind::Plane,
         }
     }
@@ -137,7 +147,7 @@ impl Def {
             Def::SurfCone { dir, apex } => vec![dir, apex],
             Def::SurfRuled { a, b } => vec![a, b],
             Def::SurfRev { axis, genr } => vec![axis, genr],
-            Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
+            Def::Point { .. } | Def::PlaneLevel { .. } | Def::AuxProj { .. } => vec![],
             Def::PointLL { a, b }
             | Def::Segment { a, b }
             | Def::Line { a, b }
@@ -172,7 +182,57 @@ pub enum Geo {
     /// Кривая: ломаная (плотная дискретизация) и признак замкнутости.
     Curve(Vec<V3>, bool),
     Surface(Box<SurfGeo>),
+    Aux(AuxGeo),
     Invalid(String),
+}
+
+/// Вычисленная дополнительная плоскость проекций.
+#[derive(Clone, Copy, Debug)]
+pub struct AuxGeo {
+    pub plane: Plane3,
+    pub base: Proj,
+    pub p: (f64, f64),
+    /// Единичный направляющий вектор новой оси в координатах поля `base`.
+    pub d: (f64, f64),
+    pub side: f64,
+}
+
+impl AuxGeo {
+    /// Точка пространства по координатам поля `base` и «высоте» над ним
+    /// (для П₁ — z, для П₂ — y).
+    pub fn lift(base: Proj, u: f64, v: f64, h: f64) -> V3 {
+        match base {
+            Proj::H => V3::new(u, v, h),
+            Proj::V => V3::new(u, h, v),
+            Proj::W => V3::new(h, u, v),
+        }
+    }
+    /// Высота точки над плоскостью `base` — расстояние новой проекции от новой оси.
+    pub fn height(&self, a: V3) -> f64 {
+        match self.base {
+            Proj::H => a.z,
+            Proj::V => a.y,
+            Proj::W => a.x,
+        }
+    }
+    /// Положение новой проекции точки на эпюре (в координатах поля `base`):
+    /// на перпендикуляре к новой оси, на расстоянии высоты от оси.
+    pub fn epure_uv(&self, a: V3) -> (f64, f64) {
+        let (u, v) = self.base.uv(a);
+        let t = (u - self.p.0) * self.d.0 + (v - self.p.1) * self.d.1;
+        let foot = (self.p.0 + self.d.0 * t, self.p.1 + self.d.1 * t);
+        let n = self.normal();
+        let h = self.height(a) * self.side;
+        (foot.0 + n.0 * h, foot.1 + n.1 * h)
+    }
+    /// Нормаль к новой оси в поле `base`.
+    pub fn normal(&self) -> (f64, f64) {
+        (-self.d.1, self.d.0)
+    }
+    /// Ортогональная проекция точки на плоскость (в пространстве).
+    pub fn foot(&self, a: V3) -> V3 {
+        a - self.plane.n * self.plane.signed_dist(a)
+    }
 }
 
 impl Geo {
@@ -200,6 +260,7 @@ impl Geo {
     pub fn as_plane(&self) -> Option<Plane3> {
         match self {
             Geo::Plane(p, _) => Some(*p),
+            Geo::Aux(a) => Some(a.plane),
             _ => None,
         }
     }
@@ -251,6 +312,7 @@ impl Scene {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            Kind::Aux => ["П₄", "П₅", "П₆", "П₇", "П₈"].iter().map(|s| s.to_string()).collect(),
             Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"]
                 .iter()
                 .map(|s| s.to_string())
@@ -318,6 +380,17 @@ impl Scene {
             enabled: true,
         });
         id
+    }
+
+    /// Номер дополнительной плоскости проекций (П₄ → 4, П₅ → 5…).
+    pub fn aux_index(&self, id: Id) -> u8 {
+        let k = self
+            .objects
+            .iter()
+            .take_while(|o| o.id != id)
+            .filter(|o| o.def.kind() == Kind::Aux)
+            .count();
+        4 + k.min(4) as u8
     }
 
     /// Характерный размер сцены (для допусков).
@@ -393,6 +466,7 @@ impl Scene {
             Def::Torus { c, big, small, .. } => {
                 format!("тор ({}, R = {}, r = {})", n(c), fmt(big), fmt(small))
             }
+            Def::AuxProj { base, .. } => format!("доп. плоскость проекций ⊥ {}", base.name()),
         }
     }
 
@@ -459,7 +533,7 @@ impl Scene {
     /// общего положения, конус и сфера.
     pub fn demo_surfaces() -> Scene {
         let mut s = Scene::default();
-        let o1 = s.add("O₁".into(), Def::Point { p: V3::new(105.0, 40.0, 0.0) });
+        let o1 = s.add("M".into(), Def::Point { p: V3::new(105.0, 40.0, 0.0) });
         let k1 = s.add("k₁".into(), Def::Circle { c: o1, axis: Axis::Z, r: 18.0 });
         let g1 = s.add("G".into(), Def::Point { p: V3::new(130.0, 20.0, 5.0) });
         let g2 = s.add("H".into(), Def::Point { p: V3::new(115.0, 30.0, 50.0) });
@@ -472,12 +546,31 @@ impl Scene {
             o.color = [150, 150, 160];
         }
         s.add("Φ".into(), Def::SurfCyl { dir: k1, genr: g, bound: Some(pl) });
-        let o2 = s.add("O₂".into(), Def::Point { p: V3::new(45.0, 40.0, 0.0) });
+        let o2 = s.add("N".into(), Def::Point { p: V3::new(45.0, 40.0, 0.0) });
         let k2 = s.add("k₂".into(), Def::Circle { c: o2, axis: Axis::Z, r: 20.0 });
         let sp = s.add("S".into(), Def::Point { p: V3::new(40.0, 35.0, 60.0) });
         s.add("Λ".into(), Def::SurfCone { dir: k2, apex: sp });
-        let o3 = s.add("O₃".into(), Def::Point { p: V3::new(-5.0, 35.0, 25.0) });
+        let o3 = s.add("P".into(), Def::Point { p: V3::new(-5.0, 35.0, 25.0) });
         s.add("Σ".into(), Def::Sphere { c: o3, r: 20.0 });
+        s
+    }
+}
+
+impl Scene {
+    /// Пример способа замены плоскостей проекций: новая плоскость П₄ ⊥ П₁,
+    /// параллельная отрезку AB, — на неё AB проецируется в натуральную величину.
+    pub fn demo_aux() -> Scene {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(80.0, 15.0, 10.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(30.0, 45.0, 50.0) });
+        s.add("AB".into(), Def::Segment { a, b });
+        let c = s.add("C".into(), Def::Point { p: V3::new(60.0, 50.0, 25.0) });
+        let _ = c;
+        // ось x₁₄ ∥ A′B′
+        s.add(
+            "П₄".into(),
+            Def::AuxProj { base: Proj::H, p: [84.0, 22.0], q: [34.0, 52.0], side: -1.0 },
+        );
         s
     }
 }
@@ -686,6 +779,25 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 }
                 Geo::Surface(Box::new(sf::torus(point(c)?, axis_vec(axis), big, small)))
             }
+            Def::AuxProj { base, p, q, side } => {
+                let (du, dv) = (q[0] - p[0], q[1] - p[1]);
+                let l = du.hypot(dv);
+                if l < tol.max(1e-9) || base == Proj::W {
+                    return Err(Invalid("ось новой плоскости проекций не задана".into()));
+                }
+                let a = AuxGeo::lift(base, p[0], p[1], 0.0);
+                let b = AuxGeo::lift(base, q[0], q[1], 0.0);
+                let c = AuxGeo::lift(base, p[0], p[1], 1.0);
+                let plane = Plane3::from_points(a, b, c)
+                    .ok_or_else(|| Invalid("плоскость не определена".into()))?;
+                Geo::Aux(AuxGeo {
+                    plane,
+                    base,
+                    p: (p[0], p[1]),
+                    d: (du / l, dv / l),
+                    side: if side < 0.0 { -1.0 } else { 1.0 },
+                })
+            }
         })
     })();
     match r {
@@ -695,6 +807,25 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aux_projection_true_length() {
+        let s = Scene::demo_aux();
+        let g = s.evaluate();
+        let aux = s.objects.iter().find(|o| o.def.kind() == Kind::Aux).unwrap();
+        let Some(Geo::Aux(ag)) = g.get(&aux.id) else { panic!("aux") };
+        let pa = V3::new(80.0, 15.0, 10.0);
+        let pb = V3::new(30.0, 45.0, 50.0);
+        let (a4, b4) = (ag.epure_uv(pa), ag.epure_uv(pb));
+        // ось ∥ A′B′ ⇒ |AᴵⱽBᴵⱽ| = |AB|
+        let l4 = (a4.0 - b4.0).hypot(a4.1 - b4.1);
+        assert!((l4 - (pb - pa).len()).abs() < 1e-9);
+        // расстояние новой проекции от оси = z
+        let (u, v) = (a4.0 - ag.p.0, a4.1 - ag.p.1);
+        let dist = (u * ag.d.1 - v * ag.d.0).abs();
+        assert!((dist - 10.0).abs() < 1e-9);
+        assert_eq!(s.aux_index(aux.id), 4);
+    }
+
     #[test]
     fn demo_surfaces_valid() {
         let s = Scene::demo_surfaces();

@@ -100,14 +100,33 @@ pub fn with_alpha(c: Color32, a: u8) -> Color32 {
 }
 
 /// Нижний индекс: "A" + 1 → "A₁".
+/// Штрихи проекции по номеру плоскости: П₁ → ′, П₂ → ″, П₃ → ‴,
+/// дополнительные П₄, П₅… → римские цифры (Aᴵⱽ, Aⱽ…).
+pub fn prime(idx: u8) -> &'static str {
+    match idx {
+        0 => "₀",
+        1 => "′",
+        2 => "″",
+        3 => "‴",
+        4 => "ᴵⱽ",
+        5 => "ⱽ",
+        6 => "ⱽᴵ",
+        7 => "ⱽᴵᴵ",
+        8 => "ⱽᴵᴵᴵ",
+        _ => "*",
+    }
+}
+
+/// Обозначение проекции объекта: A → A′ (П₁), A″ (П₂), A‴ (П₃);
+/// имя из нескольких заглавных букв — штрих у каждой: AB → A′B′.
 pub fn sub(name: &str, idx: u8) -> String {
-    let s = match idx {
-        0 => '₀',
-        1 => '₁',
-        2 => '₂',
-        _ => '₃',
-    };
-    format!("{name}{s}")
+    let s = prime(idx);
+    let caps = name.chars().count() > 1 && name.chars().all(|ch| ch.is_uppercase());
+    if caps {
+        name.chars().map(|ch| format!("{ch}{s}")).collect()
+    } else {
+        format!("{name}{s}")
+    }
 }
 
 pub const AXIS_COLOR: Color32 = Color32::from_rgb(40, 40, 40);
@@ -130,6 +149,8 @@ pub struct Note {
 /// Дополнительные элементы, рисуемые поверх видов.
 #[derive(Default)]
 pub struct Overlay {
+    /// Первая точка новой оси дополнительной плоскости проекций.
+    pub aux_first: Option<(crate::geom::Proj, f64, f64)>,
     /// Первая указанная проекция строящейся точки: (поле, координаты в поле).
     pub pending: Option<(crate::geom::Proj, f64, f64)>,
     pub notes: Vec<Note>,
@@ -137,6 +158,8 @@ pub struct Overlay {
     pub placing: bool,
 }
 
+/// Цвет измерений (анализ 3D).
+pub const MEASURE_COLOR: Color32 = Color32::from_rgb(130, 60, 190);
 pub const OK_COLOR: Color32 = Color32::from_rgb(30, 120, 60);
 pub const BAD_COLOR: Color32 = Color32::from_rgb(210, 40, 40);
 

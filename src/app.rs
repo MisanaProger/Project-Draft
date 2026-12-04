@@ -10,6 +10,7 @@ use crate::common::*;
 use crate::constraints::{self, CKind};
 use crate::geom::{Proj, V3};
 use crate::icons::{self, Icon};
+use crate::measure::{self, MKind, MStep, Measure};
 use crate::scene::*;
 use crate::view2d::{Click2D, View2D};
 use crate::view3d::View3D;
@@ -44,16 +45,23 @@ enum Tool {
     Vertical,
     Equal,
     Fix,
+    AuxPlane,
+    MeasDist,
+    MeasAngle,
+    MeasPointPlane,
+    MeasLinePlane,
+    MeasPlanes,
 }
 
 impl Tool {
     /// Группы панели инструментов (разделяются чертой, как в Onshape).
-    const GROUPS: [&'static [Tool]; 6] = [
+    const GROUPS: [&'static [Tool]; 8] = [
         &[Tool::Select],
         &[Tool::Point, Tool::Segment, Tool::Line, Tool::Plane3, Tool::Plane],
         &[Tool::Circle, Tool::Spline],
         &[Tool::Ruled, Tool::NonRuled],
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
+        &[Tool::AuxPlane],
         &[
             Tool::Dimension,
             Tool::Coincident,
@@ -63,6 +71,13 @@ impl Tool {
             Tool::Perp,
             Tool::Equal,
             Tool::Fix,
+        ],
+        &[
+            Tool::MeasDist,
+            Tool::MeasAngle,
+            Tool::MeasPointPlane,
+            Tool::MeasLinePlane,
+            Tool::MeasPlanes,
         ],
     ];
 
@@ -89,6 +104,12 @@ impl Tool {
             Tool::Vertical => Icon::Vertical,
             Tool::Equal => Icon::Equal,
             Tool::Fix => Icon::Fix,
+            Tool::AuxPlane => Icon::AuxPlane,
+            Tool::MeasDist => Icon::MeasDist,
+            Tool::MeasAngle => Icon::MeasAngle,
+            Tool::MeasPointPlane => Icon::MeasPointPlane,
+            Tool::MeasLinePlane => Icon::MeasLinePlane,
+            Tool::MeasPlanes => Icon::MeasPlanes,
         }
     }
 
@@ -115,6 +136,11 @@ impl Tool {
             Tool::Vertical => "Вертикальность",
             Tool::Equal => "Равенство",
             Tool::Fix => "Фиксация",
+            Tool::AuxPlane => "Дополнительная плоскость проекций",
+            t => match t.measure() {
+                Some(k) => k.title(),
+                None => "",
+            },
         }
     }
 
@@ -145,11 +171,37 @@ impl Tool {
             Tool::Vertical => "Проекция прямой (или двух точек) по линии связи — перпендикулярна оси",
             Tool::Equal => "Равенство длин проекций двух отрезков",
             Tool::Fix => "Закрепить точку: решатель её не двигает",
+            Tool::AuxPlane => "Способ замены плоскостей проекций: новая плоскость П₄ (П₅…) ⊥ П₁ или П₂. \
+                               Щёлкните две точки новой оси в поле П₁ или П₂ — на эпюре появятся \
+                               новые проекции точек (Aᴵⱽ…), в 3D — сама плоскость",
+            Tool::MeasDist => "Натуральная длина отрезка, расстояние между двумя точками или от точки до прямой. \
+                               Только для анализа: на эпюре не сохраняется",
+            Tool::MeasAngle => "Натуральный угол между двумя прямыми (в т.ч. скрещивающимися)",
+            Tool::MeasPointPlane => "Расстояние от точки до плоскости",
+            Tool::MeasLinePlane => "Угол прямой с плоскостью",
+            Tool::MeasPlanes => "Угол между плоскостями (линейный угол двугранного угла)",
         }
     }
 
     fn is_constraint(self) -> bool {
-        Tool::GROUPS[5].contains(&self)
+        Tool::GROUPS[6].contains(&self)
+    }
+
+    /// Инструмент анализа 3D.
+    fn measure(self) -> Option<MKind> {
+        match self {
+            Tool::MeasDist => Some(MKind::Dist),
+            Tool::MeasAngle => Some(MKind::Angle),
+            Tool::MeasPointPlane => Some(MKind::PointPlane),
+            Tool::MeasLinePlane => Some(MKind::LinePlane),
+            Tool::MeasPlanes => Some(MKind::Planes),
+            _ => None,
+        }
+    }
+
+    /// Инструмент работает без диалога (ограничения, анализ).
+    fn dialogless(self) -> bool {
+        self.is_constraint() || self.measure().is_some()
     }
 
     fn result_kind(self) -> Kind {
@@ -158,6 +210,7 @@ impl Tool {
             Tool::Plane | Tool::Plane3 => Kind::Plane,
             Tool::Circle | Tool::Spline => Kind::Curve,
             Tool::Ruled | Tool::NonRuled => Kind::Surface,
+            Tool::AuxPlane => Kind::Aux,
             _ => Kind::Point,
         }
     }
@@ -253,7 +306,7 @@ impl SurfMode {
 const P: &[Kind] = &[Kind::Point];
 const DIRX: &[Kind] = &[Kind::Linear, Kind::Curve];
 const LN: &[Kind] = &[Kind::Linear];
-const PL: &[Kind] = &[Kind::Plane];
+const PL: &[Kind] = &[Kind::Plane, Kind::Aux];
 
 type Slot = (&'static str, &'static [Kind]);
 
@@ -289,6 +342,8 @@ struct Form {
     message: Option<(bool, String)>,
     /// Замкнуть строящуюся кривую.
     spline_closed: bool,
+    /// Первая точка новой оси дополнительной плоскости проекций.
+    aux_first: Option<(Proj, f64, f64)>,
 }
 
 impl Form {
@@ -334,10 +389,11 @@ impl Form {
         self.slots.clear();
         self.pending = None;
         self.cproj = None;
+        self.aux_first = None;
     }
 
     fn busy(&self) -> bool {
-        !self.slots.is_empty() || self.pending.is_some()
+        !self.slots.is_empty() || self.pending.is_some() || self.aux_first.is_some()
     }
 
     fn build_object(&self) -> Result<Def, String> {
@@ -489,6 +545,14 @@ impl Form {
                     p.name()
                 ),
             },
+            Tool::AuxPlane => match self.aux_first {
+                None => "Щёлкните первую точку новой оси в поле П₁ или П₂ (можно по проекции точки).".into(),
+                Some((p, ..)) => format!("Щёлкните вторую точку новой оси в поле {} (Esc — отмена).", p.name()),
+            },
+            t if t.measure().is_some() => match self.slots.len() {
+                0 => format!("{}: щёлкните объект на эпюре, в 3D или в дереве.", t.title()),
+                _ => format!("{}: укажите второй объект.", t.title()),
+            },
             Tool::Spline => format!(
                 "Щёлкайте точки кривой по порядку (выбрано {}). ✔ или Enter — готово, щелчок по первой точке — замкнуть.",
                 self.slots.len()
@@ -541,6 +605,12 @@ pub struct DgApp {
     editing: Option<(Id, String)>,
     #[serde(skip)]
     note_rects: Vec<(Id, egui::Rect)>,
+    /// Ограничения, с которыми конфликтует последнее отклонённое изменение.
+    #[serde(skip)]
+    conflicts: Vec<Id>,
+    /// Измерения (анализ 3D) — не сохраняются и не показываются на эпюре.
+    #[serde(skip)]
+    measures: Vec<Measure>,
     #[serde(skip)]
     selected_c: Option<Id>,
     #[serde(skip)]
@@ -566,6 +636,8 @@ impl Default for DgApp {
             sel: Vec::new(),
             editing: None,
             note_rects: Vec::new(),
+            conflicts: Vec::new(),
+            measures: Vec::new(),
             selected_c: None,
             json: None,
             renaming: None,
@@ -592,6 +664,7 @@ fn kind_icon(def: &Def) -> Icon {
         Def::Spline { .. } => Icon::Spline,
         Def::SurfCyl { .. } | Def::SurfCone { .. } | Def::SurfRuled { .. } => Icon::Ruled,
         Def::SurfRev { .. } | Def::Sphere { .. } | Def::Torus { .. } => Icon::NonRuled,
+        Def::AuxProj { .. } => Icon::AuxPlane,
         _ => Icon::Plane,
     }
 }
@@ -655,6 +728,17 @@ impl DgApp {
     fn tool_clicked(&mut self, t: Tool) {
         if self.form.tool == t {
             self.set_tool(Tool::Select);
+            return;
+        }
+        if t.measure().is_some() && !self.sel.is_empty() {
+            let sel = std::mem::take(&mut self.sel);
+            self.set_tool(t);
+            self.form.slots = sel.iter().map(|s| s.0).collect();
+            if self.advance_measure() {
+                let msg = self.form.message.take();
+                self.set_tool(Tool::Select);
+                self.form.message = msg;
+            }
             return;
         }
         if t.is_constraint() && !self.sel.is_empty() {
@@ -756,12 +840,26 @@ impl DgApp {
         if let (Some(m), Some(v)) = (constraints::measure(&kind, proj, &g), kind.value_mut()) {
             *v = (m * 100.0).round() / 100.0;
         }
+        if let Some(dup) = constraints::duplicate(&self.scene, &kind, proj) {
+            self.form.message = Some((false, "Такое ограничение уже наложено".into()));
+            self.conflicts = vec![dup];
+            return;
+        }
         let value = kind.value();
-        let id = self.scene.add_constraint(kind, proj);
+        let mut id = 0;
+        let res = self.apply_checked(|s| {
+            id = s.add_constraint(kind, proj);
+            id
+        });
+        if let Err(e) = res {
+            self.form.message = Some((false, e));
+            return;
+        }
         let text = self
             .scene
             .constraints
-            .last()
+            .iter()
+            .find(|c| c.id == id)
             .map(|c| constraints::describe(c, &self.scene))
             .unwrap_or_default();
         self.form.last_dim = value.is_some().then_some(id);
@@ -771,6 +869,127 @@ impl DgApp {
         }
         self.dirty = true;
         self.form.message = Some((true, text));
+    }
+
+    /// Изменить систему ограничений с проверкой совместности. `f` вносит
+    /// изменение и возвращает затронутое ограничение. Если после изменения
+    /// ограничения невыполнимы (а до него выполнялись) — изменение отменяется,
+    /// а конфликтующие ограничения подсвечиваются.
+    fn apply_checked(&mut self, f: impl FnOnce(&mut Scene) -> Id) -> Result<(), String> {
+        let before_ok = constraints::max_error(&self.scene) <= constraints::SATISFIED;
+        let snapshot = self.scene.clone();
+        let subject = f(&mut self.scene);
+        self.dirty = true;
+        if !before_ok {
+            // система и так не выполнялась — проверять нечего
+            self.conflicts.clear();
+            return Ok(());
+        }
+        if let Some(solved) = constraints::try_solve(&self.scene) {
+            self.scene = solved;
+            self.conflicts.clear();
+            return Ok(());
+        }
+        let culprits = constraints::conflict_set(&self.scene, subject);
+        let desc = |id: Id| {
+            self.scene
+                .constraints
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| constraints::describe(c, &self.scene))
+                .unwrap_or_default()
+        };
+        let what = desc(subject);
+        let msg = if culprits.is_empty() {
+            format!("«{what}» невыполнимо при остальных ограничениях — изменение отменено")
+        } else {
+            let list: Vec<String> = culprits.iter().map(|c| format!("«{}»", desc(*c))).collect();
+            format!(
+                "Конфликт: «{what}» противоречит {} — изменение отменено. \
+                 Удалите или отключите одно из них.",
+                list.join(", ")
+            )
+        };
+        self.scene = snapshot;
+        self.conflicts = culprits;
+        Err(msg)
+    }
+
+    /// Изменить значение размера с проверкой совместности.
+    fn set_dim_value(&mut self, cid: Id, v: f64) -> bool {
+        let res = self.apply_checked(|s| {
+            if let Some(c) = s.constraints.iter_mut().find(|c| c.id == cid)
+                && let Some(x) = c.kind.value_mut()
+            {
+                *x = v;
+            }
+            cid
+        });
+        match res {
+            Ok(()) => true,
+            Err(e) => {
+                self.form.message = Some((false, e));
+                false
+            }
+        }
+    }
+
+    /// Включить / выключить ограничение с проверкой совместности.
+    fn toggle_constraint(&mut self, cid: Id) {
+        let enable = self.scene.constraints.iter().any(|c| c.id == cid && !c.enabled);
+        let res = self.apply_checked(|s| {
+            if let Some(c) = s.constraints.iter_mut().find(|c| c.id == cid) {
+                c.enabled = !c.enabled;
+            }
+            cid
+        });
+        if let Err(e) = res {
+            self.form.message = Some((false, e));
+        } else if enable {
+            self.form.message = Some((true, "Ограничение включено".into()));
+        }
+    }
+
+    /// Анализ 3D: попытаться создать измерение по выбранным объектам.
+    /// Возвращает true, если измерение создано.
+    fn advance_measure(&mut self) -> bool {
+        let Some(kind) = self.form.tool.measure() else { return false };
+        let picks: Vec<(Id, Kind, bool)> = self
+            .form
+            .slots
+            .iter()
+            .filter_map(|id| {
+                let o = self.scene.get(*id)?;
+                Some((*id, o.def.kind(), matches!(o.def, Def::Segment { .. })))
+            })
+            .collect();
+        match measure::step(kind, &picks) {
+            MStep::Wait => false,
+            MStep::Done(m) => {
+                self.form.reset_input();
+                let g = self.scene.evaluate();
+                let bx = work_box(&g);
+                match measure::eval(&m, &self.scene, &g, &bx) {
+                    Some(r) => {
+                        self.form.message = Some((true, r.text));
+                        let same = |x: &Measure| x.kind == m.kind && x.a == m.a && x.b == m.b;
+                        if !self.measures.iter().any(same) {
+                            self.measures.push(m);
+                        }
+                        true
+                    }
+                    None => {
+                        self.form.message = Some((false, "Не удалось измерить: геометрия не определена".into()));
+                        false
+                    }
+                }
+            }
+            MStep::Err(e) => {
+                self.form.message = Some((false, e));
+                self.form.reset_input();
+                false
+            }
+        }
     }
 
     /// Ограничение: попытаться завершить ввод.
@@ -803,6 +1022,18 @@ impl DgApp {
                     Some(i) => self.sel[i].1 = proj,
                     None => self.sel.push((id, proj)),
                 },
+            }
+            return;
+        }
+        if tool.measure().is_some() {
+            match picked {
+                Some(id) if !self.form.slots.contains(&id) => {
+                    self.form.slots.push(id);
+                    self.form.message = None;
+                    self.advance_measure();
+                }
+                Some(_) => {}
+                None => self.form.reset_input(),
             }
             return;
         }
@@ -875,6 +1106,10 @@ impl DgApp {
     /// Щелчок на эпюре.
     fn handle_click_2d(&mut self, c: Click2D, geo: &HashMap<Id, Geo>) {
         let tool = self.form.tool;
+        if tool == Tool::AuxPlane {
+            self.aux_click(c, geo);
+            return;
+        }
         if tool != Tool::Point {
             self.handle_pick(c.obj, c.obj_proj);
             return;
@@ -942,6 +1177,57 @@ impl DgApp {
         }
     }
 
+    /// Инструмент «Дополнительная плоскость проекций»: две точки новой оси.
+    fn aux_click(&mut self, c: Click2D, geo: &HashMap<Id, Geo>) {
+        // щелчок по проекции точки — ось точно через неё
+        let mut pr = c.proj;
+        let mut uv = c.uv;
+        if let (Some(id), Some(op)) = (c.obj, c.obj_proj)
+            && let Some(p) = geo.get(&id).and_then(|g| g.as_point())
+        {
+            pr = op;
+            uv = op.uv(p);
+        }
+        if pr == Proj::W {
+            self.form.message = Some((false, "Новую ось задают в поле П₁ или П₂".into()));
+            return;
+        }
+        let Some((fp, a, b)) = self.form.aux_first else {
+            self.form.aux_first = Some((pr, uv.0, uv.1));
+            self.form.message = None;
+            return;
+        };
+        if fp != pr {
+            self.form.message = Some((
+                false,
+                format!("Обе точки новой оси должны быть в одном поле ({})", fp.name()),
+            ));
+            return;
+        }
+        let (du, dv) = (uv.0 - a, uv.1 - b);
+        let l = du.hypot(dv);
+        if l < 1e-6 {
+            return;
+        }
+        // новые проекции — по другую сторону оси от проекций в базовом поле
+        let nrm = (-dv / l, du / l);
+        let mut sum = 0.0;
+        for g in geo.values() {
+            if let Some(p) = g.as_point() {
+                let (u, v) = pr.uv(p);
+                sum += (u - a) * nrm.0 + (v - b) * nrm.1;
+            }
+        }
+        let side = if sum > 0.0 { -1.0 } else { 1.0 };
+        let def = Def::AuxProj { base: pr, p: [a, b], q: [uv.0, uv.1], side };
+        let id = self.scene.add(self.form.name.clone(), def);
+        let n = o_name(&self.scene, id);
+        self.form.message = Some((true, format!("Создана плоскость {n} ⊥ {}", pr.name())));
+        self.form.name = self.scene.suggest_name(Kind::Aux);
+        self.form.reset_input();
+        self.select_one(id, None);
+    }
+
     // -----------------------------------------------------------------------
     // Строка меню
 
@@ -959,6 +1245,9 @@ impl DgApp {
                 }
                 if ui.button("Пример: поверхности").clicked() {
                     self.load_scene(Scene::demo_surfaces());
+                }
+                if ui.button("Пример: замена плоскостей проекций").clicked() {
+                    self.load_scene(Scene::demo_aux());
                 }
                 ui.separator();
                 if ui.button("Новый (очистить)").clicked() {
@@ -1001,7 +1290,7 @@ impl DgApp {
                 ui.separator();
                 ui.label(
                     "Ограничения действуют в проекции, по которой вы щёлкнули: например, \
-                     параллельность горизонтальных проекций A₁B₁ ∥ C₁D₁.",
+                     параллельность горизонтальных проекций A′B′ ∥ C′D′.",
                 );
             });
 
@@ -1136,6 +1425,55 @@ impl DgApp {
         .strong())
         .default_open(true)
         .show(ui, |ui| self.constraint_list(ui, geo));
+
+        ui.add_space(6.0);
+        ui.separator();
+        egui::CollapsingHeader::new(RichText::new(format!("Анализ 3D ({})", self.measures.len())).strong())
+            .default_open(true)
+            .show(ui, |ui| self.measure_list(ui, geo));
+    }
+
+    fn measure_list(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
+        // измерения удалённых объектов исчезают
+        let scene = &self.scene;
+        self.measures
+            .retain(|m| scene.get(m.a).is_some() && m.b.is_none_or(|b| scene.get(b).is_some()));
+        if self.measures.is_empty() {
+            ui.label(
+                RichText::new("Натуральные величины: инструменты справа на панели. На эпюре не показываются.")
+                    .weak(),
+            );
+            return;
+        }
+        let bx = work_box(geo);
+        let mut delete = None;
+        for (i, m) in self.measures.iter().enumerate() {
+            let text = measure::eval(m, &self.scene, geo, &bx)
+                .map(|r| r.text)
+                .unwrap_or_else(|| "— не определено".into());
+            ui.horizontal(|ui| {
+                icons::small(
+                    ui,
+                    match m.kind {
+                        MKind::Dist => Icon::MeasDist,
+                        MKind::Angle => Icon::MeasAngle,
+                        MKind::PointPlane => Icon::MeasPointPlane,
+                        MKind::LinePlane => Icon::MeasLinePlane,
+                        MKind::Planes => Icon::MeasPlanes,
+                    },
+                );
+                ui.label(RichText::new(text).color(MEASURE_COLOR));
+                if ui.small_button("✖").on_hover_text("Убрать").clicked() {
+                    delete = Some(i);
+                }
+            });
+        }
+        if let Some(i) = delete {
+            self.measures.remove(i);
+        }
+        if ui.small_button("Очистить анализ").clicked() {
+            self.measures.clear();
+        }
     }
 
     fn constraint_list(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
@@ -1145,6 +1483,7 @@ impl DgApp {
         }
         let mut delete = None;
         let mut sel = None;
+        let mut toggle = None;
         let mut changed = false;
         let rows: Vec<(Id, String, Option<f64>, CKind, bool)> = self
             .scene
@@ -1172,7 +1511,13 @@ impl DgApp {
                     } else {
                         red()
                     };
-                    ui.selectable_label(self.selected_c == Some(id), RichText::new(desc).color(col))
+                    let mut txt = RichText::new(desc).color(col);
+                    if self.conflicts.contains(&id) {
+                        txt = RichText::new(format!("⚠ {}", txt.text()))
+                            .color(red())
+                            .background_color(Color32::from_rgb(255, 225, 225));
+                    }
+                    ui.selectable_label(self.selected_c == Some(id), txt)
                         .on_hover_text(match err {
                             Some(_) if ok => "выполнено".to_string(),
                             Some(e) => format!("не выполнено, невязка {}", fmt(e)),
@@ -1185,10 +1530,7 @@ impl DgApp {
             }
             r.context_menu(|ui| {
                 if ui.button(if enabled { "Отключить" } else { "Включить" }).clicked() {
-                    if let Some(c) = self.scene.constraints.iter_mut().find(|c| c.id == id) {
-                        c.enabled = !c.enabled;
-                    }
-                    changed = true;
+                    toggle = Some(id);
                     ui.close();
                 }
                 if ui.button("Удалить").clicked() {
@@ -1200,6 +1542,9 @@ impl DgApp {
         if let Some(id) = sel {
             self.selected_c = Some(id);
             self.sel.clear();
+        }
+        if let Some(id) = toggle {
+            self.toggle_constraint(id);
         }
         if let Some(id) = delete {
             self.scene.constraints.retain(|c| c.id != id);
@@ -1218,8 +1563,8 @@ impl DgApp {
 
     fn dialog(&mut self, ctx: &egui::Context, anchor: egui::Pos2, geo: &HashMap<Id, Geo>) {
         let tool = self.form.tool;
-        // ограничения, как в скетчере Onshape, работают без диалога
-        if tool.is_constraint() {
+        // ограничения (как в скетчере Onshape) и анализ работают без диалога
+        if tool.dialogless() {
             return;
         }
         let (title, icon) = if tool != Tool::Select {
@@ -1509,22 +1854,34 @@ impl DgApp {
                 }
             }
             let angle = c.kind.is_angle();
-            if let Some(v) = c.kind.value_mut() {
+            let mut new_value = None;
+            let mut toggle = false;
+            if let Some(v) = c.kind.value() {
                 ui.horizontal(|ui| {
                     ui.label("Значение");
-                    let mut dv = egui::DragValue::new(v).speed(0.25).range(0.0..=f64::INFINITY);
+                    let mut x = v;
+                    let mut dv = egui::DragValue::new(&mut x).speed(0.25).range(0.0..=f64::INFINITY);
                     if angle {
                         dv = dv.suffix("°").range(0.0..=180.0);
                     }
-                    changed |= ui.add(dv).changed();
+                    if ui.add(dv).changed() {
+                        new_value = Some(x);
+                    }
                 });
             }
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut c.enabled, "Включено").changed();
+                let mut en = c.enabled;
+                toggle = ui.checkbox(&mut en, "Включено").changed();
                 if ui.button("Удалить").clicked() {
                     delete = true;
                 }
             });
+            if let Some(v) = new_value {
+                self.set_dim_value(cid, v);
+            }
+            if toggle {
+                self.toggle_constraint(cid);
+            }
             if delete {
                 self.scene.constraints.retain(|c| c.id != cid);
                 self.selected_c = None;
@@ -1576,6 +1933,31 @@ impl DgApp {
                         changed |= ui.add(egui::DragValue::new(big).speed(0.5).range(0.1..=1000.0)).changed();
                         changed |= ui.add(egui::DragValue::new(small).speed(0.25).range(0.1..=1000.0)).changed();
                     });
+                    ui.end_row();
+                }
+                Def::AuxProj { base, p, q, side } => {
+                    ui.label("Перпендикулярна");
+                    ui.label(base.name());
+                    ui.end_row();
+                    let (cu, cv) = match base {
+                        Proj::H => ("x", "y"),
+                        _ => ("x", "z"),
+                    };
+                    for (lbl, pt) in [("Точка оси 1", p), ("Точка оси 2", q)] {
+                        ui.label(lbl);
+                        ui.horizontal(|ui| {
+                            ui.label(cu);
+                            changed |= ui.add(egui::DragValue::new(&mut pt[0]).speed(0.5)).changed();
+                            ui.label(cv);
+                            changed |= ui.add(egui::DragValue::new(&mut pt[1]).speed(0.5)).changed();
+                        });
+                        ui.end_row();
+                    }
+                    ui.label("Сторона");
+                    if ui.button("⇄ на другую сторону оси").clicked() {
+                        *side = -*side;
+                        changed = true;
+                    }
                     ui.end_row();
                 }
                 Def::Spline { closed, .. } => {
@@ -1733,12 +2115,9 @@ impl DgApp {
             let parsed = text.trim().replace(',', ".").parse::<f64>();
             match parsed {
                 Ok(v) if v >= 0.0 && (!angle || v <= 180.0) => {
-                    if let Some(c) = self.scene.constraints.iter_mut().find(|c| c.id == cid)
-                        && let Some(x) = c.kind.value_mut()
-                    {
-                        *x = v;
+                    if self.set_dim_value(cid, v) {
+                        self.form.message = Some((true, "Размер изменён".into()));
                     }
-                    self.dirty = true;
                     self.editing = None;
                 }
                 _ => self.form.message = Some((false, "Неверное значение размера".into())),
@@ -1815,6 +2194,7 @@ impl DgApp {
     fn overlay(&self, geo: &HashMap<Id, Geo>, bx: &crate::geom::Aabb) -> Overlay {
         let mut ov = Overlay {
             pending: self.form.pending,
+            aux_first: self.form.aux_first,
             notes: Vec::new(),
             placing: self.form.tool == Tool::Point || self.form.tool == Tool::Dimension,
         };
@@ -1825,7 +2205,8 @@ impl DgApp {
                         at,
                         proj: c.proj,
                         text: constraints::glyph(&c.kind),
-                        ok: constraints::error(c, geo).is_some_and(|e| e <= constraints::SATISFIED),
+                        ok: !self.conflicts.contains(&c.id)
+                            && constraints::error(c, geo).is_some_and(|e| e <= constraints::SATISFIED),
                         selected: self.selected_c == Some(c.id),
                         cid: c.id,
                     });
@@ -1889,6 +2270,7 @@ impl eframe::App for DgApp {
                 }
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.conflicts.clear();
                 if self.form.busy() {
                     self.form.reset_input();
                 } else if self.form.tool != Tool::Select {
@@ -1926,7 +2308,7 @@ impl eframe::App for DgApp {
                     ui.label(RichText::new(self.form.tool.title()).strong());
                     ui.label(RichText::new(self.status_hint()).color(Color32::from_rgb(40, 90, 160)));
                     if let Some((good, msg)) = &self.form.message
-                        && (self.form.tool.is_constraint() || self.form.tool == Tool::Select)
+                        && (self.form.tool.dialogless() || self.form.tool == Tool::Select)
                     {
                         ui.separator();
                         ui.colored_label(if *good { OK_COLOR } else { red() }, msg);
@@ -1966,7 +2348,12 @@ impl eframe::App for DgApp {
             let out2 = self
                 .view2d
                 .show(ui, r2d, &mut self.scene, &geo, &bx, &self.settings, &hl, &overlay);
-            let p3 = self.view3d.show(ui, r3d, &self.scene, &geo, &bx, &self.settings, &hl);
+            let annos: Vec<measure::MResult> = self
+                .measures
+                .iter()
+                .filter_map(|m| measure::eval(m, &self.scene, &geo, &bx))
+                .collect();
+            let p3 = self.view3d.show(ui, r3d, &self.scene, &geo, &bx, &self.settings, &hl, &annos);
             if let Some((id, pr)) = out2.moved {
                 let mask = match pr {
                     Proj::H => [true, true, false],

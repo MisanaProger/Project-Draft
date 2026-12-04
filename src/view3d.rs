@@ -6,7 +6,7 @@
 
 use crate::common::*;
 use crate::geom::*;
-use crate::scene::{Geo, Id, Scene};
+use crate::scene::{AuxGeo, Geo, Id, Scene};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -140,6 +140,7 @@ impl View3D {
         bx: &Aabb,
         st: &Settings,
         selected: &[Id],
+        annos: &[crate::measure::MResult],
     ) -> Option<Option<Id>> {
         if self.needs_fit {
             self.fit(bx);
@@ -261,6 +262,16 @@ impl View3D {
         type PlaneItem = (f64, Vec<V3>, Color32, bool, Option<Vec<V3>>);
         let mut planes: Vec<PlaneItem> = Vec::new();
         for o in scene.objects.iter().filter(|o| o.visible) {
+            if let Some(Geo::Aux(ag)) = geo.get(&o.id) {
+                let poly = aux_rect(ag, bx);
+                let c = color(o.color);
+                let light = Color32::from_rgb(
+                    ((c.r() as u16 + 2 * 255) / 3) as u8,
+                    ((c.g() as u16 + 2 * 255) / 3) as u8,
+                    ((c.b() as u16 + 2 * 255) / 3) as u8,
+                );
+                planes.push((cam.depth(centroid(&poly)), poly, light, selected.contains(&o.id), None));
+            }
             if let Some(Geo::Plane(pl, pts)) = geo.get(&o.id) {
                 let poly = bx.clip_plane(*pl);
                 if poly.len() < 3 {
@@ -561,11 +572,86 @@ impl View3D {
                         top.push(text(q + Vec2::new(6.0, -6.0), Align2::LEFT_BOTTOM, o.name.clone(), FontId::proportional(16.0), dark));
                     }
                 }
+                Geo::Aux(ag) => {
+                    let n = scene.aux_index(o.id);
+                    let poly = aux_rect(ag, bx);
+                    if let Some(sp) = cam.poly(&poly) {
+                        hits.push((sp[0], Some(sp[1]), o.id));
+                        hits.push((sp[1], Some(sp[2]), o.id));
+                        hits.push((sp[2], Some(sp[3]), o.id));
+                        hits.push((sp[3], Some(sp[0]), o.id));
+                        if st.show_labels {
+                            let at = poly[2] * 0.9 + centroid(&poly) * 0.1;
+                            if let Some(q) = cam.point(at) {
+                                top.push(text(q, Align2::CENTER_CENTER, o.name.clone(), FontId::proportional(15.0), col));
+                            }
+                        }
+                    }
+                    // новая ось — линия пересечения с базовой плоскостью
+                    if let Some((qa, qb)) = cam.seg(poly[0], poly[1]) {
+                        shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.6, AXIS_COLOR)));
+                    }
+                    if !st.show_3d_projections {
+                        continue;
+                    }
+                    for other in scene.objects.iter().filter(|x| x.visible) {
+                        let oc = color(other.color);
+                        match geo.get(&other.id) {
+                            Some(Geo::Point(p)) => {
+                                let f = ag.foot(*p);
+                                if let Some((a, b)) = cam.seg(*p, f) {
+                                    shapes.extend(Shape::dashed_line(&[a, b], thin(LINK_COLOR), 4.0, 3.0));
+                                }
+                                if let Some(s) = cam.point(f) {
+                                    top.push(Shape::circle_filled(s, 2.6, with_alpha(oc, 200)));
+                                    if st.show_labels {
+                                        top.push(text(
+                                            s + Vec2::new(4.0, -2.0),
+                                            Align2::LEFT_BOTTOM,
+                                            sub(&other.name, n),
+                                            FontId::proportional(12.0),
+                                            with_alpha(oc, 220),
+                                        ));
+                                    }
+                                }
+                            }
+                            Some(Geo::Segment(a, b)) => {
+                                if let Some((qa, qb)) = cam.seg(ag.foot(*a), ag.foot(*b)) {
+                                    shapes.push(Shape::line_segment([qa, qb], thin(oc)));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 Geo::Invalid(_) => {}
             }
         }
         painter.extend(shapes);
         painter.extend(top);
+
+        // --- анализ 3D: вспомогательные линии и значения (только в этом виде)
+        let mc = MEASURE_COLOR;
+        let mut placed: Vec<Rect> = Vec::new();
+        for a in annos {
+            for (p, q) in &a.lines {
+                if let Some((qa, qb)) = cam.seg(*p, *q) {
+                    painter.extend(Shape::dashed_line(&[qa, qb], Stroke::new(1.6, mc), 6.0, 3.0));
+                }
+            }
+            if let Some(q) = cam.point(a.at) {
+                let galley = painter.layout_no_wrap(a.text.clone(), FontId::proportional(13.0), Color32::WHITE);
+                let mut r = Rect::from_min_size(q + Vec2::new(10.0, -24.0), galley.size()).expand(4.0);
+                // не перекрывать уже размещённые подписи
+                while let Some(o) = placed.iter().find(|o| o.intersects(r)) {
+                    r = r.translate(Vec2::new(0.0, o.bottom() - r.top() + 3.0));
+                }
+                placed.push(r);
+                painter.line_segment([q, r.left_bottom()], Stroke::new(1.0, mc));
+                painter.rect_filled(r, 4.0, with_alpha(mc, 230));
+                painter.galley(r.min + Vec2::splat(4.0), galley, Color32::WHITE);
+            }
+        }
 
         painter.text(
             rect.left_top() + Vec2::new(8.0, 6.0),
@@ -602,6 +688,21 @@ impl View3D {
         let u = r.cross(f);
         (r, u, f)
     }
+}
+
+/// Прямоугольник дополнительной плоскости проекций в пределах рабочего объёма:
+/// от базовой плоскости (новая ось) до наибольшей «высоты» объектов.
+fn aux_rect(ag: &AuxGeo, bx: &Aabb) -> Vec<V3> {
+    let (mut t0, mut t1, mut hmax) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
+    for c in bx.corners() {
+        let (u, v) = ag.base.uv(c);
+        let t = (u - ag.p.0) * ag.d.0 + (v - ag.p.1) * ag.d.1;
+        t0 = t0.min(t);
+        t1 = t1.max(t);
+        hmax = hmax.max(ag.height(c));
+    }
+    let at = |t: f64, h: f64| AuxGeo::lift(ag.base, ag.p.0 + ag.d.0 * t, ag.p.1 + ag.d.1 * t, h);
+    vec![at(t0, 0.0), at(t1, 0.0), at(t1, hmax), at(t0, hmax)]
 }
 
 fn centroid(p: &[V3]) -> V3 {

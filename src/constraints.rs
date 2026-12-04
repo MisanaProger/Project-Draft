@@ -212,6 +212,88 @@ pub fn error(c: &Constraint, geo: &HashMap<Id, Geo>) -> Option<f64> {
 
 pub const SATISFIED: f64 = 1e-3;
 
+/// Наибольшая невязка включённых ограничений сцены (без пересчёта решателем).
+pub fn max_error(scene: &Scene) -> f64 {
+    let geo = scene.evaluate();
+    scene
+        .constraints
+        .iter()
+        .filter(|c| c.enabled)
+        .filter_map(|c| error(c, &geo))
+        .fold(0.0, f64::max)
+}
+
+/// Совместна ли система ограничений: решаем копию сцены.
+/// Возвращает решённую копию, если все ограничения удалось выполнить.
+pub fn try_solve(scene: &Scene) -> Option<Scene> {
+    let mut s = scene.clone();
+    solve(&mut s, &[]);
+    (max_error(&s) <= SATISFIED).then_some(s)
+}
+
+/// Ограничения, конфликтующие с `subject`: отключение любого из них делает
+/// систему снова совместной. Проверяются только ограничения, связанные с
+/// `subject` общими свободными точками (через цепочки ограничений).
+pub fn conflict_set(scene: &Scene, subject: Id) -> Vec<Id> {
+    let points = |c: &Constraint| -> HashSet<Id> {
+        let mut set: HashSet<Id> = c.kind.refs().into_iter().collect();
+        for o in scene.objects.iter().rev() {
+            if set.contains(&o.id) {
+                set.extend(o.def.deps());
+            }
+        }
+        set
+    };
+    let Some(subj) = scene.constraints.iter().find(|c| c.id == subject) else {
+        return Vec::new();
+    };
+    // связная компонента по общим объектам
+    let mut reach = points(subj);
+    let mut related: Vec<Id> = Vec::new();
+    loop {
+        let mut grew = false;
+        for c in scene.constraints.iter().filter(|c| c.enabled && c.id != subject) {
+            if related.contains(&c.id) {
+                continue;
+            }
+            let pts = points(c);
+            if !pts.is_disjoint(&reach) {
+                reach.extend(pts);
+                related.push(c.id);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    related
+        .into_iter()
+        .filter(|&cid| {
+            let mut s = scene.clone();
+            if let Some(c) = s.constraints.iter_mut().find(|c| c.id == cid) {
+                c.enabled = false;
+            }
+            try_solve(&s).is_some()
+        })
+        .collect()
+}
+
+/// Такое же ограничение (вид, объекты, поле) уже есть.
+pub fn duplicate(scene: &Scene, kind: &CKind, proj: Proj) -> Option<Id> {
+    let key = |k: &CKind| {
+        let mut r = k.refs();
+        r.sort();
+        (std::mem::discriminant(k), r)
+    };
+    let kk = key(kind);
+    scene
+        .constraints
+        .iter()
+        .find(|c| key(&c.kind) == kk && (c.proj == proj || matches!(kind, CKind::Fix { .. })))
+        .map(|c| c.id)
+}
+
 /// Текстовое описание ограничения с обозначениями проекций (A₂B₂ ∥ C₂D₂).
 pub fn describe(c: &Constraint, scene: &Scene) -> String {
     let i = c.proj.index();
@@ -242,20 +324,10 @@ pub fn describe(c: &Constraint, scene: &Scene) -> String {
     }
 }
 
-/// Имя проекции: «A» → «A₂», «AB» → «A₂B₂» (индекс у каждой заглавной буквы
-/// имени из букв), иначе «a₂».
+/// Имя проекции: «A» → «A″», «AB» → «A″B″» (штрихи у каждой заглавной буквы
+/// имени из букв), иначе «a″».
 pub fn proj_name(name: &str, idx: u8) -> String {
-    let s = match idx {
-        1 => '₁',
-        2 => '₂',
-        _ => '₃',
-    };
-    let caps = name.chars().count() > 1 && name.chars().all(|ch| ch.is_uppercase());
-    if caps {
-        name.chars().flat_map(|ch| [ch, s]).collect()
-    } else {
-        format!("{name}{s}")
-    }
+    crate::common::sub(name, idx)
 }
 
 /// Короткий значок ограничения для подписи на чертеже.
@@ -543,6 +615,27 @@ pub fn anchor(kind: &CKind, geo: &HashMap<Id, Geo>, bx: &Aabb) -> Option<V3> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn conflict_detected() {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(0.0, 0.0, 0.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(30.0, 10.0, 5.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(0.0, 20.0, 0.0) });
+        let d = s.add("D".into(), Def::Point { p: V3::new(25.0, 40.0, 10.0) });
+        let ab = s.add("AB".into(), Def::Segment { a, b });
+        let cd = s.add("CD".into(), Def::Segment { a: c, b: d });
+        let par = s.add_constraint(CKind::Parallel { a: ab, b: cd }, Proj::H);
+        assert!(try_solve(&s).is_some());
+        let perp = s.add_constraint(CKind::Perp { a: ab, b: cd }, Proj::H);
+        assert!(try_solve(&s).is_none());
+        assert_eq!(conflict_set(&s, perp), vec![par]);
+        // в другом поле — не конфликтует
+        s.constraints.retain(|c| c.id != perp);
+        s.add_constraint(CKind::Perp { a: ab, b: cd }, Proj::V);
+        assert!(try_solve(&s).is_some());
+        assert!(duplicate(&s, &CKind::Parallel { a: cd, b: ab }, Proj::H).is_some());
+    }
+
     use super::*;
 
     fn pt(s: &mut Scene, n: &str, x: f64, y: f64, z: f64) -> Id {
@@ -619,8 +712,8 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(proj_name("AB", 2), "A₂B₂");
-        assert_eq!(proj_name("a", 1), "a₁");
-        assert_eq!(proj_name("K", 1), "K₁");
+        assert_eq!(proj_name("AB", 2), "A″B″");
+        assert_eq!(proj_name("a", 1), "a′");
+        assert_eq!(proj_name("K", 4), "Kᴵⱽ");
     }
 }

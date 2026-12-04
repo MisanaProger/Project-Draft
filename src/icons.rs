@@ -25,6 +25,12 @@ pub enum Icon {
     Spline,
     Ruled,
     NonRuled,
+    AuxPlane,
+    MeasDist,
+    MeasAngle,
+    MeasPointPlane,
+    MeasLinePlane,
+    MeasPlanes,
 }
 
 /// Нарисовать иконку в квадрате `r` цветом `c` (акцент — `acc`).
@@ -188,6 +194,77 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
                 })
                 .collect();
             p.add(Shape::line(eq, Stroke::new(1.0 * s, acc)));
+        }
+        Icon::AuxPlane => {
+            // ось x12, новая ось x14 и проекции точки: A' → Aᴵⱽ
+            line(at(2.0, 9.0), at(22.0, 9.0), thin);
+            line(at(3.0, 21.0), at(21.0, 4.0), st);
+            let a1 = at(6.0, 13.0);
+            dot(a1, 2.2, c);
+            // перпендикуляр к новой оси
+            let foot = at(10.6, 13.8);
+            line(a1, at(16.0, 19.5), Stroke::new(1.0 * s, acc));
+            let _ = foot;
+            dot(at(16.0, 19.5), 2.6, acc);
+        }
+        Icon::MeasDist => {
+            // линейка с размером «3D»
+            p.add(Shape::convex_polygon(
+                vec![at(2.0, 14.0), at(22.0, 14.0), at(22.0, 20.0), at(2.0, 20.0)],
+                fill,
+                thin,
+            ));
+            for i in 0..6 {
+                let x = 4.0 + i as f32 * 3.4;
+                line(at(x, 14.0), at(x, if i % 2 == 0 { 17.5 } else { 16.0 }), thin);
+            }
+            line(at(3.0, 7.0), at(21.0, 7.0), Stroke::new(1.4 * s, acc));
+            for (tip, dir) in [(at(3.0, 7.0), 1.0f32), (at(21.0, 7.0), -1.0)] {
+                p.add(Shape::convex_polygon(
+                    vec![tip, tip + vec2(3.5 * dir * s, -2.2 * s), tip + vec2(3.5 * dir * s, 2.2 * s)],
+                    acc,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        Icon::MeasAngle => {
+            line(at(4.0, 20.0), at(22.0, 20.0), st);
+            line(at(4.0, 20.0), at(18.0, 5.0), st);
+            let arc: Vec<Pos2> = (0..=12)
+                .map(|k| {
+                    let a = -(k as f32 / 12.0) * 0.82;
+                    at(4.0 + 11.0 * a.cos(), 20.0 + 11.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, Stroke::new(1.5 * s, acc)));
+        }
+        Icon::MeasPointPlane => {
+            quad([at(2.0, 20.0), at(7.0, 13.0), at(22.0, 13.0), at(17.0, 20.0)], fill);
+            p.extend(Shape::dashed_line(&[at(12.0, 4.0), at(12.0, 16.5)], Stroke::new(1.3 * s, acc), 2.0 * s, 1.5 * s));
+            dot(at(12.0, 4.0), 2.6, acc);
+            dot(at(12.0, 16.5), 1.6, c);
+        }
+        Icon::MeasLinePlane => {
+            quad([at(2.0, 20.0), at(7.0, 13.0), at(22.0, 13.0), at(17.0, 20.0)], fill);
+            line(at(6.0, 3.0), at(14.0, 16.5), st);
+            let arc: Vec<Pos2> = (0..=8)
+                .map(|k| {
+                    let a = std::f32::consts::PI + (k as f32 / 8.0) * 1.0;
+                    at(14.0 + 6.0 * a.cos(), 16.5 + 6.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, Stroke::new(1.4 * s, acc)));
+        }
+        Icon::MeasPlanes => {
+            quad([at(2.0, 20.0), at(7.0, 14.0), at(22.0, 14.0), at(17.0, 20.0)], fill);
+            quad([at(7.0, 14.0), at(12.0, 3.0), at(23.0, 3.0), at(22.0, 14.0)], fill);
+            let arc: Vec<Pos2> = (0..=8)
+                .map(|k| {
+                    let a = -(k as f32 / 8.0) * 1.1;
+                    at(7.0 + 6.0 * a.cos(), 14.0 + 6.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, Stroke::new(1.5 * s, acc)));
         }
         Icon::Fix => {
             // точка на «земле» с штриховкой
