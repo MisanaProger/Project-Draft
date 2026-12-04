@@ -316,36 +316,27 @@ impl View3D {
         {
             let mut tris: Vec<(f64, [Pos2; 3], Color32)> = Vec::new();
             for o in scene.objects.iter().filter(|o| o.visible && !o.hide3d) {
-                let Some(Geo::Surface(sg)) = geo.get(&o.id) else { continue };
+                let Some(all) = geo.get(&o.id).and_then(crate::sections::solid_tris) else { continue };
                 let base = color(o.color);
                 let sel = selected.contains(&o.id);
-                let g = &sg.grid;
-                let nv = sg.nv();
-                for (i0, i1) in sg.cells_u() {
-                    for j in 0..nv.saturating_sub(1) {
-                        let quad = [g[i0][j], g[i1][j], g[i1][j + 1], g[i0][j + 1]];
-                        for tri in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
-                            let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
-                            if n.len() < 1e-12 {
-                                continue;
-                            }
-                            let (Some(a), Some(b), Some(c)) =
-                                (cam.point(tri[0]), cam.point(tri[1]), cam.point(tri[2]))
-                            else {
-                                continue;
-                            };
-                            let k = 0.45 + 0.55 * n.normalized().dot(cam.f).abs() as f32;
-                            let shade = |v: u8| (v as f32 * k).min(255.0) as u8;
-                            let col = Color32::from_rgba_unmultiplied(
-                                shade(base.r()),
-                                shade(base.g()),
-                                shade(base.b()),
-                                if sel { 230 } else { 200 },
-                            );
-                            let depth = cam.depth((tri[0] + tri[1] + tri[2]) / 3.0);
-                            tris.push((depth, [a, b, c], col));
-                        }
+                for tri in all {
+                    let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+                    if n.len() < 1e-12 {
+                        continue;
                     }
+                    let (Some(a), Some(b), Some(c)) = (cam.point(tri[0]), cam.point(tri[1]), cam.point(tri[2])) else {
+                        continue;
+                    };
+                    let k = 0.45 + 0.55 * n.normalized().dot(cam.f).abs() as f32;
+                    let shade = |v: u8| (v as f32 * k).min(255.0) as u8;
+                    let col = Color32::from_rgba_unmultiplied(
+                        shade(base.r()),
+                        shade(base.g()),
+                        shade(base.b()),
+                        if sel { 230 } else { 200 },
+                    );
+                    let depth = cam.depth((tri[0] + tri[1] + tri[2]) / 3.0);
+                    tris.push((depth, [a, b, c], col));
                 }
             }
             tris.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -576,6 +567,26 @@ impl View3D {
                         top.push(text(q + Vec2::new(6.0, -6.0), Align2::LEFT_BOTTOM, o.name.clone(), FontId::proportional(16.0), dark));
                     }
                 }
+                Geo::Poly(pg) => {
+                    let dark = Color32::from_rgb(
+                        (col.r() as f32 * 0.5) as u8,
+                        (col.g() as f32 * 0.5) as u8,
+                        (col.b() as f32 * 0.5) as u8,
+                    );
+                    for (a, b) in pg.edges() {
+                        if let Some((qa, qb)) = cam.seg(a, b) {
+                            shapes.push(Shape::line_segment([qa, qb], Stroke::new(if sel { 3.0 } else { 1.6 }, dark)));
+                            hits.push((qa, Some(qb), o.id));
+                        }
+                    }
+                    if st.show_labels
+                        && let Some(p) = pg.verts.iter().max_by(|a, b| a.z.total_cmp(&b.z))
+                        && let Some(q) = cam.point(*p)
+                    {
+                        top.push(text(q + Vec2::new(6.0, -6.0), Align2::LEFT_BOTTOM, o.name.clone(), FontId::proportional(16.0), dark));
+                    }
+                }
+                Geo::Sheet(_) => {}
                 Geo::Aux(ag) => {
                     let n = scene.aux_index(o.id);
                     let poly = aux_rect(ag, bx);

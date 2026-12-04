@@ -538,6 +538,103 @@ impl View2D {
                         }
                     }
                 }
+                Geo::Poly(pg) => {
+                    let edges = pg.edges();
+                    let n = pg.bot.len();
+                    for (i, pr) in projs.iter().enumerate() {
+                        for (a, b) in &edges {
+                            let (qa, qb) = (m.map(*pr, *a), m.map(*pr, *b));
+                            if sel {
+                                shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
+                            }
+                            vis_line(&mut shapes, occ_main[i].as_ref(), o.id, &[*a, *b], &|p| m.map(*pr, p), stroke);
+                            hits.push(Hit::Seg(qa, qb, o.id, *pr));
+                        }
+                        // вычисленные вершины верхнего основания призмы: B₁, C₁…
+                        if let Def::Prism { base, .. } = &o.def {
+                            for (k, bid) in base.iter().enumerate().take(n).skip(1) {
+                                let q = m.map(*pr, pg.verts[n + k]);
+                                top.push(Shape::circle_filled(q, 2.8, col));
+                                if st.show_labels {
+                                    let nm = scene.get(*bid).map(|x| x.name.clone()).unwrap_or_default();
+                                    point_labels.push((q, sub(&format!("{nm}₁"), i as u8 + 1), col));
+                                }
+                            }
+                        }
+                        if st.show_labels && !edges.is_empty() {
+                            let c = pg.verts.iter().fold(V3::ZERO, |s, p| s + *p) / pg.verts.len() as f64;
+                            labels.push(Lbl::at(m.map(*pr, c), Vec2::ZERO, sub(&o.name, i as u8 + 1), FontId::proportional(15.0), col));
+                        }
+                    }
+                }
+                Geo::Sheet(sh) => {
+                    let Def::Unfold { solid, .. } = o.def else { continue };
+                    let main = Stroke::new(if sel { 2.6 } else { 1.6 }, col);
+                    let fold = Stroke::new(0.9, col);
+                    for (a, b) in &sh.outline {
+                        let (qa, qb) = (m.map2(*a), m.map2(*b));
+                        if sel {
+                            shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
+                        }
+                        shapes.push(Shape::line_segment([qa, qb], main));
+                        hits.push(Hit::Seg(qa, qb, o.id, Proj::H));
+                    }
+                    // линии сгиба — штрихпунктирные с двумя точками (ГОСТ 2.303)
+                    for (a, b) in &sh.folds {
+                        let (qa, qb) = (m.map2(*a), m.map2(*b));
+                        shapes.extend(dash_dot2(qa, qb, fold));
+                        hits.push(Hit::Seg(qa, qb, o.id, Proj::H));
+                    }
+                    let pts: Vec<Pos2> = sh.outline.iter().map(|x| m.map2(x.0)).collect();
+                    let c = if pts.is_empty() {
+                        m.o
+                    } else {
+                        (pts.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2()) / pts.len() as f32).to_pos2()
+                    };
+                    if st.show_labels {
+                        for (p, t) in &sh.labels {
+                            let q = m.map2(*p);
+                            labels.push(Lbl::at(q, (q - c).normalized(), t.clone(), font.clone(), col));
+                        }
+                        if let Some(lo) = pts.iter().copied().reduce(|a, b| if b.y > a.y { b } else { a }) {
+                            labels.push(Lbl::at(lo, Vec2::new(0.0, 1.0), format!("развёртка {}", o.name), font.clone(), col));
+                        }
+                    }
+                    // перенос на развёртку линий и точек тела
+                    for other in scene.objects.iter().filter(|x| x.visible) {
+                        let on = match other.def {
+                            Def::SurfSection { surf, .. } | Def::PointLS { surf, .. } | Def::PointSurf { surf, .. } => surf == solid,
+                            Def::SurfInter { a, b } => a == solid || b == solid,
+                            _ => false,
+                        };
+                        if !on {
+                            continue;
+                        }
+                        let oc = color(other.color);
+                        match geo.get(&other.id) {
+                            Some(g2 @ (Geo::Curve(..) | Geo::Curves(..))) => {
+                                for (p3, closed) in g2.parts().unwrap_or_default() {
+                                    for line in sh.map_polyline(p3, closed) {
+                                        let q: Vec<Pos2> = line.iter().map(|p| m.map2(*p)).collect();
+                                        shapes.push(Shape::line(q, Stroke::new(1.8, oc)));
+                                    }
+                                }
+                            }
+                            Some(Geo::Point(p)) => {
+                                if let Some((q, d)) = sh.map_point(*p)
+                                    && d < 1e-3 * (1.0 + p.len())
+                                {
+                                    let q = m.map2(q);
+                                    top.push(Shape::circle_filled(q, 3.0, oc));
+                                    if st.show_labels {
+                                        point_labels.push((q, format!("{}⁰", other.name), oc));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 Geo::Flat(segs, dashed) => {
                     let st2 = Stroke::new(if sel { 2.4 } else { 1.2 }, col);
                     for (a, b) in segs {
@@ -704,6 +801,11 @@ impl View2D {
                         loop3.push(pts[0]);
                         vis_line(&mut shapes, occ, other.id, &loop3, &pnt, Stroke::new(1.2, gray(70)));
                     }
+                    Geo::Poly(pg) => {
+                        for (a, b) in pg.edges() {
+                            vis_line(&mut shapes, occ, other.id, &[a, b], &pnt, st2);
+                        }
+                    }
                     Geo::Curve(..) | Geo::Curves(..) => {
                         for (pts, closed) in g2.parts().unwrap_or_default() {
                             let mut p3 = pts.to_vec();
@@ -770,13 +872,10 @@ impl View2D {
         // позиционные задачи с поверхностями: решение через вспомогательные плоскости
         // (для выбранных объектов)
         {
-            use crate::sections::{slice, surf_tris};
+            use crate::sections::slice;
             let acc = Color32::from_rgb(214, 120, 30);
             let aux_st = Stroke::new(1.4, acc);
-            let tris = |id: Id| match geo.get(&id) {
-                Some(Geo::Surface(sg)) => Some(surf_tris(sg)),
-                _ => None,
-            };
+            let tris = |id: Id| geo.get(&id).and_then(crate::sections::solid_tris);
             // ломаные во всех полях тонким штрихом
             let draw_parts = |shapes: &mut Vec<Shape>, parts: &crate::sections::Polylines, stroke: Stroke| {
                 for pr in projs {
@@ -1606,6 +1705,31 @@ pub fn competing(f: &crate::scene::Frame, l1: (V3, V3), l2: (V3, V3)) -> Option<
     Some((l1.0 + (l1.1 - l1.0) * s, l2.0 + (l2.1 - l2.0) * t))
 }
 
+/// Штрихпунктирная линия с двумя точками (линии сгиба на развёртке).
+fn dash_dot2(a: Pos2, b: Pos2, st: Stroke) -> Vec<Shape> {
+    let len = (b - a).length();
+    if len < 1e-3 {
+        return vec![];
+    }
+    let d = (b - a) / len;
+    let pattern = [(18.0, true), (3.0, false), (1.0, true), (3.0, false), (1.0, true), (3.0, false)];
+    let mut out = Vec::new();
+    let mut t = 0.0f32;
+    'outer: loop {
+        for (l, on) in pattern {
+            let t1 = (t + l).min(len);
+            if on {
+                out.push(Shape::line_segment([a + d * t, a + d * t1.max(t + 0.8).min(len)], st));
+            }
+            t = t1;
+            if t >= len {
+                break 'outer;
+            }
+        }
+    }
+    out
+}
+
 /// Ломаная в поле проекций: видимые участки — сплошной, закрытые непрозрачными
 /// объектами — штриховой тонкой линией (ГОСТ 2.303).
 fn vis_line(shapes: &mut Vec<Shape>, occ: Option<&Occluders>, own: Id, pts: &[V3], map: &dyn Fn(V3) -> Pos2, stroke: Stroke) {
@@ -1673,6 +1797,7 @@ fn figure_points(geo: &HashMap<Id, Geo>) -> Vec<V3> {
             Geo::Line(l) => v.extend([l.p, l.p + l.d]),
             Geo::Plane(_, pts) | Geo::Curve(pts, _) => v.extend(pts.iter().copied()),
             Geo::Curves(parts) => parts.iter().for_each(|(pts, _)| v.extend(pts.iter().copied())),
+            Geo::Poly(pg) => v.extend(pg.verts.iter().copied()),
             Geo::Surface(sg) => {
                 for line in sg.boundaries() {
                     v.extend(line);

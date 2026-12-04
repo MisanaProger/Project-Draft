@@ -44,6 +44,9 @@ pub enum Icon {
     Redo,
     Rotate,
     SurfPlane,
+    Prism,
+    Pyramid,
+    Unfold,
     LineSurf,
     SurfSurf,
     PointSurf,
@@ -247,6 +250,34 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             dot(at(12.0, 15.0), 1.8, acc);
             dot(a0, 2.0, acc);
             dot(a1, 2.0, acc);
+        }
+        Icon::Prism => {
+            // треугольная призма
+            let (a, b, e) = (at(4.0, 18.0), at(14.0, 21.0), at(20.0, 16.0));
+            let up = vec2(0.0, -12.0 * s);
+            quad([a, b, b + up, a + up], fill);
+            quad([b, e, e + up, b + up], fill);
+            line(a + up, e + up, st);
+            line(a, e, Stroke::new(1.0 * s, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110)));
+        }
+        Icon::Pyramid => {
+            let (a, b, c, t) = (at(3.0, 18.0), at(14.0, 21.0), at(21.0, 16.0), at(11.0, 3.0));
+            p.add(Shape::convex_polygon(vec![a, b, t], fill, thin));
+            p.add(Shape::convex_polygon(vec![b, c, t], fill, thin));
+            line(a, t, st);
+            line(b, t, st);
+            line(c, t, st);
+            line(a, b, st);
+            line(b, c, st);
+        }
+        Icon::Unfold => {
+            // развёртка: полоса граней и два основания
+            for k in 0..3 {
+                let x = 4.0 + k as f32 * 5.5;
+                quad([at(x, 8.0), at(x + 5.5, 8.0), at(x + 5.5, 16.0), at(x, 16.0)], fill);
+            }
+            p.add(Shape::convex_polygon(vec![at(9.5, 8.0), at(15.0, 8.0), at(12.2, 3.0)], Color32::TRANSPARENT, Stroke::new(1.3 * s, acc)));
+            p.add(Shape::convex_polygon(vec![at(9.5, 16.0), at(15.0, 16.0), at(12.2, 21.0)], Color32::TRANSPARENT, Stroke::new(1.3 * s, acc)));
         }
         Icon::SurfPlane => {
             // цилиндр и наклонное сечение

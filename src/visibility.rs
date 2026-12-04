@@ -43,6 +43,7 @@ pub fn opaque_triangles(geo: &HashMap<Id, Geo>, visible: &dyn Fn(Id) -> bool) ->
                 }
             }
             Geo::Surface(sg) => out.extend(crate::sections::surf_tris(sg).into_iter().map(|t| (t, *id))),
+            Geo::Poly(pg) => out.extend(pg.tris().into_iter().map(|t| (t, *id))),
             _ => {}
         }
     }

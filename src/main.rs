@@ -12,6 +12,7 @@ mod icons;
 mod measure;
 mod scene;
 mod sections;
+mod unfold;
 mod surfaces;
 mod view2d;
 mod view3d;

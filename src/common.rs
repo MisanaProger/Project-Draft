@@ -82,6 +82,7 @@ pub fn work_box(geo: &HashMap<Id, Geo>) -> Aabb {
             }
             Geo::Plane(_, pts) => pts.iter().for_each(|p| add(*p)),
             Geo::Curve(pts, _) => pts.iter().for_each(|p| add(*p)),
+            Geo::Poly(pg) => pg.verts.iter().for_each(|p| add(*p)),
             Geo::Curves(parts) => parts.iter().flat_map(|(pts, _)| pts).for_each(|p| add(*p)),
             Geo::Surface(sg) => sg.points().for_each(|p| add(*p)),
             _ => {}

@@ -185,6 +185,14 @@ pub enum Def {
     /// Точка на поверхности по своей проекции на `proj` (координаты поля `uv`);
     /// `back` — дальняя от наблюдателя из точек с этой проекцией (невидимая).
     PointSurf { surf: Id, proj: Proj, uv: (f64, f64), back: bool },
+
+    // ----- многогранники и развёртки
+    /// Пирамида: основание (точки по контуру) и вершина.
+    Pyramid { base: Vec<Id>, apex: Id },
+    /// Призма: нижнее основание и вершина верхнего основания над первой точкой основания.
+    Prism { base: Vec<Id>, top: Id },
+    /// Развёртка тела (многогранник, цилиндр, конус); `at` — место на эпюре.
+    Unfold { solid: Id, at: [f64; 2] },
 }
 
 /// Конец линии построения на эпюре.
@@ -390,9 +398,11 @@ impl Def {
             | Def::Ellipsoid { .. }
             | Def::SurfLoft { .. }
             | Def::SurfSweep { .. }
-            | Def::Torus { .. } => Kind::Surface,
+            | Def::Torus { .. }
+            | Def::Pyramid { .. }
+            | Def::Prism { .. } => Kind::Surface,
             Def::AuxProj { .. } => Kind::Aux,
-            Def::TrueLen { .. } | Def::EpLine { .. } | Def::SectionTrue { .. } => Kind::Epure,
+            Def::TrueLen { .. } | Def::EpLine { .. } | Def::SectionTrue { .. } | Def::Unfold { .. } => Kind::Epure,
             _ => Kind::Plane,
         }
     }
@@ -431,6 +441,9 @@ impl Def {
             | Def::PlaneLL { a, b } => vec![a, b],
             Def::PointLP { line, plane } => vec![line, plane],
             Def::SectionTrue { sect, .. } => vec![sect],
+            Def::Pyramid { ref base, apex } => base.iter().copied().chain([apex]).collect(),
+            Def::Prism { ref base, top } => base.iter().copied().chain([top]).collect(),
+            Def::Unfold { solid, .. } => vec![solid],
             Def::SurfSection { surf, plane } => vec![surf, plane],
             Def::SurfInter { a, b } => vec![a, b],
             Def::PointLS { line, surf, .. } => vec![line, surf],
@@ -468,6 +481,10 @@ pub enum Geo {
     /// Несколько ломаных (сечение, линия пересечения могут состоять из нескольких частей).
     Curves(Vec<(Vec<V3>, bool)>),
     Surface(Box<SurfGeo>),
+    /// Многогранник.
+    Poly(Box<sf::PolyGeo>),
+    /// Развёртка на эпюре.
+    Sheet(Box<crate::unfold::Sheet>),
     Aux(Box<AuxGeo>),
     /// Построение только на эпюре: отрезки в координатах эпюра, штриховые ли.
     Flat(Vec<((f64, f64), (f64, f64))>, bool),
@@ -912,6 +929,13 @@ impl Scene {
             Def::PointLP { line, plane } => format!("{} ∩ {}", n(line), n(plane)),
             Def::SectionTrue { sect, onto, .. } => format!("натуральная величина сечения {} (совмещение с {})", n(sect), onto.name()),
             Def::SurfSection { surf, plane } => format!("сечение {} плоскостью {}", n(surf), n(plane)),
+            Def::Pyramid { ref base, apex } => {
+                format!("пирамида {}{}", base.iter().map(|i| n(*i)).collect::<String>(), n(apex))
+            }
+            Def::Prism { ref base, top } => {
+                format!("призма {}, боковое ребро {}{}", base.iter().map(|i| n(*i)).collect::<String>(), n(base[0]), n(top))
+            }
+            Def::Unfold { solid, .. } => format!("развёртка {}", n(solid)),
             Def::SurfInter { a, b } => format!("линия пересечения {} ∩ {}", n(a), n(b)),
             Def::PointLS { line, surf, index } => format!(
                 "{} ∩ {} — {} точка",
@@ -1069,6 +1093,95 @@ impl Scene {
 impl Scene {
     /// Пример: поверхность по трём сечениям, кинематическая поверхность по двум
     /// направляющим, эллипсоид и дуги.
+    /// Поставить развёртку `id` под чертежом (ниже поля π₁ и других развёрток), левее всего.
+    pub fn place_unfold(&mut self, id: Id) -> Result<(), String> {
+        let g = self.evaluate();
+        let sheet_box = |sh: &crate::unfold::Sheet| {
+            sh.outline.iter().flat_map(|(a, b)| [*a, *b]).fold(
+                (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+                |(x0, y0, x1, y1), p| (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1)),
+            )
+        };
+        let sh = match g.get(&id) {
+            Some(Geo::Sheet(sh)) => sh,
+            Some(Geo::Invalid(e)) => return Err(e.clone()),
+            _ => return Err("не развёртка".into()),
+        };
+        let mut lo_u = f64::MAX;
+        let mut hi_v: f64 = 0.0;
+        for (oid, x) in &g {
+            if *oid == id {
+                continue;
+            }
+            let mut pts = Vec::new();
+            match x {
+                Geo::Sheet(o) => hi_v = hi_v.max(sheet_box(o).3),
+                Geo::Point(p) => pts.push(*p),
+                Geo::Segment(a, b) => pts.extend([*a, *b]),
+                Geo::Curve(p, _) | Geo::Plane(_, p) => pts.extend(p.iter().copied()),
+                Geo::Poly(pg) => pts.extend(pg.verts.iter().copied()),
+                Geo::Surface(sg) => pts.extend(sg.points()),
+                _ => {}
+            }
+            for p in pts {
+                // поле π₁: x — влево, y — вниз
+                lo_u = lo_u.min(-p.x);
+                hi_v = hi_v.max(p.y);
+            }
+        }
+        if lo_u == f64::MAX {
+            lo_u = -100.0;
+        }
+        let b = sheet_box(sh);
+        if let Some(Object { def: Def::Unfold { at, .. }, .. }) = self.get_mut(id) {
+            *at = [at[0] + lo_u - b.0, at[1] + hi_v + 25.0 - b.1];
+        }
+        Ok(())
+    }
+
+    /// Многогранники: пирамида с сечением фронтально-проецирующей плоскостью и прямой,
+    /// наклонная призма; развёртки с перенесёнными линиями.
+    pub fn demo_poly() -> Scene {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(135.0, 15.0, 0.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(75.0, 8.0, 0.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(100.0, 62.0, 0.0) });
+        let sp = s.add("S".into(), Def::Point { p: V3::new(108.0, 32.0, 62.0) });
+        let pyr = s.add("Φ".into(), Def::Pyramid { base: vec![a, b, c], apex: sp });
+        let p1 = s.add("1".into(), Def::Point { p: V3::new(150.0, 35.0, 12.0) });
+        let p2 = s.add("2".into(), Def::Point { p: V3::new(60.0, 35.0, 40.0) });
+        let t = s.add("t".into(), Def::Segment { a: p1, b: p2 });
+        if let Some(o) = s.get_mut(t) {
+            o.visible = false;
+        }
+        let pl = s.add("α".into(), Def::PlaneProj { kind: ProjKind::Frontal, line: t });
+        s.add("m".into(), Def::SurfSection { surf: pyr, plane: pl });
+        let d = s.add("D".into(), Def::Point { p: V3::new(150.0, 50.0, 8.0) });
+        let e = s.add("E".into(), Def::Point { p: V3::new(70.0, 20.0, 30.0) });
+        let de = s.add("d".into(), Def::Segment { a: d, b: e });
+        s.add("K".into(), Def::PointLS { line: de, surf: pyr, index: 0 });
+        s.add("L".into(), Def::PointLS { line: de, surf: pyr, index: 1 });
+        let f = s.add("F".into(), Def::Point { p: V3::new(45.0, 15.0, 0.0) });
+        let g = s.add("G".into(), Def::Point { p: V3::new(10.0, 22.0, 0.0) });
+        let h = s.add("H".into(), Def::Point { p: V3::new(18.0, 55.0, 0.0) });
+        let k = s.add("M".into(), Def::Point { p: V3::new(48.0, 52.0, 0.0) });
+        let f1 = s.add("F₁".into(), Def::Point { p: V3::new(30.0, 20.0, 50.0) });
+        let pr = s.add("Ψ".into(), Def::Prism { base: vec![f, g, h, k], top: f1 });
+        if let Some(o) = s.get_mut(pr) {
+            o.color = [38, 139, 210];
+        }
+        for solid in [pyr, pr] {
+            let name = format!("{}₀", s.get(solid).map(|o| o.name.clone()).unwrap_or_default());
+            let color = s.get(solid).map(|o| o.color).unwrap_or([0; 3]);
+            let id = s.add(name, Def::Unfold { solid, at: [0.0, 0.0] });
+            if let Some(o) = s.get_mut(id) {
+                o.color = color;
+            }
+            let _ = s.place_unfold(id);
+        }
+        s
+    }
+
     /// Позиционные задачи: сечение конуса плоскостью (с натуральной величиной),
     /// прямая ∩ конус, точка на конусе, линия пересечения сферы и цилиндра.
     pub fn demo_sections() -> Scene {
@@ -1247,14 +1360,100 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
     };
 
     let surf = |id: Id| -> Result<Vec<crate::sections::Tri>, Geo> {
-        match g.get(&id) {
-            Some(Geo::Surface(sg)) => Ok(crate::sections::surf_tris(sg)),
-            _ => Err(Invalid(format!("поверхность {} не определена", name(id)))),
-        }
+        g.get(&id)
+            .and_then(crate::sections::solid_tris)
+            .ok_or_else(|| Invalid(format!("поверхность {} не определена", name(id))))
     };
 
     let r: Result<Geo, Geo> = (|| {
         Ok(match *def {
+            Def::Pyramid { ref base, apex } | Def::Prism { ref base, top: apex } => {
+                if base.len() < 3 {
+                    return Err(Invalid("в основании нужно хотя бы три точки".into()));
+                }
+                let b: Vec<V3> = base.iter().map(|i| point(*i)).collect::<Result<_, _>>()?;
+                let a = point(apex)?;
+                let Some(pl) = Plane3::from_points(b[0], b[1], b[2]) else {
+                    return Err(Invalid("точки основания на одной прямой".into()));
+                };
+                if b.iter().any(|p| pl.signed_dist(*p).abs() > 1e-6 * (1.0 + p.len())) {
+                    return Err(Invalid("точки основания не лежат в одной плоскости".into()));
+                }
+                let pyr = matches!(def, Def::Pyramid { .. });
+                let h = if pyr { pl.signed_dist(a) } else { (a - b[0]).dot(pl.n) };
+                if h.abs() < 1e-9 {
+                    return Err(Invalid(if pyr {
+                        "вершина лежит в плоскости основания".into()
+                    } else {
+                        "боковое ребро лежит в плоскости основания".into()
+                    }));
+                }
+                Geo::Poly(Box::new(if pyr { sf::pyramid(&b, a) } else { sf::prism(&b, a) }))
+            }
+            Def::Unfold { solid, at } => {
+                let strip = match (g.get(&solid), scene.get(solid).map(|o| &o.def)) {
+                    (Some(Geo::Poly(pg)), Some(d)) => {
+                        let nm = |i: Id| name(i);
+                        let names = match d {
+                            Def::Pyramid { base, apex } => {
+                                Some((base.iter().map(|i| nm(*i)).collect(), vec![nm(*apex); base.len()]))
+                            }
+                            Def::Prism { base, top } => Some((
+                                base.iter().map(|i| nm(*i)).collect(),
+                                base.iter()
+                                    .enumerate()
+                                    .map(|(k, i)| if k == 0 { nm(*top) } else { format!("{}₁", nm(*i)) })
+                                    .collect(),
+                            )),
+                            _ => None,
+                        };
+                        crate::unfold::Strip {
+                            bot: pg.bot.iter().map(|i| pg.verts[*i]).collect(),
+                            top: pg.top.iter().map(|i| pg.verts[*i]).collect(),
+                            closed: true,
+                            cap_bot: true,
+                            cap_top: pg.prism,
+                            folds: true,
+                            names: names.map(|(b, t): (Vec<String>, Vec<String>)| {
+                                (b.into_iter().map(|x| x + "⁰").collect(), t.into_iter().map(|x| x + "⁰").collect())
+                            }),
+                        }
+                    }
+                    (Some(Geo::Surface(sg)), Some(Def::SurfCyl { .. } | Def::SurfCone { .. })) => {
+                        let nv = sg.nv();
+                        let bot: Vec<V3> = sg.grid.iter().map(|c| c[0]).collect();
+                        let top: Vec<V3> = sg.grid.iter().map(|c| c[nv - 1]).collect();
+                        let planar = |r: &[V3]| {
+                            let n = r.len();
+                            let c = r.iter().fold(V3::ZERO, |s, p| s + *p) / n as f64;
+                            let nrm = (0..n).fold(V3::ZERO, |s, k| s + (r[k] - c).cross(r[(k + 1) % n] - c));
+                            let Some(pl) = Plane3::from_point_normal(c, nrm) else { return false };
+                            r.iter().all(|p| pl.signed_dist(*p).abs() < 1e-6 * (1.0 + p.len()))
+                        };
+                        let degenerate = |r: &[V3]| r.iter().all(|p| (*p - r[0]).len() < 1e-9);
+                        crate::unfold::Strip {
+                            cap_bot: sg.closed_u && !degenerate(&bot) && planar(&bot),
+                            cap_top: sg.closed_u && !degenerate(&top) && planar(&top),
+                            bot,
+                            top,
+                            closed: sg.closed_u,
+                            folds: false,
+                            names: None,
+                        }
+                    }
+                    (Some(Geo::Surface(_)), _) => {
+                        return Err(Invalid("развёртываются многогранники, цилиндр и конус".into()));
+                    }
+                    _ => return Err(Invalid(format!("тело {} не определено", name(solid)))),
+                };
+                match crate::unfold::unfold(&strip) {
+                    Ok(mut sh) => {
+                        sh.shift((at[0], at[1]));
+                        Geo::Sheet(Box::new(sh))
+                    }
+                    Err(e) => Invalid(e),
+                }
+            }
             Def::SurfSection { surf: s, plane: p } => {
                 let r = crate::sections::slice(&surf(s)?, plane(p)?);
                 if r.is_empty() {
@@ -1895,6 +2094,47 @@ mod tests {
     }
 
     #[test]
+    fn unfold_cone_cylinder_sphere() {
+        let mut s = Scene::demo_sections();
+        let id = |s: &Scene, n: &str| s.objects.iter().find(|o| o.name == n).unwrap().id;
+        let (cone, cyl, sph) = (id(&s, "Λ"), id(&s, "Φ"), id(&s, "Σ"));
+        let uc = s.add("Λ₀".into(), Def::Unfold { solid: cone, at: [0.0, 0.0] });
+        let uy = s.add("Φ₀".into(), Def::Unfold { solid: cyl, at: [0.0, 0.0] });
+        let us = s.add("Σ₀".into(), Def::Unfold { solid: sph, at: [0.0, 0.0] });
+        let g = s.evaluate();
+        // конус R = 25, h = 60: боковая πRl + основание πR²
+        let l = (25.0f64 * 25.0 + 60.0 * 60.0).sqrt();
+        let Geo::Sheet(sc) = &g[&uc] else { panic!() };
+        let want = std::f64::consts::PI * 25.0 * (l + 25.0);
+        assert!((sc.area() - want).abs() < 0.01 * want, "{} {want}", sc.area());
+        // цилиндр r = 13, h = 62: 2πrh + 2πr²
+        let Geo::Sheet(sy) = &g[&uy] else { panic!() };
+        let want = std::f64::consts::TAU * 13.0 * (62.0 + 13.0);
+        assert!((sy.area() - want).abs() < 0.01 * want, "{} {want}", sy.area());
+        assert!(matches!(&g[&us], Geo::Invalid(e) if e.contains("развёртываются")));
+        // точки K, L на конусе переносятся на развёртку
+        let k = g[&id(&s, "K")].as_point().unwrap();
+        assert!(sc.map_point(k).unwrap().1 < 1e-6);
+    }
+
+    #[test]
+    fn poly_demo_section_on_development() {
+        let s = Scene::demo_poly();
+        let g = s.evaluate();
+        let id = |n: &str| s.objects.iter().find(|o| o.name == n).unwrap().id;
+        let Geo::Curves(parts) = &g[&id("m")] else { panic!() };
+        let Geo::Sheet(sh) = &g[&id("Φ₀")] else { panic!() };
+        let (p, c) = &parts[0];
+        let l3 = crate::sections::poly_len(p, *c);
+        let l2: f64 = sh
+            .map_polyline(p, *c)
+            .iter()
+            .flat_map(|l| l.windows(2).map(|w| (w[0].0 - w[1].0).hypot(w[0].1 - w[1].1)))
+            .sum();
+        assert!((l2 - l3).abs() < 1e-6 * l3, "{l2} {l3}");
+    }
+
+    #[test]
     fn point_on_surface_front_and_back() {
         let mut s = Scene::default();
         let c = s.add("O".into(), Def::Point { p: V3::new(0.0, 0.0, 30.0) });
@@ -1914,7 +2154,7 @@ mod tests {
 
     #[test]
     fn demo_surfaces_valid() {
-        for s in [Scene::demo_surfaces(), Scene::demo_loft(), Scene::demo_sections()] {
+        for s in [Scene::demo_surfaces(), Scene::demo_loft(), Scene::demo_sections(), Scene::demo_poly()] {
             let g = s.evaluate();
             for o in &s.objects {
                 assert!(

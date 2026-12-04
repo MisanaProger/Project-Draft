@@ -540,3 +540,69 @@ mod tests {
         assert!((r[5].x - 5.0).abs() < 1e-9);
     }
 }
+
+/// Многогранник: вершины и грани (индексы по контуру). Боковая поверхность — пояс
+/// между нижним кольцом `bot` и верхним `top` (у пирамиды верхнее кольцо — вершина).
+#[derive(Clone, Debug)]
+pub struct PolyGeo {
+    pub verts: Vec<V3>,
+    pub faces: Vec<Vec<usize>>,
+    pub bot: Vec<usize>,
+    pub top: Vec<usize>,
+    /// Верхнее основание есть (призма) или пирамида.
+    pub prism: bool,
+}
+
+impl PolyGeo {
+    /// Рёбра без повторов.
+    pub fn edges(&self) -> Vec<(V3, V3)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for f in &self.faces {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                if a != b && seen.insert((a.min(b), a.max(b))) {
+                    out.push((self.verts[a], self.verts[b]));
+                }
+            }
+        }
+        out
+    }
+    /// Треугольники граней (веером).
+    pub fn tris(&self) -> Vec<[V3; 3]> {
+        let mut out = Vec::new();
+        for f in &self.faces {
+            for k in 1..f.len().saturating_sub(1) {
+                out.push([self.verts[f[0]], self.verts[f[k]], self.verts[f[k + 1]]]);
+            }
+        }
+        out
+    }
+}
+
+/// Пирамида: основание (многоугольник) и вершина.
+pub fn pyramid(base: &[V3], apex: V3) -> PolyGeo {
+    let n = base.len();
+    let mut verts = base.to_vec();
+    verts.push(apex);
+    let mut faces = vec![(0..n).collect::<Vec<_>>()];
+    for i in 0..n {
+        faces.push(vec![i, (i + 1) % n, n]);
+    }
+    PolyGeo { verts, faces, bot: (0..n).collect(), top: vec![n; n], prism: false }
+}
+
+/// Призма: нижнее основание и вершина `top0` верхнего основания над первой вершиной
+/// (боковое ребро задаёт направление и длину всех боковых рёбер).
+pub fn prism(base: &[V3], top0: V3) -> PolyGeo {
+    let n = base.len();
+    let d = top0 - base[0];
+    let mut verts = base.to_vec();
+    verts.extend(base.iter().map(|p| *p + d));
+    let mut faces = vec![(0..n).collect::<Vec<_>>(), (n..2 * n).collect()];
+    for i in 0..n {
+        let j = (i + 1) % n;
+        faces.push(vec![i, j, n + j, n + i]);
+    }
+    PolyGeo { verts, faces, bot: (0..n).collect(), top: (n..2 * n).collect(), prism: true }
+}

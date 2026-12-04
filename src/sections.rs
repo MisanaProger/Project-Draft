@@ -27,6 +27,15 @@ pub fn surf_tris(sg: &SurfGeo) -> Vec<Tri> {
     out
 }
 
+/// Треугольники тела: поверхности (сетка) или многогранника (грани).
+pub fn solid_tris(g: &crate::scene::Geo) -> Option<Vec<Tri>> {
+    match g {
+        crate::scene::Geo::Surface(sg) => Some(surf_tris(sg)),
+        crate::scene::Geo::Poly(pg) => Some(pg.tris()),
+        _ => None,
+    }
+}
+
 fn bbox(t: &Tri) -> (V3, V3) {
     (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]))
 }
@@ -337,9 +346,30 @@ pub fn chain(segs: &[(V3, V3)], tol: f64) -> Polylines {
             if closed {
                 l.pop();
             }
-            (l, closed)
+            (drop_collinear(l, closed), closed)
         })
         .collect()
+}
+
+/// Убрать промежуточные точки на прямых участках (сечение многогранника — многоугольник,
+/// а не ломаная по диагоналям триангуляции граней).
+fn drop_collinear(l: Vec<V3>, closed: bool) -> Vec<V3> {
+    let n = l.len();
+    if n < 3 {
+        return l;
+    }
+    let straight = |a: V3, b: V3, c: V3| {
+        let (u, v) = (b - a, c - b);
+        u.cross(v).len() <= 1e-9 * u.len() * v.len() && u.dot(v) > 0.0
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let first_or_last = !closed && (i == 0 || i == n - 1);
+        if first_or_last || !straight(l[(i + n - 1) % n], l[i], l[(i + 1) % n]) {
+            out.push(l[i]);
+        }
+    }
+    if out.len() < 2 { l } else { out }
 }
 
 /// Длина ломаной.

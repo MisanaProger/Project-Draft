@@ -39,6 +39,9 @@ enum Tool {
     NonRuled,
     Loft,
     Sweep,
+    Prism,
+    Pyramid,
+    Unfold,
     PointLL,
     PointLP,
     LinePP,
@@ -72,11 +75,11 @@ impl Tool {
         &[Tool::Select],
         &[Tool::Point, Tool::Segment, Tool::Line, Tool::Plane3, Tool::Plane],
         &[Tool::Circle, Tool::Arc, Tool::Spline, Tool::Bezier, Tool::CurveEq],
-        &[Tool::Ruled, Tool::NonRuled, Tool::Loft, Tool::Sweep],
+        &[Tool::Ruled, Tool::NonRuled, Tool::Loft, Tool::Sweep, Tool::Prism, Tool::Pyramid],
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
         &[Tool::PointSurf, Tool::LineSurf, Tool::SurfPlane, Tool::SurfSurf],
         &[Tool::AuxPlane, Tool::Rotate, Tool::Align],
-        &[Tool::TrueLen, Tool::EpLine],
+        &[Tool::TrueLen, Tool::EpLine, Tool::Unfold],
         &[
             Tool::Dimension,
             Tool::Coincident,
@@ -109,6 +112,9 @@ impl Tool {
             Tool::Arc => Icon::Arc,
             Tool::Loft => Icon::Loft,
             Tool::Sweep => Icon::Sweep,
+            Tool::Prism => Icon::Prism,
+            Tool::Pyramid => Icon::Pyramid,
+            Tool::Unfold => Icon::Unfold,
             Tool::Bezier => Icon::Bezier,
             Tool::CurveEq => Icon::CurveEq,
             Tool::Ruled => Icon::Ruled,
@@ -154,6 +160,9 @@ impl Tool {
             Tool::Arc => "Дуга",
             Tool::Loft => "Поверхность по сечениям",
             Tool::Sweep => "Поверхность по направляющим",
+            Tool::Prism => "Призма",
+            Tool::Pyramid => "Пирамида",
+            Tool::Unfold => "Развёртка",
             Tool::Bezier => "Кривая Безье",
             Tool::CurveEq => "Кривая по уравнениям",
             Tool::Ruled => "Линейчатая поверхность",
@@ -202,6 +211,12 @@ impl Tool {
                            окружности); ✔ или Enter — готово",
             Tool::Sweep => "Кинематическая поверхность: сечение (образующая) движется вдоль одной или \
                             нескольких направляющих; ✔ или Enter — готово",
+            Tool::Prism => "Призма: щёлкайте вершины основания по порядку, щелчок по первой — замкнуть \
+                            основание; затем вершину верхнего основания над первой точкой (боковое ребро)",
+            Tool::Pyramid => "Пирамида: щёлкайте вершины основания по порядку, щелчок по первой — замкнуть \
+                              основание; затем вершину пирамиды",
+            Tool::Unfold => "Развёртка призмы, пирамиды, цилиндра или конуса: щёлкните тело. Линии сечений и \
+                             точки на теле переносятся на развёртку",
             Tool::Spline => "Кривая через точки: щёлкайте точки по порядку; ✔ или Enter — готово, \
                              щелчок по первой точке — замкнуть",
             Tool::Bezier => "Кривая Безье по опорным точкам: щёлкайте точки по порядку (первая и последняя лежат \
@@ -486,6 +501,8 @@ struct Form {
     ep_ext: bool,
     /// Точка на поверхности: дальняя от наблюдателя (невидимая).
     surf_back: bool,
+    /// Призма / пирамида: основание замкнуто, ждём вершину.
+    poly_closed: bool,
 }
 
 /// Определение объекта, построенного только по точкам, с заменой точек (`None` — объект
@@ -612,6 +629,7 @@ impl Form {
         self.aux_first = None;
         self.pending_aux = None;
         self.ep_first = None;
+        self.poly_closed = false;
     }
 
     fn busy(&self) -> bool {
@@ -1017,6 +1035,9 @@ fn kind_icon(def: &Def) -> Icon {
         Def::Circle { .. } | Def::Circle3P { .. } | Def::CircleCPP { .. } => Icon::Circle,
         Def::Arc3P { .. } | Def::ArcC { .. } => Icon::Arc,
         Def::SurfLoft { .. } => Icon::Loft,
+        Def::Prism { .. } => Icon::Prism,
+        Def::Pyramid { .. } => Icon::Pyramid,
+        Def::Unfold { .. } => Icon::Unfold,
         Def::SurfSweep { .. } => Icon::Sweep,
         Def::Spline { .. } => Icon::Spline,
         Def::Bezier { .. } => Icon::Bezier,
@@ -1434,6 +1455,27 @@ impl DgApp {
             }
             Err(e) => self.form.message = Some((false, e)),
         }
+    }
+
+    /// Развёртка тела: ставится под чертежом, левее всего.
+    fn create_unfold(&mut self, solid: Id) {
+        let name = format!("{}₀", o_name(&self.scene, solid));
+        let id = self.scene.add(name, Def::Unfold { solid, at: [0.0, 0.0] });
+        let sc = self.scene.get(solid).map(|s| s.color).unwrap_or([0, 0, 0]);
+        if let Some(o) = self.scene.get_mut(id) {
+            o.color = sc;
+        }
+        match self.scene.place_unfold(id) {
+            Ok(()) => {
+                self.form.message = Some((true, format!("Развёртка {} — под чертежом; место — в свойствах", o_name(&self.scene, id))));
+                self.select_one(id, None);
+            }
+            Err(e) => {
+                self.form.message = Some((false, e));
+                self.scene.remove_cascade(id);
+            }
+        }
+        self.dirty = true;
     }
 
     /// Точки пересечения прямой с поверхностью — все сразу (вход, выход…).
@@ -2020,6 +2062,62 @@ impl DgApp {
                     Some(_) => {}
                     None => self.form.slots.push(id),
                 }
+            }
+            return;
+        }
+        if matches!(tool, Tool::Prism | Tool::Pyramid) {
+            if kind != Kind::Point {
+                self.form.message = Some((false, "Щёлкайте точки".into()));
+                return;
+            }
+            if !self.form.poly_closed {
+                if self.form.slots.first() == Some(&id) && self.form.slots.len() >= 3 {
+                    self.form.poly_closed = true;
+                    let first = o_name(&self.scene, id);
+                    self.form.message = Some((
+                        true,
+                        if tool == Tool::Prism {
+                            format!("Основание замкнуто. Щёлкните вершину верхнего основания над {first} (боковое ребро).")
+                        } else {
+                            "Основание замкнуто. Щёлкните вершину пирамиды.".into()
+                        },
+                    ));
+                } else if !self.form.slots.contains(&id) {
+                    self.form.slots.push(id);
+                    self.form.message = Some((
+                        true,
+                        if self.form.slots.len() >= 3 {
+                            "Щёлкните следующую вершину основания или первую — замкнуть.".into()
+                        } else {
+                            "Щёлкните следующую вершину основания.".into()
+                        },
+                    ));
+                }
+                return;
+            }
+            if self.form.slots.contains(&id) {
+                self.form.message = Some((false, "Вершина не может быть точкой основания".into()));
+                return;
+            }
+            let base = self.form.slots.clone();
+            let def = if tool == Tool::Prism { Def::Prism { base, top: id } } else { Def::Pyramid { base, apex: id } };
+            let nid = self.scene.add(self.form.name.clone(), def);
+            let name = o_name(&self.scene, nid);
+            self.form.message = Some(match self.scene.evaluate().get(&nid) {
+                Some(Geo::Invalid(e)) => (false, format!("{name}: {e}")),
+                _ => (true, format!("Создан объект {name}")),
+            });
+            self.select_one(nid, None);
+            self.form.reset_input();
+            self.form.name = self.scene.suggest_name(Kind::Surface);
+            self.dirty = true;
+            return;
+        }
+        if tool == Tool::Unfold {
+            if kind == Kind::Surface {
+                self.create_unfold(id);
+            } else {
+                self.form.message = Some((false, "Щёлкните тело: призму, пирамиду, цилиндр или конус".into()));
             }
             return;
         }
@@ -2668,6 +2766,9 @@ impl DgApp {
                 }
                 if ui.button("Пример: сечения и пересечения поверхностей").clicked() {
                     self.load_scene(Scene::demo_sections());
+                }
+                if ui.button("Пример: многогранники и развёртки").clicked() {
+                    self.load_scene(Scene::demo_poly());
                 }
                 ui.separator();
                 if ui.button("Новый (очистить)").clicked() {
@@ -3621,6 +3722,13 @@ impl DgApp {
                     self.selection_box(ui, &format!("Сечение {}", i + 1), i);
                 }
             }
+            if matches!(tool, Tool::Prism | Tool::Pyramid) {
+                let n = self.form.slots.len();
+                let k = if self.form.poly_closed { n } else { n + 1 };
+                for i in 0..k {
+                    self.selection_box(ui, &format!("Основание {}", i + 1), i);
+                }
+            }
             if matches!(tool, Tool::Spline | Tool::Bezier) {
                 let n = self.form.slots.len();
                 for i in 0..=n {
@@ -3844,6 +3952,14 @@ impl DgApp {
                     });
                     ui.end_row();
                 }
+                Def::Unfold { at, .. } => {
+                    ui.label("Место на эпюре");
+                    ui.horizontal(|ui| {
+                        changed |= ui.add(egui::DragValue::new(&mut at[0]).speed(1.0).prefix("← ")).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut at[1]).speed(1.0).prefix("↓ ")).changed();
+                    });
+                    ui.end_row();
+                }
                 Def::SectionTrue { flip, .. } => {
                     ui.label("На другую сторону");
                     changed |= ui.checkbox(flip, "").changed();
@@ -4007,6 +4123,17 @@ impl DgApp {
                     let len = crate::sections::poly_len(pts, *closed);
                     ui.label("Длина");
                     ui.label(format!("≈ {}{}", fmt(len), if *closed { " (замкнутая)" } else { "" }));
+                    ui.end_row();
+                }
+                Some(Geo::Sheet(sh)) => {
+                    ui.label("Площадь");
+                    ui.label(format!("≈ {}", fmt(sh.area())));
+                    ui.end_row();
+                }
+                Some(Geo::Poly(pg)) => {
+                    let area: f64 = pg.tris().iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).len() / 2.0).sum();
+                    ui.label("Площадь поверхности");
+                    ui.label(format!("≈ {}", fmt(area)));
                     ui.end_row();
                 }
                 Some(Geo::Curves(parts)) => {
@@ -5023,6 +5150,56 @@ mod tests {
         let Geo::Curves(c) = &g[&sec] else { panic!() };
         let r = len / std::f64::consts::TAU;
         assert!((r - crate::sections::poly_len(&c[0].0, true) / std::f64::consts::TAU).abs() < 1e-6);
+    }
+
+    /// Призма и пирамида щелчками, развёртка: площадь развёртки = площадь поверхности тела;
+    /// сечение пирамиды и точки на ней работают как с поверхностью.
+    #[test]
+    fn polyhedra_and_unfold() {
+        let (mut app, p) = pts_scene(&[
+            ("A", V3::new(0.0, 0.0, 0.0)),
+            ("B", V3::new(40.0, 0.0, 0.0)),
+            ("C", V3::new(20.0, 30.0, 0.0)),
+            ("S", V3::new(20.0, 10.0, 40.0)),
+            ("A₁", V3::new(5.0, 5.0, 30.0)),
+            ("D", V3::new(-10.0, 10.0, 20.0)),
+            ("E", V3::new(50.0, 12.0, 18.0)),
+        ]);
+        app.set_tool(Tool::Pyramid);
+        for id in [p[0], p[1], p[2], p[0], p[3]] {
+            app.handle_pick(Some(id), Some(Proj::H));
+        }
+        let pyr = app.scene.objects.last().unwrap().id;
+        let g = app.scene.evaluate();
+        let Some(Geo::Poly(pg)) = g.get(&pyr) else { panic!("{:?}", app.form.message) };
+        assert_eq!((pg.faces.len(), pg.edges().len()), (4, 6));
+        app.set_tool(Tool::Prism);
+        for id in [p[0], p[1], p[2], p[0], p[4]] {
+            app.handle_pick(Some(id), Some(Proj::H));
+        }
+        let pr = app.scene.objects.last().unwrap().id;
+        let g = app.scene.evaluate();
+        let Some(Geo::Poly(pp)) = g.get(&pr) else { panic!("{:?}", app.form.message) };
+        assert_eq!((pp.faces.len(), pp.edges().len()), (5, 9));
+        // развёртки
+        for solid in [pyr, pr] {
+            app.set_tool(Tool::Unfold);
+            app.handle_pick(Some(solid), Some(Proj::H));
+            let u = app.scene.objects.last().unwrap().id;
+            let g = app.scene.evaluate();
+            let (Some(Geo::Sheet(sh)), Some(Geo::Poly(pg))) = (g.get(&u), g.get(&solid)) else {
+                panic!("{:?}", app.form.message)
+            };
+            let area: f64 = pg.tris().iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).len() / 2.0).sum();
+            assert!((sh.area() - area).abs() < 1e-6 * area, "{} {area}", sh.area());
+            // под чертежом: ниже поля π₁
+            assert!(sh.outline.iter().all(|(a, b)| a.1 > 30.0 && b.1 > 30.0));
+        }
+        // прямая через пирамиду — две точки
+        let de = build(&mut app, Tool::Segment, &[p[5], p[6]]);
+        let before = app.scene.objects.len();
+        build(&mut app, Tool::LineSurf, &[de, pyr]);
+        assert_eq!(app.scene.objects.len(), before + 2, "{:?}", app.form.message);
     }
 
     fn pts_scene(pts: &[(&str, V3)]) -> (DgApp, Vec<Id>) {
