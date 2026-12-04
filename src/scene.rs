@@ -3,6 +3,7 @@
 //! Объекты хранятся в порядке создания; производный объект может ссылаться
 //! только на уже существующие, поэтому вычисление идёт одним проходом.
 
+use crate::constraints::{CKind, Constraint};
 use crate::geom::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -153,6 +154,8 @@ impl Geo {
 pub struct Scene {
     pub objects: Vec<Object>,
     pub next_id: Id,
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
 }
 
 const PALETTE: [[u8; 3]; 8] = [
@@ -174,10 +177,6 @@ impl Scene {
     }
     pub fn get_mut(&mut self, id: Id) -> Option<&mut Object> {
         self.objects.iter_mut().find(|o| o.id == id)
-    }
-
-    pub fn of_kind(&self, k: Kind) -> impl Iterator<Item = &Object> {
-        self.objects.iter().filter(move |o| o.def.kind() == k)
     }
 
     /// Свободное имя для нового объекта данного вида.
@@ -242,6 +241,19 @@ impl Scene {
     pub fn remove_cascade(&mut self, id: Id) {
         let dead = self.dependents(id);
         self.objects.retain(|o| !dead.contains(&o.id));
+        self.constraints
+            .retain(|c| !c.kind.refs().iter().any(|r| dead.contains(r)));
+    }
+
+    pub fn add_constraint(&mut self, kind: CKind) -> Id {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.constraints.push(Constraint {
+            id,
+            kind,
+            enabled: true,
+        });
+        id
     }
 
     /// Характерный размер сцены (для допусков).
@@ -317,6 +329,33 @@ impl Scene {
         }
         let m = s.add("m".into(), Def::LinePP { a: pl, b: sigma });
         s.add("K".into(), Def::PointLL { a: de, b: m });
+        s
+    }
+}
+
+impl Scene {
+    /// Пример с ограничениями: отрезок заданной длины и наклона, параллельный
+    /// ему отрезок, точка на прямой и перпендикуляр.
+    pub fn demo_constraints() -> Scene {
+        use crate::constraints::ProjPlane;
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(90.0, 15.0, 10.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(40.0, 40.0, 45.0) });
+        let ab = s.add("AB".into(), Def::Segment { a, b });
+        let c = s.add("C".into(), Def::Point { p: V3::new(85.0, 50.0, 30.0) });
+        let d = s.add("D".into(), Def::Point { p: V3::new(50.0, 60.0, 50.0) });
+        let cd = s.add("CD".into(), Def::Segment { a: c, b: d });
+        let k = s.add("K".into(), Def::Point { p: V3::new(60.0, 30.0, 30.0) });
+        let e = s.add("E".into(), Def::Point { p: V3::new(70.0, 5.0, 60.0) });
+        let ke = s.add("KE".into(), Def::Segment { a: k, b: e });
+        s.add_constraint(CKind::Fix { p: a });
+        s.add_constraint(CKind::Length { seg: ab, value: 70.0 });
+        s.add_constraint(CKind::AngleProj { a: ab, plane: ProjPlane::P1, value: 30.0 });
+        s.add_constraint(CKind::Parallel { a: ab, b: cd });
+        s.add_constraint(CKind::Length { seg: cd, value: 40.0 });
+        s.add_constraint(CKind::Incident { p: k, obj: ab });
+        s.add_constraint(CKind::Perp { a: ab, b: ke });
+        s.add_constraint(CKind::Angle { a: cd, b: ke, value: 90.0 });
         s
     }
 }

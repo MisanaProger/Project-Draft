@@ -140,6 +140,7 @@ impl View3D {
         bx: &Aabb,
         st: &Settings,
         selected: Option<Id>,
+        overlay: &Overlay,
     ) -> Option<Option<Id>> {
         if self.needs_fit {
             self.fit(bx);
@@ -465,6 +466,12 @@ impl View3D {
         }
         painter.extend(shapes);
         painter.extend(top);
+        let mut placed = Vec::new();
+        for n in &overlay.notes {
+            if let Some(q) = cam.point(n.at) {
+                note_label(&painter, q + Vec2::new(10.0, 10.0), n, &mut placed);
+            }
+        }
 
         painter.text(
             rect.left_top() + Vec2::new(8.0, 6.0),

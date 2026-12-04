@@ -46,6 +46,39 @@ impl Default for View2D {
     }
 }
 
+/// Результат щелчка на эпюре.
+#[derive(Clone, Copy, Debug)]
+pub struct Click2D {
+    /// Объект под курсором.
+    pub obj: Option<Id>,
+    /// Поле чертежа, в котором щёлкнули.
+    pub proj: Proj,
+    /// Координаты в этом поле (с привязкой к шагу).
+    pub uv: (f64, f64),
+    /// Координаты без привязки.
+    pub raw: (f64, f64),
+}
+
+#[derive(Default)]
+pub struct Out2D {
+    pub click: Option<Click2D>,
+    /// Точка, координаты которой изменены перетаскиванием.
+    pub moved: Option<(Id, Proj)>,
+}
+
+/// Какое поле эпюра под экранной точкой.
+fn field_at(m: &Mapper, q: Pos2, p3: bool) -> Proj {
+    let dx = q.x - m.o.x;
+    let dy = q.y - m.o.y;
+    if dy <= 0.0 && (dx <= 0.0 || !p3) {
+        Proj::V
+    } else if dy <= 0.0 {
+        Proj::W
+    } else {
+        Proj::H
+    }
+}
+
 enum Hit {
     Point(Pos2, Id, Proj, bool),
     Seg(Pos2, Pos2, Id),
@@ -120,7 +153,9 @@ impl View2D {
         bx: &Aabb,
         st: &Settings,
         selected: Option<Id>,
-    ) -> Option<Option<Id>> {
+        overlay: &Overlay,
+    ) -> Out2D {
+        let mut out = Out2D::default();
         if self.last_p3.is_some_and(|p| p != st.show_p3) {
             self.needs_fit = true;
         }
@@ -381,6 +416,45 @@ impl View2D {
         }
         painter.extend(top);
 
+        // --- строящаяся точка: первая проекция и линия связи
+        if let Some((pr, a, b)) = overlay.pending {
+            let p = match pr {
+                Proj::H => V3::new(a, b, 0.0),
+                Proj::V => V3::new(a, 0.0, b),
+                Proj::W => V3::new(0.0, a, b),
+            };
+            let q = m.map(pr, p);
+            let acc = Stroke::new(1.2, SELECT_COLOR);
+            match pr {
+                Proj::H | Proj::V => painter.extend(Shape::dashed_line(
+                    &[Pos2::new(q.x, rect.top()), Pos2::new(q.x, rect.bottom())],
+                    acc,
+                    6.0,
+                    4.0,
+                )),
+                Proj::W => painter.extend(Shape::dashed_line(
+                    &[Pos2::new(rect.left(), q.y), Pos2::new(rect.right(), q.y)],
+                    acc,
+                    6.0,
+                    4.0,
+                )),
+            }
+            painter.circle_filled(q, 5.0, SELECT_COLOR);
+        }
+
+        // --- подписи ограничений (у фронтальной проекции)
+        let mut placed = Vec::new();
+        for n in &overlay.notes {
+            let q = m.map(Proj::V, n.at) + Vec2::new(10.0, 12.0);
+            note_label(&painter, q, n, &mut placed);
+        }
+
+        let linear: Vec<Id> = scene
+            .objects
+            .iter()
+            .filter(|o| o.def.kind() == crate::scene::Kind::Linear)
+            .map(|o| o.id)
+            .collect();
         // --- поиск объекта под курсором
         let pick = |pos: Pos2, only_free: bool| -> Option<(Id, Proj)> {
             let mut best: Option<(f32, Id, Proj)> = None;
@@ -400,6 +474,16 @@ impl View2D {
         let pick_any = |pos: Pos2| -> Option<Id> {
             if let Some((id, _)) = pick(pos, false) {
                 return Some(id);
+            }
+            if overlay.placing {
+                // в режиме построения точки фон важнее плоскостей
+                let near_line = hits.iter().any(|h| {
+                    matches!(h, Hit::Seg(a, b, id) if dist_to_seg(pos, *a, *b) < 6.0
+                        && linear.contains(id))
+                });
+                if !near_line {
+                    return None;
+                }
             }
             let mut best: Option<(f32, Id)> = None;
             for h in &hits {
@@ -437,6 +521,7 @@ impl View2D {
                                 Proj::V => (p.x, p.z) = (a, b),
                                 Proj::W => (p.y, p.z) = (a, b),
                             }
+                            out.moved = Some((id, pr));
                         }
                     }
                 }
@@ -459,14 +544,14 @@ impl View2D {
             }
             if pick(hp, true).is_some() || self.drag_point.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            } else if overlay.placing {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
             // координаты под курсором
-            let dx = hp.x - m.o.x;
-            let dy = hp.y - m.o.y;
-            let txt = if dy <= 0.0 && (dx <= 0.0 || !st.show_p3) {
+            let txt = if field_at(&m, hp, st.show_p3) == Proj::V {
                 let (x, z) = m.unmap(Proj::V, hp);
                 format!("П₂: x = {}, z = {}", fmt(x), fmt(z))
-            } else if dy <= 0.0 {
+            } else if field_at(&m, hp, st.show_p3) == Proj::W {
                 let (y, z) = m.unmap(Proj::W, hp);
                 format!("П₃: y = {}, z = {}", fmt(y), fmt(z))
             } else {
@@ -489,13 +574,31 @@ impl View2D {
             Color32::from_gray(70),
         );
 
-        if resp.clicked() {
-            return Some(resp.interact_pointer_pos().and_then(pick_any));
+        if resp.clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let proj = field_at(&m, pos, st.show_p3);
+            let (mut a, mut b) = m.unmap(proj, pos);
+            if st.snap > 0.0 {
+                a = (a / st.snap).round() * st.snap;
+                b = (b / st.snap).round() * st.snap;
+            }
+            out.click = Some(Click2D {
+                obj: pick_any(pos),
+                proj,
+                uv: (a, b),
+                raw: m.unmap(proj, pos),
+            });
         }
-        if resp.double_clicked() {
+        if resp.double_clicked() && !overlay.placing {
             self.reset();
         }
-        None
+        out
+    }
+
+    /// Перетаскиваемая сейчас точка и поле, в котором её тянут.
+    pub fn dragging(&self) -> Option<(Id, Proj)> {
+        self.drag_point
     }
 }
 

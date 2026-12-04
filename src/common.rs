@@ -25,6 +25,8 @@ pub struct Settings {
     pub snap: f64,
     /// Показывать невидимые участки линий в 3D пунктиром/бледно.
     pub show_hidden: bool,
+    /// Значки ограничений на чертеже.
+    pub show_constraints: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             show_grid: false,
             snap: 1.0,
             show_hidden: true,
+            show_constraints: true,
         }
     }
 }
@@ -106,3 +109,57 @@ pub const AXIS_COLOR: Color32 = Color32::from_rgb(40, 40, 40);
 pub const LINK_COLOR: Color32 = Color32::from_rgb(120, 120, 120);
 pub const SELECT_COLOR: Color32 = Color32::from_rgb(255, 170, 0);
 pub const BG_COLOR: Color32 = Color32::from_rgb(252, 252, 248);
+
+/// Подпись ограничения на чертеже.
+pub struct Note {
+    pub at: crate::geom::V3,
+    pub text: String,
+    pub ok: bool,
+    pub selected: bool,
+}
+
+/// Дополнительные элементы, рисуемые поверх видов.
+#[derive(Default)]
+pub struct Overlay {
+    /// Первая указанная проекция строящейся точки: (поле, координаты в поле).
+    pub pending: Option<(crate::view2d::Proj, f64, f64)>,
+    pub notes: Vec<Note>,
+    /// Подсказка-курсор: инструмент ждёт щелчка.
+    pub placing: bool,
+}
+
+pub const OK_COLOR: Color32 = Color32::from_rgb(30, 120, 60);
+pub const BAD_COLOR: Color32 = Color32::from_rgb(210, 40, 40);
+
+/// Плашка с подписью ограничения. Сдвигается вниз, пока не перестанет
+/// перекрывать уже размещённые плашки (`placed`).
+pub fn note_label(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    n: &Note,
+    placed: &mut Vec<egui::Rect>,
+) {
+    let col = if n.ok { OK_COLOR } else { BAD_COLOR };
+    let galley = painter.layout_no_wrap(n.text.clone(), egui::FontId::proportional(12.0), col);
+    let mut pos = pos;
+    let mut rect = egui::Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(4.0, 1.0));
+    for _ in 0..12 {
+        match placed.iter().find(|r| r.intersects(rect)) {
+            Some(r) => {
+                let dy = r.bottom() - rect.top() + 2.0;
+                pos.y += dy;
+                rect = rect.translate(egui::vec2(0.0, dy));
+            }
+            None => break,
+        }
+    }
+    placed.push(rect);
+    let fill = if n.selected {
+        with_alpha(SELECT_COLOR, 200)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 225)
+    };
+    painter.rect_filled(rect, 3.0, fill);
+    painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, col), egui::StrokeKind::Inside);
+    painter.galley(pos, galley, col);
+}
