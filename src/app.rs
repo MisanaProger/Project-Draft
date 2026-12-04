@@ -776,6 +776,7 @@ impl DgApp {
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
+        install_fonts(&cc.egui_ctx);
         app.scene.migrate_plane_names();
         set_dark(app.settings.dark);
         cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
@@ -1499,7 +1500,7 @@ impl DgApp {
     /// Новая точка двумя щелчками в разных полях эпюра (первый — запоминается).
     fn point_by_clicks(&mut self, c: &Click2D, geo: &HashMap<Id, Geo>) -> Option<Id> {
         if let Some((pa, pb)) = self.point_axis(geo)
-            && matches!(pb, PlaneRef::Aux(_))
+            && self.ordered_points(pb)
         {
             let p = self.aux_point_click(c, pa, pb, geo)?;
             return Some(self.add_point_at(p));
@@ -1784,24 +1785,35 @@ impl DgApp {
         }
     }
 
-    /// Точка по двум щелчкам в паре «плоскость — доп. плоскость»: поле щелчка
-    /// определяется стороной от оси перехода.
+    /// Точка строится по порядку «исходная плоскость → вторая»: при нескольких
+    /// плоскостях (есть доп. плоскости или π₃) и для пары с доп. плоскостью.
+    fn ordered_points(&self, b: PlaneRef) -> bool {
+        matches!(b, PlaneRef::Aux(_)) || self.planes().len() > 2
+    }
+    /// Исходная (текущая) и вторая плоскость пары `a`–`b`.
+    fn point_planes(&self, a: PlaneRef, b: PlaneRef) -> (PlaneRef, PlaneRef) {
+        if self.cur_plane() == b { (b, a) } else { (a, b) }
+    }
+
+    /// Точка по двум щелчкам в паре плоскостей `a`–`b`: первый щелчок — положение
+    /// проекции на исходной (текущей) плоскости, второй — на второй плоскости
+    /// пары; он переносится на линию связи (важно лишь расстояние от оси).
     fn aux_point_click(&mut self, c: &Click2D, a: PlaneRef, b: PlaneRef, geo: &HashMap<Id, Geo>) -> Option<V3> {
-        let (fa, fb, ax) = (self.plane_frame(a, geo)?, self.plane_frame(b, geo)?, self.axis_geom(a, b, geo)?);
+        let (src, dst) = self.point_planes(a, b);
+        let (fs, fd, ax) = (self.plane_frame(src, geo)?, self.plane_frame(dst, geo)?, self.axis_geom(a, b, geo)?);
+        let snap = self.settings.snap;
+        let rnd = |v: f64| if snap > 0.0 { (v / snap).round() * snap } else { v };
         let w = c.epure;
-        let in_b = (w.0 - ax.o2.0) * ax.dv.0 + (w.1 - ax.o2.1) * ax.dv.1 > 0.0;
-        let Some((first_b, w0)) = self.form.pending_aux else {
-            self.form.pending_aux = Some((in_b, w));
+        let Some((_, e1)) = self.form.pending_aux else {
+            let st = fs.st_of(w);
+            self.form.pending_aux = Some((false, fs.epure((rnd(st.0), rnd(st.1)))));
             self.form.message = None;
             return None;
         };
-        if first_b == in_b {
-            // щёлкнули в том же поле — заменить первую проекцию
-            self.form.pending_aux = Some((in_b, w));
-            return None;
-        }
-        let (f1, e1, f2, e2) = if first_b { (fb, w0, fa, w) } else { (fa, w0, fb, w) };
-        let p = point_from_projections(&f1, e1, &f2, e2);
+        let along = |e: (f64, f64)| (e.0 - ax.o2.0) * ax.dv.0 + (e.1 - ax.o2.1) * ax.dv.1;
+        let k = rnd(along(w)) - along(e1);
+        let e2 = (e1.0 + ax.dv.0 * k, e1.1 + ax.dv.1 * k);
+        let p = point_from_projections(&fs, e1, &fd, e2);
         let r = |v: f64| (v * 100.0).round() / 100.0;
         self.form.pending_aux = None;
         Some(V3::new(r(p.x), r(p.y), r(p.z)))
@@ -2931,18 +2943,19 @@ impl DgApp {
         if matches!(self.form.tool, Tool::Point | Tool::Segment | Tool::Line)
             && self.form.slots.is_empty()
             && let Some((a, b)) = self.point_axis(&self.scene.evaluate())
-            && matches!(b, PlaneRef::Aux(_))
+            && self.ordered_points(b)
         {
             let ax = self.axis_label(a, b);
+            let (src, dst) = self.point_planes(a, b);
             return match self.form.pending_aux {
                 None => format!(
-                    "Точка по оси {ax}: щёлкните проекцию в поле {} или {} (по разные стороны оси).",
-                    self.plane_name(a),
-                    self.plane_name(b)
+                    "Точка по оси {ax}: щёлкните положение проекции на исходной плоскости {}.",
+                    self.plane_name(src)
                 ),
-                Some(_) => "Первая проекция задана — щёлкните вторую по другую сторону оси, на линии связи \
-                            (Esc — отмена)."
-                    .into(),
+                Some(_) => format!(
+                    "Теперь — положение на плоскости {}: щелчок переносится на линию связи (Esc — отмена).",
+                    self.plane_name(dst)
+                ),
             };
         }
         self.form.hint()
@@ -3151,6 +3164,24 @@ impl DgApp {
         }
         v
     }
+}
+
+/// Шрифты: в стандартном шрифте egui буква π похожа на «п», поэтому π берётся
+/// из DejaVu Sans (в файле — только этот знак, см. assets/fonts).
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let data = egui::FontData::from_static(include_bytes!("../assets/fonts/pi.ttf")).tweak(egui::FontTweak {
+        // метрики DejaVu крупнее — подгоняем высоту строки к основному шрифту
+        scale: 0.96,
+        ..Default::default()
+    });
+    fonts.font_data.insert("pi".into(), std::sync::Arc::new(data));
+    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        if let Some(list) = fonts.families.get_mut(&fam) {
+            list.insert(0, "pi".into());
+        }
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn o_name(scene: &Scene, id: Id) -> String {
@@ -3452,6 +3483,41 @@ mod tests {
         let g = s.evaluate();
         let lc = s.constraints.iter().find(|x| x.id == len).unwrap();
         assert!(constraints::error(lc, &g).unwrap() <= constraints::SATISFIED);
+    }
+
+    /// Точка щелчками при нескольких плоскостях: сначала исходная плоскость, затем
+    /// вторая; второй щелчок переносится на линию связи.
+    #[test]
+    fn ordered_point_clicks() {
+        let click = |e: (f64, f64)| Click2D { obj: None, obj_proj: None, proj: Proj::H, uv: (0.0, 0.0), raw: (0.0, 0.0), epure: e };
+        let p = V3::new(37.0, 21.0, 14.0);
+        // пара π₁–π₄, текущая π₄: первый щелчок — в поле π₄
+        let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+        let geo = app.scene.evaluate();
+        let p4 = app.scene.objects.iter().find(|o| o.def.kind() == Kind::Aux).unwrap().id;
+        app.set_tool(Tool::Point);
+        app.set_cur_plane(PlaneRef::Aux(p4));
+        app.form.pt_axis = Some((PlaneRef::Main(Proj::H), PlaneRef::Aux(p4)));
+        let Some(Geo::Aux(a4)) = geo.get(&p4) else { panic!() };
+        let (f1, f4) = (a4.base_frame, a4.frame);
+        let n0 = app.scene.objects.len();
+        app.handle_click_2d(click(f4.epure_of(p)), &geo);
+        assert_eq!(app.scene.objects.len(), n0);
+        // второй щелчок — мимо линии связи (сдвиг вдоль оси): берётся только расстояние от оси
+        let e = f1.epure_of(p);
+        app.handle_click_2d(click((e.0 + f4.du.0 * 7.0, e.1 + f4.du.1 * 7.0)), &geo);
+        let q = app.scene.objects.last().unwrap();
+        let Def::Point { p: got } = q.def else { panic!() };
+        assert!((got - p).len() < 0.6, "{got:?}");
+        // при нескольких плоскостях и паре π₁–π₂, текущая π₂: сначала π₂, затем π₁
+        app.set_cur_plane(PlaneRef::Main(Proj::V));
+        app.form.pt_axis = Some((PlaneRef::Main(Proj::H), PlaneRef::Main(Proj::V)));
+        let (fh, fv) = (crate::scene::Frame::main(Proj::H), crate::scene::Frame::main(Proj::V));
+        app.handle_click_2d(click(fv.epure_of(p)), &geo);
+        let e = fh.epure_of(p);
+        app.handle_click_2d(click((e.0 + 5.0, e.1)), &geo);
+        let Def::Point { p: got } = app.scene.objects.last().unwrap().def else { panic!() };
+        assert!((got - p).len() < 0.6, "{got:?}");
     }
 
     /// Меню замены плоскостей: оси всех пар смежных плоскостей, выбор делает плоскость текущей.
