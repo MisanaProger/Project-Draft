@@ -11,7 +11,7 @@
 //! наименьшим смещением точек относительно текущего положения.
 
 use crate::geom::*;
-use crate::scene::{Def, Geo, Id, Kind, Scene, fmt};
+use crate::scene::{Def, Geo, Id, Kind, RotPlane, Scene, fmt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -456,8 +456,35 @@ fn solve_weighted(scene: &mut Scene, drags: &[(Id, [bool; 3])], w: f64) -> f64 {
             involved.extend(o.def.deps());
         }
     }
-    let mut vars: Vec<(usize, usize)> = Vec::new();
-    let mut pulls: Vec<(usize, f64)> = Vec::new();
+    // способ вращения: угол поворота — тоже переменная (общая для всех точек
+    // одного поворота: тот же центр, плоскость и угол); исходные точки поворота
+    // удерживаются, чтобы ограничения на повёрнутые объекты меняли угол
+    let mut rot_groups: Vec<(Id, RotPlane, f64, Vec<usize>)> = Vec::new();
+    let mut rot_sources: HashSet<Id> = HashSet::new();
+    for o in scene.objects.iter().filter(|o| involved.contains(&o.id)) {
+        if let Def::PointRot { p, c, plane, angle } = o.def {
+            let mut src: HashSet<Id> = [p, c].into_iter().collect();
+            for x in scene.objects.iter().rev() {
+                if src.contains(&x.id) {
+                    src.extend(x.def.deps());
+                }
+            }
+            rot_sources.extend(src);
+            if !rot_groups.iter().any(|g| g.0 == c && g.1 == plane && (g.2 - angle).abs() < 1e-12) {
+                let members = scene
+                    .objects
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| matches!(x.def, Def::PointRot { c: c2, plane: p2, angle: a2, .. }
+                        if c2 == c && p2 == plane && (a2 - angle).abs() < 1e-12))
+                    .map(|(i, _)| i)
+                    .collect();
+                rot_groups.push((c, plane, angle, members));
+            }
+        }
+    }
+    let mut vars: Vec<Var> = Vec::new();
+    let mut pulls: Vec<(usize, f64, f64)> = Vec::new();
     for (i, o) in scene.objects.iter().enumerate() {
         let Def::Point { p } = o.def else { continue };
         if !involved.contains(&o.id) || fixed.contains(&o.id) {
@@ -466,10 +493,15 @@ fn solve_weighted(scene: &mut Scene, drags: &[(Id, [bool; 3])], w: f64) -> f64 {
         let drag = drags.iter().find(|l| l.0 == o.id).map(|l| l.1).unwrap_or([false; 3]);
         for (c, dragged) in drag.into_iter().enumerate() {
             if dragged {
-                pulls.push((vars.len(), p.get(c)));
+                pulls.push((vars.len(), p.get(c), w));
+            } else if rot_sources.contains(&o.id) {
+                pulls.push((vars.len(), p.get(c), 1.0));
             }
-            vars.push((i, c));
+            vars.push(Var::Coord(i, c));
         }
+    }
+    for g in rot_groups {
+        vars.push(Var::Angle(g.3));
     }
     if vars.is_empty() {
         let geo = scene.evaluate();
@@ -479,28 +511,52 @@ fn solve_weighted(scene: &mut Scene, drags: &[(Id, [bool; 3])], w: f64) -> f64 {
             .fold(0.0, f64::max);
     }
     if !pulls.is_empty() {
-        // 1) ограничения + слабое притяжение к положению курсора
-        lm(scene, &vars, &active, &pulls, w);
+        // 1) ограничения + притяжение к положению курсора / удерживаемым точкам
+        lm(scene, &vars, &active, &pulls);
     }
     // 2) только ограничения, с наименьшим смещением от найденного положения
-    lm(scene, &vars, &active, &[], 0.0)
+    let err = lm(scene, &vars, &active, &[]);
+    // угол поворота — в пределах (−180°, 180°]
+    for v in &vars {
+        if let Var::Angle(members) = v {
+            for i in members {
+                if let Def::PointRot { angle, .. } = &mut scene.objects[*i].def {
+                    let a = angle.rem_euclid(360.0);
+                    *angle = if a > 180.0 { a - 360.0 } else { a };
+                }
+            }
+        }
+    }
+    err
+}
+
+/// Переменная решателя: координата свободной точки или угол поворота
+/// (общий для перечисленных объектов `PointRot`).
+enum Var {
+    Coord(usize, usize),
+    Angle(Vec<usize>),
 }
 
 /// Метод Левенберга–Марквардта. Возвращает наибольшую невязку ограничений.
-fn lm(
-    scene: &mut Scene,
-    vars: &[(usize, usize)],
-    active: &[Constraint],
-    pulls: &[(usize, f64)],
-    w: f64,
-) -> f64 {
+fn lm(scene: &mut Scene, vars: &[Var], active: &[Constraint], pulls: &[(usize, f64, f64)]) -> f64 {
     let set = |s: &mut Scene, x: &[f64]| {
-        for (k, &(i, c)) in vars.iter().enumerate() {
-            if let Def::Point { p } = &mut s.objects[i].def {
-                match c {
-                    0 => p.x = x[k],
-                    1 => p.y = x[k],
-                    _ => p.z = x[k],
+        for (k, v) in vars.iter().enumerate() {
+            match v {
+                Var::Coord(i, c) => {
+                    if let Def::Point { p } = &mut s.objects[*i].def {
+                        match c {
+                            0 => p.x = x[k],
+                            1 => p.y = x[k],
+                            _ => p.z = x[k],
+                        }
+                    }
+                }
+                Var::Angle(members) => {
+                    for i in members {
+                        if let Def::PointRot { angle, .. } = &mut s.objects[*i].def {
+                            *angle = x[k];
+                        }
+                    }
                 }
             }
         }
@@ -518,7 +574,7 @@ fn lm(
             }
         }
         let nc = r.len();
-        for &(k, t) in pulls {
+        for &(k, t, w) in pulls {
             r.push(w * (x[k] - t));
         }
         Some((r, nc))
@@ -528,9 +584,15 @@ fn lm(
 
     let mut x: Vec<f64> = vars
         .iter()
-        .map(|&(i, c)| match scene.objects[i].def {
-            Def::Point { p } => p.get(c),
-            _ => 0.0,
+        .map(|v| match v {
+            Var::Coord(i, c) => match scene.objects[*i].def {
+                Def::Point { p } => p.get(*c),
+                _ => 0.0,
+            },
+            Var::Angle(m) => match m.first().map(|i| &scene.objects[*i].def) {
+                Some(Def::PointRot { angle, .. }) => *angle,
+                _ => 0.0,
+            },
         })
         .collect();
     let Some((mut r, nc)) = eval(scene, &x) else {

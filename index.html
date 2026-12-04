@@ -3,11 +3,13 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-    <title>Начертательная геометрия — визуализатор</title>
+    <title>Project Draft — начертательная геометрия</title>
     <meta name="description" content="Эпюр Монжа и 3D-визуализация: точки, прямые, отрезки, плоскости." />
 
     <link data-trunk rel="rust" data-wasm-opt="z" />
-    <link data-trunk rel="icon" href="assets/favicon.svg" />
+    <link data-trunk rel="icon" href="assets/logo-32.png" />
+    <link data-trunk rel="copy-file" href="assets/logo-192.png" />
+    <link rel="apple-touch-icon" href="logo-192.png" />
 
     <style>
         html, body { overflow: hidden; margin: 0 !important; padding: 0 !important; height: 100%; width: 100%; }
@@ -24,7 +26,8 @@
 <body>
     <canvas id="the_canvas_id"></canvas>
     <div class="centered" id="loading_text">
-        <p style="font-size:16px">Загрузка…</p>
+        <img src="logo-192.png" width="96" height="96" alt="Project Draft" style="border-radius:16px" />
+        <p style="font-size:16px">Project Draft<br>Загрузка…</p>
         <div class="lds-dual-ring"></div>
     </div>
     <script>

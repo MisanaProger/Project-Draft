@@ -23,6 +23,11 @@ pub struct View2D {
     /// Перетаскиваемая ось доп. плоскости.
     #[serde(skip)]
     drag_axis: Option<Id>,
+    /// Запрошен снимок чертежа для экспорта (DXF) и сам снимок.
+    #[serde(skip)]
+    pub capture: bool,
+    #[serde(skip)]
+    pub captured: Option<crate::dxf::Capture>,
     #[serde(skip)]
     needs_fit: bool,
     #[serde(skip)]
@@ -36,6 +41,8 @@ impl Default for View2D {
             scale: 3.0,
             drag_point: None,
             drag_axis: None,
+            capture: false,
+            captured: None,
             needs_fit: true,
             last_p3: None,
         }
@@ -627,6 +634,35 @@ impl View2D {
             }
         }
 
+        // способ вращения: дуги — траектории точек в поле плоскости вращения
+        for o in scene.objects.iter().filter(|o| o.visible) {
+            if let Def::PointRot { p, c, plane, angle } = o.def
+                && let (Some(f), Some(pc), Some(pp)) =
+                    (plane.frame(geo), geo.get(&c).and_then(|x| x.as_point()), geo.get(&p).and_then(|x| x.as_point()))
+            {
+                let st = Stroke::new(0.9, link_color());
+                shapes.extend(rot_arc(&m, &f, pc, pp, angle, st));
+                // на смежной плоскости проекция точки движется по прямой ∥ оси
+                let partner = match plane {
+                    crate::scene::RotPlane::Main(Proj::V) => Some(crate::scene::Frame::main(Proj::H)),
+                    crate::scene::RotPlane::Main(_) => Some(crate::scene::Frame::main(Proj::V)),
+                    crate::scene::RotPlane::Aux(a) => match geo.get(&a) {
+                        Some(Geo::Aux(ag)) => Some(ag.base_frame),
+                        _ => None,
+                    },
+                };
+                if let (Some(pf), Some(q)) = (partner, geo.get(&o.id).and_then(|x| x.as_point())) {
+                    let (a, b) = (m.map2(pf.epure_of(pp)), m.map2(pf.epure_of(q)));
+                    shapes.extend(Shape::dashed_line(&[a, b], st, 4.0, 3.0));
+                }
+            }
+        }
+        for (f, pc, pp, angle) in &overlay.rot_preview {
+            shapes.extend(rot_arc(&m, f, *pc, *pp, *angle, Stroke::new(1.3, SELECT_COLOR)));
+            let q = crate::scene::rotate_point(f, *pc, *pp, *angle);
+            top.push(Shape::circle_stroke(m.map2(f.epure_of(q)), 5.0, Stroke::new(1.5, SELECT_COLOR)));
+        }
+
         // препятствия для подписей — всё нарисованное
         let obstacles = Obstacles::new(shapes[grid_n..].iter().chain(top.iter()), rect);
         // подсветка проекций на выбранные плоскости (меню замены плоскостей) — под чертежом
@@ -636,6 +672,13 @@ impl View2D {
             }
             painter.extend(plane_highlight(&m, scene, geo, *hp, *strong, rect));
         }
+        // снимок для экспорта: всё нарисованное, кроме сетки
+        let mut cap = std::mem::take(&mut self.capture).then(|| crate::dxf::Capture {
+            o: m.o,
+            s: m.s,
+            shapes: shapes[grid_n..].to_vec(),
+            texts: Vec::new(),
+        });
         painter.extend(shapes);
         let mut fixed: Vec<Lbl> = Vec::new();
         for (p, d, t) in axis_labels {
@@ -646,6 +689,9 @@ impl View2D {
         }
         if st.show_p3 {
             fixed.push(Lbl::at(m.o + Vec2::new(14.0, -12.0), Vec2::new(1.0, -1.0), "π₃".into(), field_font.clone(), fc));
+        }
+        if let Some(c) = &mut cap {
+            c.shapes.extend(top.iter().cloned());
         }
         painter.extend(top);
 
@@ -717,7 +763,10 @@ impl View2D {
             all.push(Lbl::at(q, Vec2::new(1.0, -1.0), names.join(" ≡ "), font.clone(), c));
         }
         all.extend(labels);
-        let mut placed = place_labels(&painter, all, &obstacles);
+        let mut placed = place_labels(&painter, all, &obstacles, cap.as_mut().map(|c| &mut c.texts));
+        if cap.is_some() {
+            self.captured = cap;
+        }
 
         // --- первая точка новой оси дополнительной плоскости проекций
         if let Some(w) = overlay.aux_first {
@@ -1095,7 +1144,12 @@ impl Obstacles {
 /// Разместить подписи по очереди: каждая — в ближайшем к якорю месте, где она не
 /// перекрывает уже размещённые подписи и задевает меньше всего линий. Возвращает
 /// занятые прямоугольники (для подписей ограничений).
-fn place_labels(painter: &egui::Painter, labels: Vec<Lbl>, obst: &Obstacles) -> Vec<Rect> {
+fn place_labels(
+    painter: &egui::Painter,
+    labels: Vec<Lbl>,
+    obst: &Obstacles,
+    mut out: Option<&mut Vec<(Rect, String, Color32, f32)>>,
+) -> Vec<Rect> {
     let mut placed: Vec<Rect> = Vec::new();
     let bg = with_alpha(bg_color(), 215);
     let dirs: Vec<Vec2> = (0..8)
@@ -1148,9 +1202,26 @@ fn place_labels(painter: &egui::Painter, labels: Vec<Lbl>, obst: &Obstacles) -> 
             painter.rect_filled(r, 3.0, bg);
         }
         painter.galley(r.min + Vec2::new(2.0, 0.0), galley, l.color);
+        if let Some(o) = out.as_deref_mut() {
+            o.push((r, l.text.clone(), l.color, l.font.size));
+        }
         placed.push(r);
     }
     placed
+}
+
+/// Дуга поворота точки `p` вокруг `c` в поле плоскости с рамкой `f` (штрихами)
+/// и отметка центра.
+fn rot_arc(m: &Mapper, f: &crate::scene::Frame, c: V3, p: V3, deg: f64, st: Stroke) -> Vec<Shape> {
+    let n = ((deg.abs() / 4.0).ceil() as usize).clamp(2, 100);
+    let pts: Vec<Pos2> = (0..=n)
+        .map(|i| m.map2(f.epure_of(crate::scene::rotate_point(f, c, p, deg * i as f64 / n as f64))))
+        .collect();
+    let mut v = Shape::dashed_line(&pts, st, 4.0, 3.0);
+    let q = m.map2(f.epure_of(c));
+    v.push(Shape::line_segment([q - Vec2::new(4.0, 0.0), q + Vec2::new(4.0, 0.0)], st));
+    v.push(Shape::line_segment([q - Vec2::new(0.0, 4.0), q + Vec2::new(0.0, 4.0)], st));
+    v
 }
 
 /// Проекции видимых объектов на плоскость `hp` — широкой полупрозрачной обводкой.

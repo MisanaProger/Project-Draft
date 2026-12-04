@@ -16,7 +16,7 @@ use crate::view2d::{Click2D, View2D};
 use crate::view3d::View3D;
 use egui::{Color32, RichText};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // Инструменты
@@ -46,6 +46,7 @@ enum Tool {
     Equal,
     Fix,
     AuxPlane,
+    Rotate,
     MeasDist,
     MeasAngle,
     MeasPointPlane,
@@ -61,7 +62,7 @@ impl Tool {
         &[Tool::Circle, Tool::Spline],
         &[Tool::Ruled, Tool::NonRuled],
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
-        &[Tool::AuxPlane],
+        &[Tool::AuxPlane, Tool::Rotate],
         &[
             Tool::Dimension,
             Tool::Coincident,
@@ -105,6 +106,7 @@ impl Tool {
             Tool::Equal => Icon::Equal,
             Tool::Fix => Icon::Fix,
             Tool::AuxPlane => Icon::AuxPlane,
+            Tool::Rotate => Icon::Rotate,
             Tool::MeasDist => Icon::MeasDist,
             Tool::MeasAngle => Icon::MeasAngle,
             Tool::MeasPointPlane => Icon::MeasPointPlane,
@@ -137,6 +139,7 @@ impl Tool {
             Tool::Equal => "Равенство",
             Tool::Fix => "Фиксация",
             Tool::AuxPlane => "Дополнительная плоскость проекций",
+            Tool::Rotate => "Вращение",
             t => match t.measure() {
                 Some(k) => k.title(),
                 None => "",
@@ -174,6 +177,9 @@ impl Tool {
             Tool::AuxPlane => "Способ замены плоскостей проекций: новая плоскость π₄ (π₅…) ⊥ π₁ или π₂. \
                                Щёлкните две точки новой оси в поле π₁ или π₂ — на эпюре появятся \
                                новые проекции точек (Aᴵⱽ…), в 3D — сама плоскость",
+            Tool::Rotate => "Способ вращения: поворот точки, отрезка, прямой или плоскости вокруг \
+                             проецирующей оси, проходящей через точку (ось ⊥ выбранной плоскости). \
+                             Щёлкните центр, затем объект; угол — в диалоге или «∥ оси»",
             Tool::MeasDist => "Натуральная длина отрезка, расстояние между двумя точками или от точки до прямой. \
                                Только для анализа: на эпюре не сохраняется",
             Tool::MeasAngle => "Натуральный угол между двумя прямыми (в т.ч. скрещивающимися)",
@@ -307,6 +313,7 @@ const P: &[Kind] = &[Kind::Point];
 const DIRX: &[Kind] = &[Kind::Linear, Kind::Curve];
 const LN: &[Kind] = &[Kind::Linear];
 const PL: &[Kind] = &[Kind::Plane, Kind::Aux];
+const ROT: &[Kind] = &[Kind::Point, Kind::Linear, Kind::Plane];
 
 type Slot = (&'static str, &'static [Kind]);
 
@@ -362,6 +369,9 @@ struct Form {
     pt_axis: Option<(PlaneRef, PlaneRef)>,
     /// Первая проекция точки в паре с доп. плоскостью: (в поле второй плоскости?, точка эпюра).
     pending_aux: Option<(bool, (f64, f64))>,
+    /// Вращение: угол (°) и плоскость, ⊥ которой ось (None — текущая).
+    rot_angle: f64,
+    rot_plane: Option<PlaneRef>,
 }
 
 /// Плоскость проекций: основная или дополнительная.
@@ -385,6 +395,7 @@ impl Form {
             Tool::PointLP => vec![("Прямая", LN), ("Плоскость", PL)],
             Tool::Segment | Tool::Line => vec![("Точка 1", P), ("Точка 2", P)],
             Tool::LinePP => vec![("Плоскость 1", PL), ("Плоскость 2", PL)],
+            Tool::Rotate => vec![("Центр (ось через точку)", P), ("Объект", ROT)],
             Tool::Plane3 => vec![("Точка 1", P), ("Точка 2", P), ("Точка 3", P)],
             Tool::Circle => match self.circle_mode {
                 CircleMode::Level => vec![("Центр", P)],
@@ -635,6 +646,9 @@ impl Form {
                 ),
                 _ => String::new(),
             },
+            Tool::Rotate if self.slots.len() >= 2 => {
+                "Щёлкните ещё объекты (повернутся вместе) или задайте угол (плюс — против часовой стрелки) / «∥ оси», затем ✔ / Enter.".into()
+            }
             Tool::Parallel | Tool::Perp if !self.slots.is_empty() => format!(
                 "{}: укажите вторую прямую или две точки{pr} (прямая через них) — объекты из одного поля.",
                 self.tool.title()
@@ -659,6 +673,10 @@ impl Form {
 
 // ---------------------------------------------------------------------------
 
+/// Логотип Project Draft 64×64, RGBA (иконка окна и значок в строке меню).
+pub const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo-64.rgba");
+pub const LOGO_SIZE: u32 = 64;
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct DgApp {
@@ -668,6 +686,9 @@ pub struct DgApp {
     view3d: View3D,
     #[serde(skip)]
     form: Form,
+    /// Текстура логотипа для строки меню.
+    #[serde(skip)]
+    logo: Option<egui::TextureHandle>,
     /// Выбранные объекты (как в Onshape — щелчки добавляют к выбору) и поле,
     /// в котором объект выбран на эпюре.
     #[serde(skip)]
@@ -712,6 +733,7 @@ impl Default for DgApp {
             view2d: View2D::default(),
             view3d: View3D::default(),
             form: Form::default(),
+            logo: None,
             sel: Vec::new(),
             editing: None,
             note_rects: Vec::new(),
@@ -752,6 +774,7 @@ fn kind_icon(def: &Def) -> Icon {
         Def::SurfCyl { .. } | Def::SurfCone { .. } | Def::SurfRuled { .. } => Icon::Ruled,
         Def::SurfRev { .. } | Def::Sphere { .. } | Def::Torus { .. } => Icon::NonRuled,
         Def::AuxProj { .. } => Icon::AuxPlane,
+        Def::PointRot { .. } => Icon::Rotate,
         _ => Icon::Plane,
     }
 }
@@ -929,6 +952,161 @@ impl DgApp {
         }
     }
 
+    // --- способ вращения
+
+    /// Плоскость, перпендикулярно которой направлена ось вращения.
+    fn rot_plane(&self) -> PlaneRef {
+        let planes = self.planes();
+        self.form.rot_plane.filter(|p| planes.contains(p)).unwrap_or(self.cur_plane())
+    }
+    fn rot_plane_ref(p: PlaneRef) -> RotPlane {
+        match p {
+            PlaneRef::Main(pr) => RotPlane::Main(pr),
+            PlaneRef::Aux(id) => RotPlane::Aux(id),
+        }
+    }
+    /// Точки, задающие вращаемый объект: точка, концы отрезка / прямой, три точки плоскости.
+    fn rot_points(&self, obj: Id) -> Result<Vec<Id>, String> {
+        let o = self.scene.get(obj).ok_or("объект не найден")?;
+        Ok(match o.def {
+            Def::Segment { a, b } | Def::Line { a, b } => vec![a, b],
+            Def::Plane3P { a, b, c } => vec![a, b, c],
+            _ if o.def.kind() == Kind::Point => vec![obj],
+            _ => {
+                return Err("Вращать можно точку, отрезок, прямую через две точки или плоскость по трём точкам".into());
+            }
+        })
+    }
+    /// Все точки всех вращаемых объектов (без повторов, в порядке выбора).
+    fn rot_all_points(&self) -> Result<Vec<Id>, String> {
+        let mut out: Vec<Id> = Vec::new();
+        for &o in self.form.slots.iter().skip(1) {
+            for p in self.rot_points(o)? {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        Ok(out)
+    }
+    /// Имя повёрнутой точки: A → A₁ (A₁ → A₂…), первое свободное.
+    fn rot_name(&self, n: &str) -> String {
+        let base = n.trim_end_matches(|ch: char| ('₀'..='₉').contains(&ch));
+        (1..=9)
+            .map(|i| format!("{base}{}", crate::view2d::subscript(i)))
+            .find(|c| !self.scene.objects.iter().any(|o| &o.name == c))
+            .unwrap_or_else(|| format!("{base}*"))
+    }
+    /// Угол, при котором проекция объекта станет параллельной оси проекций
+    /// (для точки — проекция ляжет на прямую через центр ∥ оси).
+    fn rot_align_angle(&self) -> Option<f64> {
+        let (&c, &obj) = (self.form.slots.first()?, self.form.slots.get(1)?);
+        let g = self.scene.evaluate();
+        let f = Self::rot_plane_ref(self.rot_plane()).frame(&g)?;
+        let pts = self.rot_points(obj).ok()?;
+        let pt = |id: Id| g.get(&id).and_then(|x| x.as_point());
+        let (a, b) = if pts.len() == 1 { (pt(c)?, pt(pts[0])?) } else { (pt(pts[0])?, pt(pts[1])?) };
+        align_angle(&f, a, b)
+    }
+    /// Предпросмотр вращения в диалоге: дуги для всех точек объекта.
+    fn rot_preview(&self, geo: &HashMap<Id, Geo>) -> Vec<(Frame, V3, V3, f64)> {
+        if self.form.tool != Tool::Rotate || self.form.slots.len() < 2 {
+            return Vec::new();
+        }
+        let c = self.form.slots[0];
+        let (Some(f), Some(pc), Ok(pts)) = (
+            Self::rot_plane_ref(self.rot_plane()).frame(geo),
+            geo.get(&c).and_then(|x| x.as_point()),
+            self.rot_all_points(),
+        ) else {
+            return Vec::new();
+        };
+        pts.iter()
+            .filter(|p| **p != c)
+            .filter_map(|p| geo.get(p).and_then(|x| x.as_point()))
+            .map(|pp| (f, pc, pp, self.form.rot_angle))
+            .collect()
+    }
+    fn create_rotation(&mut self) {
+        let spec = self.form.slot_spec();
+        if self.form.slots.len() < spec.len() {
+            self.form.message = Some((false, format!("Укажите: {}", spec[self.form.slots.len()].0.to_lowercase())));
+            return;
+        }
+        let c = self.form.slots[0];
+        let objs: Vec<Id> = self.form.slots[1..].to_vec();
+        let all = match self.rot_all_points() {
+            Ok(p) => p,
+            Err(e) => {
+                self.form.message = Some((false, e));
+                return;
+            }
+        };
+        let plane = Self::rot_plane_ref(self.rot_plane());
+        let angle = self.form.rot_angle;
+        // общая таблица «исходная точка → повёрнутая»: вершина, общая для нескольких
+        // объектов, поворачивается один раз; центр остаётся на месте
+        let mut map: HashMap<Id, Id> = HashMap::new();
+        map.insert(c, c);
+        for p in all {
+            if map.contains_key(&p) {
+                continue;
+            }
+            let name = self.rot_name(&o_name(&self.scene, p));
+            let color = self.scene.get(p).map(|o| o.color);
+            let id = self.scene.add(name, Def::PointRot { p, c, plane, angle });
+            if let (Some(col), Some(o)) = (color, self.scene.get_mut(id)) {
+                o.color = col;
+            }
+            map.insert(p, id);
+        }
+        let mut results = Vec::new();
+        let mut names = Vec::new();
+        for obj in objs {
+            let src = self.scene.get(obj).cloned().unwrap();
+            let m = |p: Id| map[&p];
+            let new = match src.def {
+                Def::Segment { a, b } => Some(Def::Segment { a: m(a), b: m(b) }),
+                Def::Line { a, b } => Some(Def::Line { a: m(a), b: m(b) }),
+                Def::Plane3P { a, b, c } => Some(Def::Plane3P { a: m(a), b: m(b), c: m(c) }),
+                _ => None,
+            };
+            let result = match new {
+                Some(d) => {
+                    let pts = self.rot_points(obj).unwrap_or_default();
+                    let old_names: String = pts.iter().map(|p| o_name(&self.scene, *p)).collect();
+                    let new_name = if src.name == old_names {
+                        pts.iter().map(|p| o_name(&self.scene, map[p])).collect::<String>()
+                    } else {
+                        self.rot_name(&src.name)
+                    };
+                    let id = self.scene.add(new_name, d);
+                    if let Some(o) = self.scene.get_mut(id) {
+                        o.color = src.color;
+                    }
+                    id
+                }
+                None => map[&obj],
+            };
+            names.push(format!("{} → {}", src.name, o_name(&self.scene, result)));
+            results.push(result);
+        }
+        self.form.message = Some((
+            true,
+            format!(
+                "{}: поворот на {}° вокруг оси ⊥ {} через {}",
+                names.join(", "),
+                fmt(angle),
+                self.plane_name(self.rot_plane()),
+                o_name(&self.scene, c)
+            ),
+        ));
+        self.form.reset_input();
+        self.sel = results.into_iter().map(|r| (r, None)).collect();
+        self.selected_c = None;
+        self.dirty = true;
+    }
+
     fn delete_object(&mut self, id: Id) {
         self.scene.remove_cascade(id);
         self.sel.retain(|s| self.scene.get(s.0).is_some());
@@ -937,6 +1115,10 @@ impl DgApp {
     }
 
     fn create_object(&mut self) {
+        if self.form.tool == Tool::Rotate {
+            self.create_rotation();
+            return;
+        }
         let mut def = match self.form.build_object() {
             Ok(d) => d,
             Err(e) => {
@@ -1399,6 +1581,21 @@ impl DgApp {
             }
             return;
         }
+        // вращение: после центра и первого объекта щелчки добавляют / убирают объекты —
+        // все поворачиваются вместе, общие вершины — один раз
+        if tool == Tool::Rotate && self.form.slots.len() >= 2 {
+            if ROT.contains(&kind) && id != self.form.slots[0] {
+                if let Some(i) = self.form.slots.iter().position(|s| *s == id) {
+                    if self.form.slots.len() > 2 {
+                        self.form.slots.remove(i);
+                    }
+                } else {
+                    self.form.slots.push(id);
+                }
+                self.form.refocus = true;
+            }
+            return;
+        }
         // построения: заполняем слоты по видам
         let spec = self.form.slot_spec();
         if let Some((_, kinds)) = spec.get(self.form.slots.len())
@@ -1407,7 +1604,13 @@ impl DgApp {
         {
             self.form.slots.push(id);
             if self.form.slots.len() == spec.len() {
-                self.create_object();
+                if tool == Tool::Rotate {
+                    // сначала угол: ввод сразу в поле угла, ✔ / Enter — повернуть
+                    self.form.message = Some((true, "Задайте угол (или «∥ оси») и нажмите ✔ / Enter.".into()));
+                    self.form.refocus = true;
+                } else {
+                    self.create_object();
+                }
             }
         } else if let Some((n, _)) = spec.get(self.form.slots.len()) {
             self.form.message = Some((false, format!("Нужно указать: {}", n.to_lowercase())));
@@ -1897,8 +2100,14 @@ impl DgApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("НГ").strong().size(16.0).color(Color32::from_rgb(33, 118, 220)));
-            ui.label(RichText::new("Начертательная геометрия").strong());
+            let logo = self.logo.get_or_insert_with(|| {
+                let n = LOGO_SIZE as usize;
+                let img = egui::ColorImage::from_rgba_unmultiplied([n, n], LOGO_RGBA);
+                ui.ctx().load_texture("logo", img, egui::TextureOptions::LINEAR)
+            });
+            ui.add(egui::Image::new((logo.id(), egui::vec2(20.0, 20.0))))
+                .on_hover_text("Project Draft — начертательная геометрия");
+            ui.label(RichText::new("Project Draft").strong());
             ui.separator();
             ui.menu_button("Файл", |ui| {
                 if ui.button("Пример: пересечение прямой с плоскостью").clicked() {
@@ -1916,6 +2125,17 @@ impl DgApp {
                 ui.separator();
                 if ui.button("Новый (очистить)").clicked() {
                     self.load_scene(Scene::default());
+                }
+                if ui
+                    .button("Экспорт эпюра в DXF…")
+                    .on_hover_text(
+                        "Чертёж эпюра (линии, точки, подписи) в формате DXF (AutoCAD R12), в мм. \
+                         DWG — закрытый формат: откройте DXF в AutoCAD, nanoCAD или КОМПАС и сохраните как DWG.",
+                    )
+                    .clicked()
+                {
+                    self.view2d.capture = true;
+                    ui.close();
                 }
                 if ui.button("Экспорт / импорт JSON…").clicked() {
                     let s = serde_json::to_string_pretty(&self.scene).unwrap_or_default();
@@ -2469,7 +2689,11 @@ impl DgApp {
             })
             .response;
         if filled && resp.interact(egui::Sense::click()).on_hover_text("Щёлкните, чтобы очистить").clicked() {
-            self.form.slots.truncate(idx);
+            if self.form.tool == Tool::Rotate && idx >= 2 {
+                self.form.slots.remove(idx); // дополнительный объект вращения
+            } else {
+                self.form.slots.truncate(idx);
+            }
         }
         ui.end_row();
     }
@@ -2546,6 +2770,44 @@ impl DgApp {
                 self.set_cur_plane(pick);
             }
         }
+        if tool == Tool::Rotate {
+            let cur = self.rot_plane();
+            let mut pick = cur;
+            let align = self.rot_align_angle();
+            ui.horizontal(|ui| {
+                ui.label("Ось вращения ⊥");
+                egui::ComboBox::from_id_salt("dlg_rot_plane")
+                    .width(120.0)
+                    .selected_text(self.plane_name(cur))
+                    .show_ui(ui, |ui| {
+                        for p in self.planes() {
+                            ui.selectable_value(&mut pick, p, self.plane_name(p));
+                        }
+                    });
+            });
+            if pick != cur {
+                self.form.rot_plane = Some(pick);
+            }
+            ui.horizontal(|ui| {
+                ui.label("Угол, °");
+                reg(
+                    &mut self.form.fields,
+                    true,
+                    ui.add(egui::DragValue::new(&mut self.form.rot_angle).speed(1.0).range(-360.0..=360.0)),
+                );
+                if ui
+                    .add_enabled(align.is_some(), egui::Button::new("∥ оси"))
+                    .on_hover_text(
+                        "Угол, при котором проекция отрезка (прямой) станет параллельной оси проекций — \
+                         на другой плоскости отрезок будет в натуральную величину",
+                    )
+                    .clicked()
+                    && let Some(a) = align
+                {
+                    self.form.rot_angle = (a * 100.0).round() / 100.0;
+                }
+            });
+        }
         if matches!(tool, Tool::Point) {
             let axes = self.point_axes();
             if !axes.is_empty() {
@@ -2574,9 +2836,12 @@ impl DgApp {
             || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Torus);
         let has_r = level_axis || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Sphere);
         egui::Grid::new("dlg_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-            ui.label("Имя");
-            reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0)));
-            ui.end_row();
+            // у вращения имена даются по исходным: A → A₁
+            if tool != Tool::Rotate {
+                ui.label("Имя");
+                reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0)));
+                ui.end_row();
+            }
             if tool == Tool::Point {
                 for (i, c) in ["x", "y", "z"].iter().enumerate() {
                     ui.label(*c);
@@ -2635,6 +2900,12 @@ impl DgApp {
             for (i, (label, _)) in spec.iter().enumerate() {
                 self.selection_box(ui, label, i);
             }
+            if tool == Tool::Rotate && self.form.slots.len() >= 2 {
+                let n = self.form.slots.len();
+                for i in 2..=n {
+                    self.selection_box(ui, &format!("Объект {i}"), i);
+                }
+            }
             if tool == Tool::Spline {
                 let n = self.form.slots.len();
                 for i in 0..=n {
@@ -2644,6 +2915,8 @@ impl DgApp {
         });
         let note = match tool {
             Tool::Point => "✔ — создать по координатам, или щёлкните на эпюре.",
+            Tool::Rotate => "Плюс — против часовой стрелки на эпюре. Создаётся повёрнутая копия (A → A₁), \
+                             она следует за исходным объектом.",
             Tool::Spline => "✔ / Enter — готово; щелчок по первой точке — замкнуть кривую.",
             Tool::Ruled => match self.form.ruled_mode {
                 RuledMode::Cylinder => "Образующие ∥ отрезку и равны ему по длине.",
@@ -2755,8 +3028,32 @@ impl DgApp {
             }
             _ => None,
         };
+        // угол поворота, заданный ограничениями на повёрнутые объекты
+        let rot_driven: Vec<String> = match obj.def {
+            Def::PointRot { c, plane, angle, .. } => {
+                let mut dep: HashSet<Id> = HashSet::new();
+                for o in &self.scene.objects {
+                    if let Def::PointRot { c: c2, plane: p2, angle: a2, .. } = o.def
+                        && c2 == c
+                        && p2 == plane
+                        && (a2 - angle).abs() < 1e-9
+                    {
+                        dep.extend(self.scene.dependents(o.id));
+                    }
+                }
+                self.scene
+                    .constraints
+                    .iter()
+                    .filter(|k| k.enabled && k.kind.refs().iter().any(|r| dep.contains(r)))
+                    .map(|k| constraints::describe(k, &self.scene))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         let o = self.scene.get_mut(id).unwrap();
         let mut changed = false;
+        // угол повёрнутой точки: (старый, новый) — меняется у всех точек того же поворота
+        let mut rot_edit: Option<(f64, f64)> = None;
         egui::Grid::new("props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Имя");
             reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(150.0)));
@@ -2774,6 +3071,27 @@ impl DgApp {
                         changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(0.5))).changed();
                         ui.end_row();
                     }
+                }
+                Def::PointRot { angle, .. } if !rot_driven.is_empty() => {
+                    ui.label("Угол, °");
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(fmt(*angle)).strong());
+                        ui.label(
+                            RichText::new(format!("подбирается по ограничениям: {}", rot_driven.join("; ")))
+                                .small()
+                                .weak(),
+                        );
+                    });
+                    ui.end_row();
+                }
+                Def::PointRot { angle, .. } => {
+                    ui.label("Угол, °");
+                    let old = *angle;
+                    if reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(angle).speed(1.0).range(-360.0..=360.0))).changed() {
+                        changed = true;
+                        rot_edit = Some((old, *angle));
+                    }
+                    ui.end_row();
                 }
                 Def::PlaneLevel { value, .. } => {
                     ui.label("c");
@@ -2878,6 +3196,19 @@ impl DgApp {
                 _ => {}
             }
         });
+        if let Some((old, new)) = rot_edit
+            && let Some(Def::PointRot { c, plane, .. }) = self.scene.get(id).map(|o| o.def.clone())
+        {
+            for o in &mut self.scene.objects {
+                if let Def::PointRot { c: c2, plane: p2, angle, .. } = &mut o.def
+                    && *c2 == c
+                    && *p2 == plane
+                    && (*angle - old).abs() < 1e-9
+                {
+                    *angle = new;
+                }
+            }
+        }
         if changed {
             self.dirty = true;
             self.lock = Some((id, [true; 3]));
@@ -3121,6 +3452,7 @@ impl DgApp {
             } else {
                 None
             },
+            rot_preview: self.rot_preview(geo),
             hl_planes: menu
                 .map(|((a, b), side)| {
                     [(a, side == 0), (b, side == 1)]
@@ -3175,6 +3507,36 @@ fn install_fonts(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+}
+
+/// Сохранить текстовый файл: в браузере — скачиванием, в настольной версии —
+/// в текущую папку.
+fn save_text_file(name: &str, mime: &str, text: &str) -> Result<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let err = |e: wasm_bindgen::JsValue| format!("{e:?}");
+        let parts = js_sys::Array::new();
+        parts.push(&wasm_bindgen::JsValue::from_str(text));
+        let opts = web_sys::BlobPropertyBag::new();
+        opts.set_type(mime);
+        let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts).map_err(err)?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(err)?;
+        let doc = web_sys::window().and_then(|w| w.document()).ok_or("нет документа")?;
+        let a: web_sys::HtmlAnchorElement = doc.create_element("a").map_err(err)?.dyn_into().map_err(|_| "нет ссылки")?;
+        a.set_href(&url);
+        a.set_download(name);
+        a.click();
+        let _ = web_sys::Url::revoke_object_url(&url);
+        Ok(format!("Эпюр сохранён в {name} (папка загрузок браузера)"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = mime;
+        std::fs::write(name, text).map_err(|e| e.to_string())?;
+        let path = std::fs::canonicalize(name).map(|p| p.display().to_string()).unwrap_or(name.into());
+        Ok(format!("Эпюр сохранён в {path}"))
+    }
 }
 
 fn o_name(scene: &Scene, id: Id) -> String {
@@ -3390,6 +3752,15 @@ impl eframe::App for DgApp {
             }
         });
 
+        // экспорт: снимок эпюра сделан при отрисовке
+        if let Some(cap) = self.view2d.captured.take() {
+            let text = crate::dxf::to_dxf(&cap);
+            self.form.message = Some(match save_text_file("epure.dxf", "application/dxf", &text) {
+                Ok(m) => (true, m),
+                Err(e) => (false, format!("Не удалось сохранить DXF: {e}")),
+            });
+        }
+
         let geo = self.scene.evaluate();
         self.dialog(&ctx, dialog_anchor, &geo);
         self.plane_menu_window(&ctx, dialog_anchor + egui::vec2(0.0, 0.0), &geo);
@@ -3511,6 +3882,234 @@ mod tests {
         app.handle_click_2d(click((e.0 + 5.0, e.1)), &geo);
         let Def::Point { p: got } = app.scene.objects.last().unwrap().def else { panic!() };
         assert!((got - p).len() < 0.6, "{got:?}");
+    }
+
+    /// Способ вращения: отрезок AB вокруг горизонтально-проецирующей оси через A до
+    /// положения ∥ оси x — во фронтальной проекции натуральная величина.
+    #[test]
+    fn rotate_segment_true_length() {
+        let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+        let (a, ab) = (id(&app, "A"), id(&app, "AB"));
+        app.set_tool(Tool::Rotate);
+        app.handle_pick(Some(a), Some(Proj::H));
+        app.handle_pick(Some(ab), Some(Proj::H));
+        assert_eq!(app.form.slots, vec![a, ab], "{:?}", app.form.message);
+        app.form.rot_angle = app.rot_align_angle().unwrap();
+        app.create_object();
+        let g = app.scene.evaluate();
+        let b1 = id(&app, "B₁");
+        let seg = app.scene.objects.iter().find(|o| o.name == "AB₁").expect("отрезок AB₁");
+        assert!(matches!(seg.def, Def::Segment { .. }));
+        let (pa, pb) = (g[&a].as_point().unwrap(), g[&b1].as_point().unwrap());
+        let pb0 = g[&id(&app, "B")].as_point().unwrap();
+        // y одинаковы (A′B₁′ ∥ x), z у B не изменилась, длина A″B₁″ = |AB|
+        assert!((pa.y - pb.y).abs() < 1e-6);
+        assert!((pb.z - pb0.z).abs() < 1e-9);
+        let front = (pa.x - pb.x).hypot(pa.z - pb.z);
+        assert!((front - (pb0 - pa).len()).abs() < 1e-6);
+        // повторный поворот даёт B₂
+        app.set_tool(Tool::Rotate);
+        app.handle_pick(Some(a), Some(Proj::H));
+        app.handle_pick(Some(b1), Some(Proj::H));
+        app.form.rot_angle = 30.0;
+        app.create_object();
+        assert!(app.scene.objects.iter().any(|o| o.name == "B₂"));
+    }
+
+    /// Несколько объектов вращаются вместе: параллелограмм ABCD из четырёх отрезков
+    /// вокруг внешней точки O — общие вершины поворачиваются один раз, фигура остаётся
+    /// параллелограммом; ограничение на одну сторону поворачивает всю фигуру.
+    #[test]
+    fn rotate_parallelogram_together() {
+        let mut s = Scene::default();
+        let pa = V3::new(20.0, 10.0, 30.0);
+        let pb = V3::new(60.0, 15.0, 40.0);
+        let pc = V3::new(80.0, 40.0, 25.0);
+        let pd = pa + pc - pb;
+        let o = s.add("O".into(), Def::Point { p: V3::new(5.0, 5.0, 5.0) });
+        let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
+            .iter()
+            .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
+            .collect();
+        let sides: Vec<Id> = (0..4)
+            .map(|i| {
+                let (a, b) = (v[i], v[(i + 1) % 4]);
+                let n = format!("{}{}", o_name(&s, a), o_name(&s, b));
+                s.add(n, Def::Segment { a, b })
+            })
+            .collect();
+        let before = s.evaluate();
+        let n0 = s.objects.len();
+        let mut app = DgApp { scene: s, ..Default::default() };
+        app.set_tool(Tool::Rotate);
+        app.handle_pick(Some(o), Some(Proj::H));
+        for sd in &sides {
+            app.handle_pick(Some(*sd), Some(Proj::H));
+        }
+        // повторный щелчок убирает объект, ещё один — возвращает
+        app.handle_pick(Some(sides[2]), Some(Proj::H));
+        assert_eq!(app.form.slots.len(), 4);
+        app.handle_pick(Some(sides[2]), Some(Proj::H));
+        assert_eq!(app.form.slots.len(), 5, "{:?}", app.form.message);
+        assert_eq!(app.rot_preview(&before).len(), 4, "по дуге на каждую вершину");
+        app.form.rot_angle = 40.0;
+        app.create_object();
+        // 4 новые точки + 4 стороны
+        assert_eq!(app.scene.objects.len(), n0 + 8, "{:?}", app.form.message);
+        assert_eq!(app.sel.len(), 4);
+        let g = app.scene.evaluate();
+        let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+        for (sn, a, b) in [("A₁B₁", "A₁", "B₁"), ("B₁C₁", "B₁", "C₁"), ("C₁D₁", "C₁", "D₁"), ("D₁A₁", "D₁", "A₁")] {
+            let Def::Segment { a: sa, b: sb } = app.scene.get(id(&app, sn)).unwrap().def else { panic!("{sn}") };
+            assert_eq!((sa, sb), (id(&app, a), id(&app, b)), "{sn} соединяет общие повёрнутые вершины");
+        }
+        // форма сохранена: длины сторон, параллелограмм, высоты z не меняются (ось ⊥ π₁)
+        for (x, y) in [("A", "B"), ("B", "C"), ("C", "D"), ("D", "A")] {
+            let (x1, y1) = (format!("{x}₁"), format!("{y}₁"));
+            assert!(((p(&x1) - p(&y1)).len() - (p(x) - p(y)).len()).abs() < 1e-9);
+            assert!((p(&x1).z - p(x).z).abs() < 1e-9);
+        }
+        assert!((p("A₁") + p("C₁") - p("B₁") - p("D₁")).len() < 1e-9);
+        // одна сторона ∥ x в π₁ — поворачивается вся фигура одним углом
+        app.set_tool(Tool::Horizontal);
+        app.handle_pick(Some(id(&app, "A₁B₁")), Some(Proj::H));
+        constraints::solve(&mut app.scene, &[]);
+        let g = app.scene.evaluate();
+        let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+        assert!((p("A₁").y - p("B₁").y).abs() < 1e-6, "A′₁B′₁ ∥ x");
+        assert!((p("C₁").y - p("D₁").y).abs() < 1e-6, "C′₁D′₁ тоже ∥ x");
+        assert!((p("A₁") + p("C₁") - p("B₁") - p("D₁")).len() < 1e-6, "по-прежнему параллелограмм");
+        let angles: Vec<f64> = app
+            .scene
+            .objects
+            .iter()
+            .filter_map(|o| match o.def {
+                Def::PointRot { angle, .. } => Some(angle),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(angles.len(), 4);
+        assert!(angles.iter().all(|a| (a - angles[0]).abs() < 1e-9) && (angles[0] - 40.0).abs() > 1.0, "{angles:?}");
+        for n in ["O", "A", "B", "C", "D"] {
+            let i = id(&app, n);
+            assert!((g[&i].as_point().unwrap() - before[&i].as_point().unwrap()).len() < 1e-6, "{n} сдвинулась");
+        }
+    }
+
+    /// Треугольник ABC (три стороны и плоскость ABC) вокруг своей вершины A:
+    /// A остаётся, B и C поворачиваются по одному разу, все объекты на общих вершинах.
+    #[test]
+    fn rotate_triangle_together() {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(70.0, 20.0, 10.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(30.0, 50.0, 45.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(15.0, 15.0, 30.0) });
+        let ab = s.add("AB".into(), Def::Segment { a, b });
+        let bc = s.add("BC".into(), Def::Segment { a: b, b: c });
+        let ca = s.add("CA".into(), Def::Segment { a: c, b: a });
+        let abc = s.add("ABC".into(), Def::Plane3P { a, b, c });
+        let n0 = s.objects.len();
+        let before = s.evaluate();
+        let mut app = DgApp { scene: s, ..Default::default() };
+        app.set_tool(Tool::Rotate);
+        app.set_cur_plane(PlaneRef::Main(Proj::V)); // ось ⊥ π₂
+        app.handle_pick(Some(a), Some(Proj::V));
+        for o in [ab, bc, ca, abc] {
+            app.handle_pick(Some(o), Some(Proj::V));
+        }
+        app.handle_pick(Some(a), Some(Proj::V)); // центр не становится объектом
+        assert_eq!(app.form.slots, vec![a, ab, bc, ca, abc]);
+        app.form.rot_angle = -65.0;
+        app.create_object();
+        assert_eq!(app.scene.objects.len(), n0 + 2 + 4, "B₁, C₁ и четыре объекта: {:?}", app.form.message);
+        assert!(!app.scene.objects.iter().any(|o| o.name == "A₁"), "центр не поворачивается");
+        let (b1, c1) = (id(&app, "B₁"), id(&app, "C₁"));
+        let def = |n: &str| app.scene.get(id(&app, n)).unwrap().def.clone();
+        assert!(matches!(def("AB₁"), Def::Segment { a: x, b: y } if x == a && y == b1));
+        assert!(matches!(def("B₁C₁"), Def::Segment { a: x, b: y } if x == b1 && y == c1));
+        assert!(matches!(def("C₁A"), Def::Segment { a: x, b: y } if x == c1 && y == a));
+        assert!(matches!(def("AB₁C₁"), Def::Plane3P { a: x, b: y, c: z } if x == a && y == b1 && z == c1));
+        let g = app.scene.evaluate();
+        let p = |i: Id| g[&i].as_point().unwrap();
+        // треугольник конгруэнтен, y (удаление от π₂) не изменились
+        let side = |x: Id, y: Id| (p(x) - p(y)).len();
+        assert!((side(a, b1) - side(a, b)).abs() < 1e-9);
+        assert!((side(b1, c1) - side(b, c)).abs() < 1e-9);
+        assert!((side(c1, a) - side(c, a)).abs() < 1e-9);
+        assert!((p(b1).y - p(b).y).abs() < 1e-9 && (p(c1).y - p(c).y).abs() < 1e-9);
+        // фронтальная проекция повёрнута на один угол для обеих вершин
+        let ang = |x: V3| (x.z - p(a).z).atan2(x.x - p(a).x);
+        let d1 = ang(p(b1)) - ang(p(b));
+        let d2 = ang(p(c1)) - ang(p(c));
+        let w = |d: f64| (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        assert!((w(d1 - d2)).abs() < 1e-9 && w(d1).abs() > 0.5);
+        assert!(g.contains_key(&id(&app, "AB₁C₁")));
+        let _ = before;
+    }
+
+    /// Угол поворота подбирается решателем по ограничениям ∥ / ⊥ / ∥ оси на повёрнутый
+    /// отрезок; исходные точки остаются на месте.
+    #[test]
+    fn rotation_angle_by_constraints() {
+        let setup = || {
+            let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+            let (a, ab) = (id(&app, "A"), id(&app, "AB"));
+            app.set_tool(Tool::Rotate);
+            app.handle_pick(Some(a), Some(Proj::H));
+            app.handle_pick(Some(ab), Some(Proj::H));
+            app.form.rot_angle = 10.0;
+            app.create_object();
+            app
+        };
+        let dir_h = |app: &DgApp, n: &str| {
+            let g = app.scene.evaluate();
+            let l = g[&id(app, n)].as_line().unwrap();
+            let (u, v) = Proj::H.uv(l.d);
+            let k = u.hypot(v);
+            (u / k, v / k)
+        };
+        let angle = |app: &DgApp| match app.scene.get(id(app, "B₁")).unwrap().def {
+            Def::PointRot { angle, .. } => angle,
+            _ => panic!(),
+        };
+        let before = Scene::demo_aux().evaluate();
+        let still = |app: &DgApp| {
+            let g = app.scene.evaluate();
+            for n in ["A", "B"] {
+                let i = id(app, n);
+                assert!((g[&i].as_point().unwrap() - before[&i].as_point().unwrap()).len() < 1e-6, "{n} сдвинулась");
+            }
+        };
+        // ∥ оси x (горизонтальность в π₁)
+        let mut app = setup();
+        let ab1 = id(&app, "AB₁");
+        app.set_tool(Tool::Horizontal);
+        app.handle_pick(Some(ab1), Some(Proj::H));
+        constraints::solve(&mut app.scene, &[]);
+        assert!(dir_h(&app, "AB₁").1.abs() < 1e-6, "{:?} {:?}", dir_h(&app, "AB₁"), app.form.message);
+        assert!((angle(&app) - 10.0).abs() > 1.0);
+        still(&app);
+        // ⊥ исходному отрезку в π₁: поворот на ±90°
+        let mut app = setup();
+        let (ab, ab1) = (id(&app, "AB"), id(&app, "AB₁"));
+        app.set_tool(Tool::Perp);
+        app.handle_pick(Some(ab1), Some(Proj::H));
+        app.handle_pick(Some(ab), Some(Proj::H));
+        constraints::solve(&mut app.scene, &[]);
+        let (d0, d1) = (dir_h(&app, "AB"), dir_h(&app, "AB₁"));
+        assert!((d0.0 * d1.0 + d0.1 * d1.1).abs() < 1e-6, "{:?}", app.form.message);
+        assert!((angle(&app).abs() - 90.0).abs() < 1e-3, "{}", angle(&app));
+        still(&app);
+        // ∥ исходному: угол 0 (или 180)
+        let mut app = setup();
+        let (ab, ab1) = (id(&app, "AB"), id(&app, "AB₁"));
+        app.set_tool(Tool::Parallel);
+        app.handle_pick(Some(ab1), Some(Proj::H));
+        app.handle_pick(Some(ab), Some(Proj::H));
+        constraints::solve(&mut app.scene, &[]);
+        let a = angle(&app).rem_euclid(180.0);
+        assert!(!(1e-3..=180.0 - 1e-3).contains(&a), "{}", angle(&app));
+        still(&app);
     }
 
     /// Меню замены плоскостей: оси всех пар смежных плоскостей, выбор делает плоскость текущей.

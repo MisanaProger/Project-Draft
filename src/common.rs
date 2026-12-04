@@ -199,6 +199,8 @@ pub struct Overlay {
     pub rubber: Option<crate::geom::V3>,
     /// Подсвеченные плоскости (меню замены плоскостей): плоскость и выбрана ли она.
     pub hl_planes: Vec<(HlPlane, bool)>,
+    /// Предпросмотр вращения: рамка плоскости вращения, центр, точка, угол (°).
+    pub rot_preview: Vec<(crate::scene::Frame, crate::geom::V3, crate::geom::V3, f64)>,
 }
 
 /// Плоскость проекций, проекции на которую подсвечиваются.

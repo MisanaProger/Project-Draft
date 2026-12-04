@@ -34,6 +34,7 @@ pub enum Icon {
     MeasPlanes,
     Undo,
     Redo,
+    Rotate,
 }
 
 /// Нарисовать иконку в квадрате `r` цветом `c` (акцент — `acc`).
@@ -212,6 +213,24 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             p.add(Shape::line(pts, st));
             line(tip, tip + vec2(-4.0 * s, -4.0 * s), st);
             line(tip, tip + vec2(4.0 * s, -4.0 * s), st);
+        }
+        Icon::Rotate => {
+            // центр вращения, дуга со стрелкой и точка на ней
+            let c0 = at(12.0, 12.0);
+            dot(c0, 1.8, c);
+            let pts: Vec<Pos2> = (0..=18)
+                .map(|i| {
+                    let a = (-20.0 + i as f32 * 14.0f32).to_radians();
+                    at(12.0 + 8.0 * a.cos(), 12.0 - 8.0 * a.sin())
+                })
+                .collect();
+            let tip = *pts.last().unwrap();
+            p.add(Shape::line(pts, st));
+            // наконечник по касательной (против часовой стрелки)
+            line(tip, tip + vec2(3.5 * s, 1.0 * s), st);
+            line(tip, tip + vec2(0.5 * s, -3.8 * s), st);
+            line(c0, at(19.5, 14.7), Stroke::new(1.0 * s, acc));
+            dot(at(19.5, 14.7), 2.4, acc);
         }
         Icon::AuxPlane => {
             // ось x12, новая ось x14 и проекции точки: A' → Aᴵⱽ
