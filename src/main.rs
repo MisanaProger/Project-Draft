@@ -5,6 +5,7 @@ mod app;
 mod common;
 mod constraints;
 mod geom;
+mod icons;
 mod scene;
 mod view2d;
 mod view3d;

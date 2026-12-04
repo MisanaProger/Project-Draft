@@ -1,5 +1,9 @@
-//! Геометрические ограничения (параллельность, перпендикулярность,
-//! принадлежность, размеры, углы) и численный решатель.
+//! Ограничения эпюра и численный решатель.
+//!
+//! Каждое ограничение относится к **конкретной проекции** (полю эпюра П₁, П₂
+//! или П₃) и связывает плоские проекции объектов: например, A₂B₂ ∥ C₂D₂,
+//! |A₁B₁| = 40, K₂ ∈ a₂, A₂B₂ горизонтальна. Пространственные объекты при этом
+//! перестраиваются так, чтобы их проекции удовлетворяли ограничениям.
 //!
 //! Неизвестные — координаты свободных точек (заданных координатами).
 //! Решатель — метод Левенберга–Марквардта с конечно-разностным якобианом:
@@ -11,75 +15,60 @@ use crate::scene::{Def, Geo, Id, Kind, Scene, fmt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// Плоскость проекций для ограничения «угол наклона».
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProjPlane {
-    P1,
-    P2,
-    P3,
-}
-
-impl ProjPlane {
-    pub fn normal(self) -> V3 {
-        match self {
-            ProjPlane::P1 => V3::Z,
-            ProjPlane::P2 => V3::Y,
-            ProjPlane::P3 => V3::X,
-        }
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            ProjPlane::P1 => "П₁",
-            ProjPlane::P2 => "П₂",
-            ProjPlane::P3 => "П₃",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CKind {
     /// Точка закреплена (не двигается решателем).
     Fix { p: Id },
-    /// Параллельность (прямые и/или плоскости).
+    /// Совпадение: проекции двух точек совпадают, либо проекция точки лежит
+    /// на проекции прямой (`a` — точка, `b` — точка или прямая).
+    Coincident { a: Id, b: Id },
+    /// Проекции прямых параллельны.
     Parallel { a: Id, b: Id },
-    /// Перпендикулярность (прямые и/или плоскости).
+    /// Проекции прямых перпендикулярны.
     Perp { a: Id, b: Id },
-    /// Принадлежность точки прямой или плоскости.
-    Incident { p: Id, obj: Id },
-    /// Расстояние от точки до точки, прямой или плоскости.
+    /// Проекция прямой (или пары точек) горизонтальна — параллельна оси поля.
+    Horizontal { a: Id, b: Option<Id> },
+    /// Проекция прямой (или пары точек) вертикальна — по линии связи.
+    Vertical { a: Id, b: Option<Id> },
+    /// Проекции двух отрезков равной длины.
+    Equal { a: Id, b: Id },
+    /// Расстояние между проекциями: точка–точка или точка–прямая.
     Distance { a: Id, b: Id, value: f64 },
-    /// Длина отрезка.
+    /// Длина проекции отрезка.
     Length { seg: Id, value: f64 },
-    /// Угол между прямыми/отрезками/плоскостями, в градусах.
+    /// Угол между проекциями двух прямых/отрезков, в градусах.
     Angle { a: Id, b: Id, value: f64 },
-    /// Угол наклона прямой (или плоскости) к плоскости проекций, в градусах.
-    AngleProj { a: Id, plane: ProjPlane, value: f64 },
 }
 
 impl CKind {
     pub fn refs(&self) -> Vec<Id> {
         match *self {
             CKind::Fix { p } => vec![p],
-            CKind::Parallel { a, b }
+            CKind::Coincident { a, b }
+            | CKind::Parallel { a, b }
             | CKind::Perp { a, b }
+            | CKind::Equal { a, b }
             | CKind::Distance { a, b, .. }
             | CKind::Angle { a, b, .. } => vec![a, b],
-            CKind::Incident { p, obj } => vec![p, obj],
+            CKind::Horizontal { a, b } | CKind::Vertical { a, b } => {
+                std::iter::once(a).chain(b).collect()
+            }
             CKind::Length { seg, .. } => vec![seg],
-            CKind::AngleProj { a, .. } => vec![a],
         }
     }
     pub fn value_mut(&mut self) -> Option<&mut f64> {
         match self {
             CKind::Distance { value, .. }
             | CKind::Length { value, .. }
-            | CKind::Angle { value, .. }
-            | CKind::AngleProj { value, .. } => Some(value),
+            | CKind::Angle { value, .. } => Some(value),
             _ => None,
         }
     }
+    pub fn value(&self) -> Option<f64> {
+        self.clone().value_mut().copied()
+    }
     pub fn is_angle(&self) -> bool {
-        matches!(self, CKind::Angle { .. } | CKind::AngleProj { .. })
+        matches!(self, CKind::Angle { .. })
     }
 }
 
@@ -87,144 +76,185 @@ impl CKind {
 pub struct Constraint {
     pub id: Id,
     pub kind: CKind,
+    /// Поле эпюра, в котором действует ограничение.
+    pub proj: Proj,
     pub enabled: bool,
 }
 
 /// Весовой масштаб: переводит угловые невязки (радианы) в «длину».
 const L: f64 = 100.0;
 
-/// Направляющий элемент объекта: прямая → направление, плоскость → нормаль.
-enum Dir {
-    Line(V3, bool), // (единичный вектор, ориентирован ли — отрезок)
-    Plane(V3),
+type P2 = (f64, f64);
+
+fn sub2(a: P2, b: P2) -> P2 {
+    (a.0 - b.0, a.1 - b.1)
+}
+fn cross2(a: P2, b: P2) -> f64 {
+    a.0 * b.1 - a.1 * b.0
+}
+fn dot2(a: P2, b: P2) -> f64 {
+    a.0 * b.0 + a.1 * b.1
+}
+fn len2(a: P2) -> f64 {
+    a.0.hypot(a.1)
+}
+fn unit2(a: P2) -> Option<P2> {
+    let l = len2(a);
+    (l > 1e-9).then(|| (a.0 / l, a.1 / l))
 }
 
-fn dir_of(g: &Geo) -> Option<Dir> {
+/// Проекция прямой/отрезка на поле: (начало, конец, направлен ли — отрезок).
+fn proj_linear(g: &Geo, pr: Proj) -> Option<(P2, P2, bool)> {
     match g {
-        Geo::Segment(a, b) => Some(Dir::Line((*b - *a).normalized(), true)),
-        Geo::Line(l) => Some(Dir::Line(l.d.normalized(), false)),
-        Geo::Plane(p, _) => Some(Dir::Plane(p.n)),
+        Geo::Segment(a, b) => Some((pr.uv(*a), pr.uv(*b), true)),
+        Geo::Line(l) => Some((pr.uv(l.p), pr.uv(l.p + l.d), false)),
         _ => None,
     }
 }
 
-fn v3(v: V3) -> Vec<f64> {
-    vec![v.x * L, v.y * L, v.z * L]
+/// Направление проекции прямой (единичное). `None` — прямая проецирующая.
+fn proj_dir(g: &Geo, pr: Proj) -> Option<(P2, bool)> {
+    let (a, b, directed) = proj_linear(g, pr)?;
+    Some((unit2(sub2(b, a))?, directed))
 }
 
-/// Угол между направлениями прямых: для отрезков 0..180°, иначе 0..90°.
-fn line_angle(a: V3, oa: bool, b: V3, ob: bool) -> f64 {
-    let c = a.cross(b).len();
-    let d = a.dot(b);
-    if oa && ob { c.atan2(d) } else { c.atan2(d.abs()) }
+fn proj_point(g: &Geo, pr: Proj) -> Option<P2> {
+    g.as_point().map(|p| pr.uv(p))
 }
 
-/// Текущее значение угла между двумя объектами (радианы).
-fn angle_between(da: &Dir, db: &Dir) -> f64 {
-    match (da, db) {
-        (Dir::Line(a, oa), Dir::Line(b, ob)) => line_angle(*a, *oa, *b, *ob),
-        (Dir::Line(a, _), Dir::Plane(n)) | (Dir::Plane(n), Dir::Line(a, _)) => {
-            a.dot(*n).abs().atan2(a.cross(*n).len())
-        }
-        (Dir::Plane(a), Dir::Plane(b)) => line_angle(*a, false, *b, false),
-    }
+/// Расстояние от проекции точки до проекции прямой (со знаком).
+fn point_line_dist(p: P2, g: &Geo, pr: Proj) -> Option<f64> {
+    let (a, b, _) = proj_linear(g, pr)?;
+    let d = unit2(sub2(b, a))?;
+    Some(cross2(sub2(p, a), d))
 }
 
-fn point_dist(p: V3, g: &Geo) -> Option<f64> {
-    Some(match g {
-        Geo::Point(q) => (p - *q).len(),
-        Geo::Plane(pl, _) => pl.signed_dist(p).abs(),
-        _ => {
-            let l = g.as_line()?;
-            (p - l.p).cross(l.d.normalized()).len()
-        }
-    })
-}
-
-/// Измеренное значение размерного ограничения (мм или градусы).
-pub fn measure(kind: &CKind, geo: &HashMap<Id, Geo>) -> Option<f64> {
+/// Измеренное значение размера в поле `pr` (мм или градусы).
+pub fn measure(kind: &CKind, pr: Proj, geo: &HashMap<Id, Geo>) -> Option<f64> {
     let g = |id: Id| geo.get(&id);
     match *kind {
         CKind::Distance { a, b, .. } => {
             let (ga, gb) = (g(a)?, g(b)?);
-            if let Some(p) = ga.as_point() {
-                point_dist(p, gb)
-            } else {
-                point_dist(gb.as_point()?, ga)
+            match (proj_point(ga, pr), proj_point(gb, pr)) {
+                (Some(p), Some(q)) => Some(len2(sub2(p, q))),
+                (Some(p), None) => point_line_dist(p, gb, pr).map(f64::abs),
+                (None, Some(q)) => point_line_dist(q, ga, pr).map(f64::abs),
+                _ => None,
             }
         }
-        CKind::Length { seg, .. } => match g(seg)? {
-            Geo::Segment(a, b) => Some((*b - *a).len()),
-            _ => None,
-        },
-        CKind::Angle { a, b, .. } => {
-            Some(angle_between(&dir_of(g(a)?)?, &dir_of(g(b)?)?).to_degrees())
+        CKind::Length { seg, .. } => {
+            let (a, b, _) = proj_linear(g(seg)?, pr)?;
+            Some(len2(sub2(b, a)))
         }
-        CKind::AngleProj { a, plane, .. } => {
-            Some(angle_between(&dir_of(g(a)?)?, &Dir::Plane(plane.normal())).to_degrees())
+        CKind::Angle { a, b, .. } => {
+            let (da, oa) = proj_dir(g(a)?, pr)?;
+            let (db, ob) = proj_dir(g(b)?, pr)?;
+            let c = cross2(da, db).abs();
+            let d = dot2(da, db);
+            Some(if oa && ob { c.atan2(d) } else { c.atan2(d.abs()) }.to_degrees())
         }
         _ => None,
     }
 }
 
 /// Невязки ограничения (в единицах длины). `None` — геометрия не определена.
-pub fn residuals(kind: &CKind, geo: &HashMap<Id, Geo>) -> Option<Vec<f64>> {
+pub fn residuals(c: &Constraint, geo: &HashMap<Id, Geo>) -> Option<Vec<f64>> {
     let g = |id: Id| geo.get(&id);
-    Some(match *kind {
+    let pr = c.proj;
+    Some(match c.kind {
         CKind::Fix { .. } => vec![],
-        CKind::Parallel { a, b } => match (dir_of(g(a)?)?, dir_of(g(b)?)?) {
-            (Dir::Line(a, _), Dir::Line(b, _)) | (Dir::Plane(a), Dir::Plane(b)) => v3(a.cross(b)),
-            (Dir::Line(d, _), Dir::Plane(n)) | (Dir::Plane(n), Dir::Line(d, _)) => {
-                vec![d.dot(n) * L]
+        CKind::Coincident { a, b } => {
+            let p = proj_point(g(a)?, pr)?;
+            let gb = g(b)?;
+            match proj_point(gb, pr) {
+                Some(q) => vec![p.0 - q.0, p.1 - q.1],
+                None => vec![point_line_dist(p, gb, pr)?],
             }
-        },
-        CKind::Perp { a, b } => match (dir_of(g(a)?)?, dir_of(g(b)?)?) {
-            (Dir::Line(a, _), Dir::Line(b, _)) | (Dir::Plane(a), Dir::Plane(b)) => {
-                vec![a.dot(b) * L]
-            }
-            (Dir::Line(d, _), Dir::Plane(n)) | (Dir::Plane(n), Dir::Line(d, _)) => v3(d.cross(n)),
-        },
-        CKind::Incident { p, obj } => {
-            let p = g(p)?.as_point()?;
-            match g(obj)? {
-                Geo::Plane(pl, _) => vec![pl.signed_dist(p)],
-                other => {
-                    let l = other.as_line()?;
-                    let r = (p - l.p).cross(l.d.normalized());
-                    vec![r.x, r.y, r.z]
+        }
+        CKind::Parallel { a, b } => {
+            let (da, _) = proj_dir(g(a)?, pr)?;
+            let (db, _) = proj_dir(g(b)?, pr)?;
+            vec![cross2(da, db) * L]
+        }
+        CKind::Perp { a, b } => {
+            let (da, _) = proj_dir(g(a)?, pr)?;
+            let (db, _) = proj_dir(g(b)?, pr)?;
+            vec![dot2(da, db) * L]
+        }
+        CKind::Horizontal { a, b } | CKind::Vertical { a, b } => {
+            let comp = |v: P2| if matches!(c.kind, CKind::Horizontal { .. }) { v.1 } else { v.0 };
+            match b {
+                Some(b) => {
+                    let (p, q) = (proj_point(g(a)?, pr)?, proj_point(g(b)?, pr)?);
+                    vec![comp(sub2(p, q))]
                 }
+                None => vec![comp(proj_dir(g(a)?, pr)?.0) * L],
             }
+        }
+        CKind::Equal { a, b } => {
+            let (a0, a1, _) = proj_linear(g(a)?, pr)?;
+            let (b0, b1, _) = proj_linear(g(b)?, pr)?;
+            vec![len2(sub2(a1, a0)) - len2(sub2(b1, b0))]
         }
         CKind::Distance { value, .. } | CKind::Length { value, .. } => {
-            vec![measure(kind, geo)? - value]
+            vec![measure(&c.kind, pr, geo)? - value]
         }
-        CKind::Angle { value, .. } | CKind::AngleProj { value, .. } => {
-            vec![(measure(kind, geo)? - value).to_radians() * L]
+        CKind::Angle { value, .. } => {
+            vec![(measure(&c.kind, pr, geo)? - value).to_radians() * L]
         }
     })
 }
 
 /// Максимальная невязка (для индикации «выполнено / нет»).
-pub fn error(kind: &CKind, geo: &HashMap<Id, Geo>) -> Option<f64> {
-    residuals(kind, geo).map(|r| r.iter().fold(0.0f64, |m, x| m.max(x.abs())))
+pub fn error(c: &Constraint, geo: &HashMap<Id, Geo>) -> Option<f64> {
+    residuals(c, geo).map(|r| r.iter().fold(0.0f64, |m, x| m.max(x.abs())))
 }
 
 pub const SATISFIED: f64 = 1e-3;
 
-/// Какие виды объектов допустимы в каждом аргументе ограничения.
-pub fn describe(kind: &CKind, scene: &Scene) -> String {
-    let n = |id: Id| scene.get(id).map(|o| o.name.clone()).unwrap_or("?".into());
-    match *kind {
-        CKind::Fix { p } => format!("{} закреплена", n(p)),
+/// Текстовое описание ограничения с обозначениями проекций (A₂B₂ ∥ C₂D₂).
+pub fn describe(c: &Constraint, scene: &Scene) -> String {
+    let i = c.proj.index();
+    let n = |id: Id| {
+        let name = scene.get(id).map(|o| o.name.clone()).unwrap_or("?".into());
+        proj_name(&name, i)
+    };
+    match c.kind {
+        CKind::Fix { p } => format!("{} закреплена", scene.get(p).map(|o| o.name.as_str()).unwrap_or("?")),
+        CKind::Coincident { a, b } => {
+            let is_point = scene.get(b).is_some_and(|o| o.def.kind() == Kind::Point);
+            format!("{} {} {}", n(a), if is_point { "≡" } else { "∈" }, n(b))
+        }
         CKind::Parallel { a, b } => format!("{} ∥ {}", n(a), n(b)),
         CKind::Perp { a, b } => format!("{} ⊥ {}", n(a), n(b)),
-        CKind::Incident { p, obj } => format!("{} ∈ {}", n(p), n(obj)),
+        CKind::Horizontal { a, b } => match b {
+            Some(b) => format!("{}{} — горизонтально", n(a), n(b)),
+            None => format!("{} — горизонтально", n(a)),
+        },
+        CKind::Vertical { a, b } => match b {
+            Some(b) => format!("{}{} — вертикально", n(a), n(b)),
+            None => format!("{} — вертикально", n(a)),
+        },
+        CKind::Equal { a, b } => format!("|{}| = |{}|", n(a), n(b)),
         CKind::Distance { a, b, value } => format!("|{}, {}| = {}", n(a), n(b), fmt(value)),
         CKind::Length { seg, value } => format!("|{}| = {}", n(seg), fmt(value)),
         CKind::Angle { a, b, value } => format!("∠({}, {}) = {}°", n(a), n(b), fmt(value)),
-        CKind::AngleProj { a, plane, value } => {
-            format!("∠({}, {}) = {}°", n(a), plane.name(), fmt(value))
-        }
+    }
+}
+
+/// Имя проекции: «A» → «A₂», «AB» → «A₂B₂» (индекс у каждой заглавной буквы
+/// имени из букв), иначе «a₂».
+pub fn proj_name(name: &str, idx: u8) -> String {
+    let s = match idx {
+        1 => '₁',
+        2 => '₂',
+        _ => '₃',
+    };
+    let caps = name.chars().count() > 1 && name.chars().all(|ch| ch.is_uppercase());
+    if caps {
+        name.chars().flat_map(|ch| [ch, s]).collect()
+    } else {
+        format!("{name}{s}")
     }
 }
 
@@ -232,42 +262,45 @@ pub fn describe(kind: &CKind, scene: &Scene) -> String {
 pub fn glyph(kind: &CKind) -> String {
     match *kind {
         CKind::Fix { .. } => "⚓".into(),
+        CKind::Coincident { .. } => "∈".into(),
         CKind::Parallel { .. } => "∥".into(),
         CKind::Perp { .. } => "⊥".into(),
-        CKind::Incident { .. } => "∈".into(),
+        CKind::Horizontal { .. } => "═".into(),
+        CKind::Vertical { .. } => "‖".into(),
+        CKind::Equal { .. } => "=".into(),
         CKind::Distance { value, .. } | CKind::Length { value, .. } => fmt(value),
         CKind::Angle { value, .. } => format!("{}°", fmt(value)),
-        CKind::AngleProj { plane, value, .. } => format!("{}° к {}", fmt(value), plane.name()),
     }
 }
 
 /// Проверка допустимости аргументов перед созданием.
 pub fn validate(kind: &CKind, scene: &Scene) -> Result<(), String> {
     let k = |id: Id| scene.get(id).map(|o| o.def.kind());
-    let dir = |id: Id| matches!(k(id), Some(Kind::Linear | Kind::Plane));
-    let ok = match *kind {
-        CKind::Fix { p } => matches!(scene.get(p).map(|o| &o.def), Some(Def::Point { .. })),
+    let pt = |id: Id| k(id) == Some(Kind::Point);
+    let lin = |id: Id| k(id) == Some(Kind::Linear);
+    let seg = |id: Id| matches!(scene.get(id).map(|o| &o.def), Some(Def::Segment { .. }));
+    let (ok, msg) = match *kind {
+        CKind::Fix { p } => (
+            matches!(scene.get(p).map(|o| &o.def), Some(Def::Point { .. })),
+            "Закрепить можно только точку, заданную координатами",
+        ),
+        CKind::Coincident { a, b } => (pt(a) && (pt(b) || lin(b)), "Нужны точка и точка/прямая"),
         CKind::Parallel { a, b } | CKind::Perp { a, b } | CKind::Angle { a, b, .. } => {
-            dir(a) && dir(b)
+            (lin(a) && lin(b), "Нужны две прямые или два отрезка")
         }
-        CKind::Incident { p, obj } => k(p) == Some(Kind::Point) && dir(obj),
-        CKind::Distance { a, b, .. } => {
-            k(a) == Some(Kind::Point) && k(b).is_some()
-                || k(b) == Some(Kind::Point) && k(a).is_some()
-        }
-        CKind::Length { seg, .. } => {
-            matches!(scene.get(seg).map(|o| &o.def), Some(Def::Segment { .. }))
-        }
-        CKind::AngleProj { a, .. } => dir(a),
+        CKind::Horizontal { a, b } | CKind::Vertical { a, b } => match b {
+            Some(b) => (pt(a) && pt(b), "Нужны прямая или две точки"),
+            None => (lin(a), "Нужны прямая или две точки"),
+        },
+        CKind::Equal { a, b } => (seg(a) && seg(b), "Нужны два отрезка"),
+        CKind::Distance { a, b, .. } => (
+            (pt(a) && (pt(b) || lin(b))) || (lin(a) && pt(b)),
+            "Размер: точка–точка или точка–прямая",
+        ),
+        CKind::Length { seg: s, .. } => (seg(s), "Длина задаётся для отрезка"),
     };
     if !ok {
-        return Err(match kind {
-            CKind::Fix { .. } => "Закрепить можно только точку, заданную координатами",
-            CKind::Length { .. } => "Длина задаётся только для отрезка",
-            CKind::Distance { .. } => "Расстояние: одна из величин должна быть точкой",
-            _ => "Неподходящие объекты для этого ограничения",
-        }
-        .into());
+        return Err(msg.into());
     }
     let r = kind.refs();
     if r.len() == 2 && r[0] == r[1] {
@@ -281,11 +314,11 @@ pub fn validate(kind: &CKind, scene: &Scene) -> Result<(), String> {
 /// или вводом): решатель старается оставить их как можно ближе к заданным,
 /// но выполнение ограничений важнее.
 pub fn solve(scene: &mut Scene, drags: &[(Id, [bool; 3])]) -> f64 {
-    let active: Vec<CKind> = scene
+    let active: Vec<Constraint> = scene
         .constraints
         .iter()
         .filter(|c| c.enabled && !matches!(c.kind, CKind::Fix { .. }))
-        .map(|c| c.kind.clone())
+        .cloned()
         .collect();
     if active.is_empty() {
         return 0.0;
@@ -301,7 +334,7 @@ pub fn solve(scene: &mut Scene, drags: &[(Id, [bool; 3])]) -> f64 {
         .collect();
 
     // свободные точки, от которых зависят объекты ограничений
-    let mut involved: HashSet<Id> = active.iter().flat_map(|k| k.refs()).collect();
+    let mut involved: HashSet<Id> = active.iter().flat_map(|c| c.kind.refs()).collect();
     for o in scene.objects.iter().rev() {
         if involved.contains(&o.id) {
             involved.extend(o.def.deps());
@@ -341,7 +374,7 @@ pub fn solve(scene: &mut Scene, drags: &[(Id, [bool; 3])]) -> f64 {
 fn lm(
     scene: &mut Scene,
     vars: &[(usize, usize)],
-    active: &[CKind],
+    active: &[Constraint],
     pulls: &[(usize, f64)],
     w: f64,
 ) -> f64 {
@@ -490,32 +523,21 @@ fn solve_linear(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Option<Vec<f64>> 
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
-/// Опорная точка для подписи ограничения на чертеже.
+/// Опорная точка (в пространстве) для подписи ограничения на эпюре.
 pub fn anchor(kind: &CKind, geo: &HashMap<Id, Geo>, bx: &Aabb) -> Option<V3> {
-    let first = kind.refs()[0];
-    let target = match kind {
-        CKind::Incident { p, .. } => *p,
-        _ => first,
-    };
+    let refs = kind.refs();
+    let target = refs[0];
     Some(match geo.get(&target)? {
-        Geo::Point(p) => *p,
+        Geo::Point(p) => match refs.get(1).and_then(|b| geo.get(b)).and_then(|g| g.as_point()) {
+            Some(q) => (*p + q) * 0.5,
+            None => *p,
+        },
         Geo::Segment(a, b) => (*a + *b) * 0.5,
         Geo::Line(l) => {
             let (a, b) = bx.clip_line(*l)?;
             a + (b - a) * 0.35
         }
-        Geo::Plane(pl, pts) => {
-            if pts.is_empty() {
-                let poly = bx.clip_plane(*pl);
-                if poly.is_empty() {
-                    return None;
-                }
-                poly.iter().fold(V3::ZERO, |s, p| s + *p) / poly.len() as f64
-            } else {
-                pts.iter().fold(V3::ZERO, |s, p| s + *p) / pts.len() as f64
-            }
-        }
-        Geo::Invalid(_) => return None,
+        _ => return None,
     })
 }
 
@@ -527,46 +549,52 @@ mod tests {
         s.add(n.into(), Def::Point { p: V3::new(x, y, z) })
     }
 
-    #[test]
-    fn parallel_and_length() {
-        let mut s = Scene::default();
-        let a = pt(&mut s, "A", 0.0, 10.0, 10.0);
-        let b = pt(&mut s, "B", 50.0, 20.0, 30.0);
-        let c = pt(&mut s, "C", 0.0, 40.0, 0.0);
-        let d = pt(&mut s, "D", 30.0, 45.0, 40.0);
-        let ab = s.add("AB".into(), Def::Segment { a, b });
-        let cd = s.add("CD".into(), Def::Segment { a: c, b: d });
-        s.add_constraint(CKind::Fix { p: a });
-        s.add_constraint(CKind::Fix { p: b });
-        s.add_constraint(CKind::Parallel { a: ab, b: cd });
-        s.add_constraint(CKind::Length { seg: cd, value: 25.0 });
-        let err = solve(&mut s, &[]);
-        assert!(err < 1e-6, "err {err}");
+    fn check(s: &Scene) -> f64 {
         let g = s.evaluate();
-        assert!((measure(&CKind::Length { seg: cd, value: 0.0 }, &g).unwrap() - 25.0).abs() < 1e-6);
-        // A и B не сдвинулись
-        assert_eq!(g[&a].as_point().unwrap(), V3::new(0.0, 10.0, 10.0));
+        s.constraints.iter().filter_map(|c| error(c, &g)).fold(0.0, f64::max)
     }
 
     #[test]
-    fn angle_perp_incident() {
+    fn frontal_projection_constraints() {
+        let mut s = Scene::default();
+        let a = pt(&mut s, "A", 80.0, 10.0, 10.0);
+        let b = pt(&mut s, "B", 30.0, 20.0, 40.0);
+        let c = pt(&mut s, "C", 70.0, 40.0, 0.0);
+        let d = pt(&mut s, "D", 20.0, 45.0, 30.0);
+        let ab = s.add("AB".into(), Def::Segment { a, b });
+        let cd = s.add("CD".into(), Def::Segment { a: c, b: d });
+        s.add_constraint(CKind::Fix { p: a }, Proj::V);
+        s.add_constraint(CKind::Fix { p: b }, Proj::V);
+        s.add_constraint(CKind::Parallel { a: ab, b: cd }, Proj::V);
+        s.add_constraint(CKind::Length { seg: cd, value: 25.0 }, Proj::V);
+        s.add_constraint(CKind::Horizontal { a: cd, b: None }, Proj::H);
+        let err = solve(&mut s, &[]);
+        assert!(err < 1e-6 && check(&s) < 1e-6, "err {err}");
+        let g = s.evaluate();
+        let (pc, pd) = (g[&c].as_point().unwrap(), g[&d].as_point().unwrap());
+        // C₁D₁ горизонтальна ⇒ y одинаковы (CD — фронталь)
+        assert!((pc.y - pd.y).abs() < 1e-6);
+        assert!(((pd.x - pc.x).hypot(pd.z - pc.z) - 25.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn angle_coincident_equal() {
         let mut s = Scene::default();
         let a = pt(&mut s, "A", 0.0, 0.0, 0.0);
-        let b = pt(&mut s, "B", 50.0, 0.0, 0.0);
+        let b = pt(&mut s, "B", 50.0, 10.0, 5.0);
         let c = pt(&mut s, "C", 10.0, 30.0, 20.0);
         let ab = s.add("a".into(), Def::Line { a, b });
-        let ac = s.add("b".into(), Def::Segment { a, b: c });
+        let ac = s.add("AC".into(), Def::Segment { a, b: c });
+        let ab2 = s.add("AB".into(), Def::Segment { a, b });
         let k = pt(&mut s, "K", 20.0, 5.0, 5.0);
-        s.add_constraint(CKind::Fix { p: a });
-        s.add_constraint(CKind::Fix { p: b });
-        s.add_constraint(CKind::Angle { a: ab, b: ac, value: 30.0 });
-        s.add_constraint(CKind::AngleProj { a: ac, plane: ProjPlane::P1, value: 0.0 });
-        s.add_constraint(CKind::Incident { p: k, obj: ab });
+        s.add_constraint(CKind::Fix { p: a }, Proj::H);
+        s.add_constraint(CKind::Fix { p: b }, Proj::H);
+        s.add_constraint(CKind::Angle { a: ab, b: ac, value: 30.0 }, Proj::H);
+        s.add_constraint(CKind::Equal { a: ac, b: ab2 }, Proj::V);
+        s.add_constraint(CKind::Coincident { a: k, b: ab }, Proj::H);
+        s.add_constraint(CKind::Coincident { a: k, b: ab }, Proj::V);
         assert!(solve(&mut s, &[]) < 1e-5);
-        let mut s2 = s.clone();
-        s2.add_constraint(CKind::Perp { a: ab, b: ac });
-        s2.constraints.retain(|c| !matches!(c.kind, CKind::Angle { .. }));
-        assert!(solve(&mut s2, &[]) < 1e-5);
+        assert!(check(&s) < 1e-5);
     }
 
     #[test]
@@ -587,5 +615,12 @@ mod tests {
         let mut s = Scene::demo_constraints();
         let err = solve(&mut s, &[]);
         assert!(err < 1e-5, "err {err}");
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(proj_name("AB", 2), "A₂B₂");
+        assert_eq!(proj_name("a", 1), "a₁");
+        assert_eq!(proj_name("K", 1), "K₁");
     }
 }

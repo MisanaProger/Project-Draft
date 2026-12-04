@@ -11,14 +11,6 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Плоскость проекций.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Proj {
-    H,
-    V,
-    W,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct View2D {
@@ -51,6 +43,8 @@ impl Default for View2D {
 pub struct Click2D {
     /// Объект под курсором.
     pub obj: Option<Id>,
+    /// Проекция объекта, по которой щёлкнули (П₁, П₂ или П₃).
+    pub obj_proj: Option<Proj>,
     /// Поле чертежа, в котором щёлкнули.
     pub proj: Proj,
     /// Координаты в этом поле (с привязкой к шагу).
@@ -81,7 +75,7 @@ fn field_at(m: &Mapper, q: Pos2, p3: bool) -> Proj {
 
 enum Hit {
     Point(Pos2, Id, Proj, bool),
-    Seg(Pos2, Pos2, Id),
+    Seg(Pos2, Pos2, Id, Proj),
 }
 
 struct Mapper {
@@ -152,7 +146,7 @@ impl View2D {
         geo: &HashMap<Id, Geo>,
         bx: &Aabb,
         st: &Settings,
-        selected: Option<Id>,
+        selected: &[Id],
         overlay: &Overlay,
     ) -> Out2D {
         let mut out = Out2D::default();
@@ -253,7 +247,7 @@ impl View2D {
         let link = Stroke::new(0.8, LINK_COLOR);
         for o in scene.objects.iter().filter(|o| o.visible) {
             let Some(g) = geo.get(&o.id) else { continue };
-            let sel = selected == Some(o.id);
+            let sel = selected.contains(&o.id);
             let col = color(o.color);
             let width = if sel { 2.8 } else { 1.6 };
             let stroke = Stroke::new(width, col);
@@ -316,7 +310,7 @@ impl View2D {
                         } else {
                             shapes.push(Shape::line_segment([qa, qb], stroke));
                         }
-                        hits.push(Hit::Seg(qa, qb, o.id));
+                        hits.push(Hit::Seg(qa, qb, o.id, *pr));
                         if st.show_labels {
                             let at = qb + (qb - qa).normalized() * -14.0;
                             let n = (qb - qa).normalized().rot90() * 8.0;
@@ -346,7 +340,7 @@ impl View2D {
                             closed.push(poly[0]);
                             shapes.push(Shape::line(closed, Stroke::new(1.2, Color32::from_gray(70))));
                             for i in 0..poly.len() {
-                                hits.push(Hit::Seg(poly[i], poly[(i + 1) % poly.len()], o.id));
+                                hits.push(Hit::Seg(poly[i], poly[(i + 1) % poly.len()], o.id, *pr));
                             }
                         }
                     }
@@ -372,7 +366,7 @@ impl View2D {
                                 ));
                             }
                             shapes.push(Shape::line_segment([qa, qb], Stroke::new(width, col)));
-                            hits.push(Hit::Seg(qa, qb, o.id));
+                            hits.push(Hit::Seg(qa, qb, o.id, pr));
                             if st.show_labels {
                                 // подпись у конца, дальнего от оси
                                 let far = if (qa - m.o).length() > (qb - m.o).length() {
@@ -442,10 +436,13 @@ impl View2D {
             painter.circle_filled(q, 5.0, SELECT_COLOR);
         }
 
-        // --- подписи ограничений (у фронтальной проекции)
+        // --- подписи ограничений — в поле своей проекции
         let mut placed = Vec::new();
         for n in &overlay.notes {
-            let q = m.map(Proj::V, n.at) + Vec2::new(10.0, 12.0);
+            if n.proj == Proj::W && !st.show_p3 {
+                continue;
+            }
+            let q = m.map(n.proj, n.at) + Vec2::new(10.0, 10.0);
             note_label(&painter, q, n, &mut placed);
         }
 
@@ -471,30 +468,32 @@ impl View2D {
             }
             best.map(|b| (b.1, b.2))
         };
-        let pick_any = |pos: Pos2| -> Option<Id> {
-            if let Some((id, _)) = pick(pos, false) {
-                return Some(id);
+        let pick_any = |pos: Pos2| -> Option<(Id, Proj)> {
+            if let Some(hit) = pick(pos, false) {
+                return Some(hit);
             }
             if overlay.placing {
                 // в режиме построения точки фон важнее плоскостей
                 let near_line = hits.iter().any(|h| {
-                    matches!(h, Hit::Seg(a, b, id) if dist_to_seg(pos, *a, *b) < 6.0
+                    matches!(h, Hit::Seg(a, b, id, _) if dist_to_seg(pos, *a, *b) < 6.0
                         && linear.contains(id))
                 });
                 if !near_line {
                     return None;
                 }
             }
-            let mut best: Option<(f32, Id)> = None;
+            let mut best: Option<(f32, Id, Proj)> = None;
             for h in &hits {
-                if let Hit::Seg(a, b, id) = h {
+                if let Hit::Seg(a, b, id, pr) = h {
                     let d = dist_to_seg(pos, *a, *b);
+                    // линейные объекты приоритетнее плоскостей
+                    let d = if linear.contains(id) { d - 1.5 } else { d };
                     if d < 6.0 && best.is_none_or(|x| d < x.0) {
-                        best = Some((d, *id));
+                        best = Some((d, *id, *pr));
                     }
                 }
             }
-            best.map(|b| b.1)
+            best.map(|b| (b.1, b.2))
         };
 
         // --- ввод
@@ -583,8 +582,10 @@ impl View2D {
                 a = (a / st.snap).round() * st.snap;
                 b = (b / st.snap).round() * st.snap;
             }
+            let hit = pick_any(pos);
             out.click = Some(Click2D {
-                obj: pick_any(pos),
+                obj: hit.map(|h| h.0),
+                obj_proj: hit.map(|h| h.1),
                 proj,
                 uv: (a, b),
                 raw: m.unmap(proj, pos),

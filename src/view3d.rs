@@ -139,8 +139,7 @@ impl View3D {
         geo: &HashMap<Id, Geo>,
         bx: &Aabb,
         st: &Settings,
-        selected: Option<Id>,
-        overlay: &Overlay,
+        selected: &[Id],
     ) -> Option<Option<Id>> {
         if self.needs_fit {
             self.fit(bx);
@@ -273,7 +272,7 @@ impl View3D {
                     cam.depth(centroid(&poly)),
                     poly,
                     color(o.color),
-                    selected == Some(o.id),
+                    selected.contains(&o.id),
                     tri,
                 ));
             }
@@ -352,7 +351,7 @@ impl View3D {
         for o in scene.objects.iter().filter(|o| o.visible) {
             let Some(g) = geo.get(&o.id) else { continue };
             let col = color(o.color);
-            let sel = selected == Some(o.id);
+            let sel = selected.contains(&o.id);
             match g {
                 Geo::Point(p) => {
                     let p = *p;
@@ -466,12 +465,6 @@ impl View3D {
         }
         painter.extend(shapes);
         painter.extend(top);
-        let mut placed = Vec::new();
-        for n in &overlay.notes {
-            if let Some(q) = cam.point(n.at) {
-                note_label(&painter, q + Vec2::new(10.0, 10.0), n, &mut placed);
-            }
-        }
 
         painter.text(
             rect.left_top() + Vec2::new(8.0, 6.0),

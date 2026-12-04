@@ -113,6 +113,8 @@ pub const BG_COLOR: Color32 = Color32::from_rgb(252, 252, 248);
 /// Подпись ограничения на чертеже.
 pub struct Note {
     pub at: crate::geom::V3,
+    /// Поле эпюра, в котором показывается подпись.
+    pub proj: crate::geom::Proj,
     pub text: String,
     pub ok: bool,
     pub selected: bool,
@@ -122,7 +124,7 @@ pub struct Note {
 #[derive(Default)]
 pub struct Overlay {
     /// Первая указанная проекция строящейся точки: (поле, координаты в поле).
-    pub pending: Option<(crate::view2d::Proj, f64, f64)>,
+    pub pending: Option<(crate::geom::Proj, f64, f64)>,
     pub notes: Vec<Note>,
     /// Подсказка-курсор: инструмент ждёт щелчка.
     pub placing: bool,

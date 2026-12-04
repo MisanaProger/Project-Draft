@@ -4,6 +4,7 @@
 //! только на уже существующие, поэтому вычисление идёт одним проходом.
 
 use crate::constraints::{CKind, Constraint};
+use crate::geom::Proj;
 use crate::geom::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -245,12 +246,13 @@ impl Scene {
             .retain(|c| !c.kind.refs().iter().any(|r| dead.contains(r)));
     }
 
-    pub fn add_constraint(&mut self, kind: CKind) -> Id {
+    pub fn add_constraint(&mut self, kind: CKind, proj: Proj) -> Id {
         let id = self.next_id;
         self.next_id += 1;
         self.constraints.push(Constraint {
             id,
             kind,
+            proj,
             enabled: true,
         });
         id
@@ -334,28 +336,33 @@ impl Scene {
 }
 
 impl Scene {
-    /// Пример с ограничениями: отрезок заданной длины и наклона, параллельный
-    /// ему отрезок, точка на прямой и перпендикуляр.
+    /// Пример с ограничениями на эпюре: горизонталь AB заданной натуральной
+    /// величины, параллельный ей отрезок CD (параллельность проекций в П₁ и П₂),
+    /// точка K ∈ AB и перпендикуляр KE (прямой угол проецируется на П₁
+    /// без искажения, так как AB — горизонталь).
     pub fn demo_constraints() -> Scene {
-        use crate::constraints::ProjPlane;
         let mut s = Scene::default();
-        let a = s.add("A".into(), Def::Point { p: V3::new(90.0, 15.0, 10.0) });
-        let b = s.add("B".into(), Def::Point { p: V3::new(40.0, 40.0, 45.0) });
+        let a = s.add("A".into(), Def::Point { p: V3::new(95.0, 15.0, 30.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(40.0, 45.0, 35.0) });
         let ab = s.add("AB".into(), Def::Segment { a, b });
-        let c = s.add("C".into(), Def::Point { p: V3::new(85.0, 50.0, 30.0) });
-        let d = s.add("D".into(), Def::Point { p: V3::new(50.0, 60.0, 50.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(90.0, 55.0, 60.0) });
+        let d = s.add("D".into(), Def::Point { p: V3::new(50.0, 70.0, 70.0) });
         let cd = s.add("CD".into(), Def::Segment { a: c, b: d });
-        let k = s.add("K".into(), Def::Point { p: V3::new(60.0, 30.0, 30.0) });
-        let e = s.add("E".into(), Def::Point { p: V3::new(70.0, 5.0, 60.0) });
+        let k = s.add("K".into(), Def::Point { p: V3::new(70.0, 30.0, 30.0) });
+        let e = s.add("E".into(), Def::Point { p: V3::new(80.0, 55.0, 5.0) });
         let ke = s.add("KE".into(), Def::Segment { a: k, b: e });
-        s.add_constraint(CKind::Fix { p: a });
-        s.add_constraint(CKind::Length { seg: ab, value: 70.0 });
-        s.add_constraint(CKind::AngleProj { a: ab, plane: ProjPlane::P1, value: 30.0 });
-        s.add_constraint(CKind::Parallel { a: ab, b: cd });
-        s.add_constraint(CKind::Length { seg: cd, value: 40.0 });
-        s.add_constraint(CKind::Incident { p: k, obj: ab });
-        s.add_constraint(CKind::Perp { a: ab, b: ke });
-        s.add_constraint(CKind::Angle { a: cd, b: ke, value: 90.0 });
+        use Proj::{H, V};
+        s.add_constraint(CKind::Fix { p: a }, V);
+        s.add_constraint(CKind::Horizontal { a: ab, b: None }, V);
+        s.add_constraint(CKind::Length { seg: ab, value: 60.0 }, H);
+        s.add_constraint(CKind::Parallel { a: ab, b: cd }, H);
+        s.add_constraint(CKind::Parallel { a: ab, b: cd }, V);
+        s.add_constraint(CKind::Length { seg: cd, value: 35.0 }, H);
+        s.add_constraint(CKind::Coincident { a: k, b: ab }, H);
+        s.add_constraint(CKind::Coincident { a: k, b: ab }, V);
+        s.add_constraint(CKind::Distance { a, b: k, value: 20.0 }, H);
+        s.add_constraint(CKind::Perp { a: ab, b: ke }, H);
+        s.add_constraint(CKind::Angle { a: ab, b: ke, value: 120.0 }, V);
         s
     }
 }

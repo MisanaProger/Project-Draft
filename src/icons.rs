@@ -1,0 +1,195 @@
+//! Векторные иконки панели инструментов (рисуются средствами egui).
+
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, vec2};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Select,
+    Point,
+    Segment,
+    Line,
+    Plane,
+    LineLine,
+    LinePlane,
+    PlanePlane,
+    Dimension,
+    Coincident,
+    Parallel,
+    Perp,
+    Horizontal,
+    Vertical,
+    Equal,
+    Fix,
+}
+
+/// Нарисовать иконку в квадрате `r` цветом `c` (акцент — `acc`).
+pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
+    let s = r.width() / 24.0;
+    let at = |x: f32, y: f32| -> Pos2 { r.min + vec2(x * s, y * s) };
+    let st = Stroke::new(1.6 * s.max(0.8), c);
+    let thin = Stroke::new(1.1 * s.max(0.8), c);
+    let dot = |q: Pos2, rad: f32, col: Color32| {
+        p.circle_filled(q, rad * s, col);
+    };
+    let line = |a: Pos2, b: Pos2, stroke: Stroke| {
+        p.line_segment([a, b], stroke);
+    };
+    let quad = |pts: [Pos2; 4], fill: Color32| {
+        p.add(Shape::convex_polygon(pts.to_vec(), fill, thin));
+    };
+    let fill = Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 70);
+
+    match icon {
+        Icon::Select => {
+            let pts = vec![
+                at(6.0, 3.0),
+                at(6.0, 19.0),
+                at(10.0, 15.0),
+                at(13.0, 21.0),
+                at(15.5, 20.0),
+                at(12.5, 14.0),
+                at(18.0, 14.0),
+            ];
+            p.add(Shape::closed_line(pts, st));
+        }
+        Icon::Point => {
+            line(at(4.0, 12.0), at(20.0, 12.0), thin);
+            line(at(12.0, 4.0), at(12.0, 20.0), thin);
+            dot(at(12.0, 12.0), 3.4, acc);
+        }
+        Icon::Segment => {
+            line(at(5.0, 18.0), at(19.0, 6.0), st);
+            dot(at(5.0, 18.0), 2.6, acc);
+            dot(at(19.0, 6.0), 2.6, acc);
+        }
+        Icon::Line => {
+            line(at(2.0, 21.0), at(22.0, 3.0), st);
+            dot(at(7.5, 16.0), 2.4, acc);
+            dot(at(16.5, 8.0), 2.4, acc);
+        }
+        Icon::Plane => {
+            quad([at(3.0, 17.0), at(9.0, 7.0), at(21.0, 7.0), at(15.0, 17.0)], fill);
+        }
+        Icon::LineLine => {
+            line(at(3.0, 18.0), at(21.0, 6.0), st);
+            line(at(3.0, 6.0), at(21.0, 18.0), st);
+            dot(at(12.0, 12.0), 2.8, acc);
+        }
+        Icon::LinePlane => {
+            quad([at(2.0, 18.0), at(7.0, 10.0), at(22.0, 10.0), at(17.0, 18.0)], fill);
+            line(at(12.0, 2.0), at(12.0, 22.0), st);
+            dot(at(12.0, 14.0), 2.6, acc);
+        }
+        Icon::PlanePlane => {
+            quad([at(2.0, 16.0), at(7.0, 9.0), at(18.0, 9.0), at(13.0, 16.0)], fill);
+            quad([at(9.0, 21.0), at(9.0, 4.0), at(15.0, 4.0), at(15.0, 21.0)], fill);
+            line(at(9.0, 12.5), at(15.0, 12.5), Stroke::new(2.2 * s, acc));
+        }
+        Icon::Dimension => {
+            line(at(4.0, 6.0), at(4.0, 18.0), thin);
+            line(at(20.0, 6.0), at(20.0, 18.0), thin);
+            line(at(4.0, 12.0), at(20.0, 12.0), st);
+            for (tip, dir) in [(at(4.0, 12.0), 1.0f32), (at(20.0, 12.0), -1.0)] {
+                p.add(Shape::convex_polygon(
+                    vec![tip, tip + vec2(4.5 * dir * s, -2.5 * s), tip + vec2(4.5 * dir * s, 2.5 * s)],
+                    c,
+                    Stroke::NONE,
+                ));
+            }
+            p.text(
+                at(12.0, 7.5),
+                egui::Align2::CENTER_CENTER,
+                "50",
+                egui::FontId::proportional(7.5 * s),
+                acc,
+            );
+        }
+        Icon::Coincident => {
+            line(at(3.0, 19.0), at(21.0, 5.0), st);
+            p.circle_stroke(at(12.0, 12.0), 4.5 * s, Stroke::new(1.4 * s, acc));
+            dot(at(12.0, 12.0), 2.2, acc);
+        }
+        Icon::Parallel => {
+            line(at(4.0, 18.0), at(14.0, 4.0), st);
+            line(at(10.0, 20.0), at(20.0, 6.0), Stroke::new(1.6 * s, acc));
+        }
+        Icon::Perp => {
+            line(at(4.0, 19.0), at(20.0, 19.0), st);
+            line(at(12.0, 4.0), at(12.0, 19.0), Stroke::new(1.6 * s, acc));
+            p.add(Shape::line(
+                vec![at(12.0, 15.0), at(16.0, 15.0), at(16.0, 19.0)],
+                thin,
+            ));
+        }
+        Icon::Horizontal => {
+            line(at(3.0, 14.0), at(21.0, 14.0), Stroke::new(1.8 * s, acc));
+            dot(at(6.0, 14.0), 2.3, c);
+            dot(at(18.0, 14.0), 2.3, c);
+            p.text(at(12.0, 7.0), egui::Align2::CENTER_CENTER, "H", egui::FontId::proportional(8.0 * s), c);
+        }
+        Icon::Vertical => {
+            line(at(12.0, 3.0), at(12.0, 21.0), Stroke::new(1.8 * s, acc));
+            dot(at(12.0, 6.0), 2.3, c);
+            dot(at(12.0, 18.0), 2.3, c);
+            p.text(at(18.0, 12.0), egui::Align2::CENTER_CENTER, "V", egui::FontId::proportional(8.0 * s), c);
+        }
+        Icon::Equal => {
+            line(at(5.0, 9.0), at(19.0, 9.0), Stroke::new(2.2 * s, acc));
+            line(at(5.0, 15.0), at(19.0, 15.0), Stroke::new(2.2 * s, acc));
+        }
+        Icon::Fix => {
+            // точка на «земле» с штриховкой
+            line(at(12.0, 6.0), at(12.0, 15.0), st);
+            dot(at(12.0, 6.0), 2.8, acc);
+            line(at(4.0, 15.0), at(20.0, 15.0), st);
+            for i in 0..5 {
+                let x = 5.0 + i as f32 * 3.5;
+                line(at(x, 15.0), at(x - 3.0, 20.0), thin);
+            }
+        }
+    }
+}
+
+/// Кнопка-иконка панели инструментов.
+pub fn button(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str) -> egui::Response {
+    let size = Vec2::splat(30.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let visuals = ui.visuals();
+    let bg = if active {
+        Color32::from_rgb(210, 228, 250)
+    } else if resp.hovered() {
+        Color32::from_gray(232)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 4.0, bg);
+    if active {
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0, Color32::from_rgb(70, 130, 210)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let c = if active {
+        Color32::from_rgb(20, 70, 150)
+    } else {
+        visuals.text_color()
+    };
+    let acc = Color32::from_rgb(33, 118, 220);
+    paint(ui.painter(), rect.shrink(4.0), icon, c, acc);
+    resp.on_hover_text(tip)
+}
+
+/// Малый значок для дерева построений.
+pub fn small(ui: &mut egui::Ui, icon: Icon) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+    paint(
+        ui.painter(),
+        rect,
+        icon,
+        ui.visuals().text_color(),
+        Color32::from_rgb(33, 118, 220),
+    );
+}
+
