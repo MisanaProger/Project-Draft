@@ -992,6 +992,29 @@ pub struct DgApp {
     /// Формат запрошенного экспорта: "dxf", "svg" или "pdf".
     #[serde(skip)]
     export_kind: &'static str,
+    /// Пошаговый просмотр построения.
+    #[serde(skip)]
+    play: Option<Play>,
+    /// Текущее задание.
+    #[serde(skip)]
+    task: Option<TaskState>,
+    #[serde(skip)]
+    tasks_win: bool,
+}
+
+/// Пошаговый просмотр: сколько шагов (видимых объектов в порядке построения) показано.
+struct Play {
+    step: usize,
+    playing: bool,
+    last: f64,
+}
+
+/// Решаемое задание: номер, исходные объекты, итог последней проверки.
+struct TaskState {
+    idx: usize,
+    given: std::collections::HashSet<Id>,
+    verdict: Option<Vec<crate::tasks::Verdict>>,
+    hint: bool,
 }
 
 impl Default for DgApp {
@@ -1016,6 +1039,9 @@ impl Default for DgApp {
             history: None,
             sheet_win: false,
             export_kind: "dxf",
+            play: None,
+            task: None,
+            tasks_win: false,
             plane_menu: None,
         }
     }
@@ -2868,6 +2894,21 @@ impl DgApp {
                     self.view3d.fit(&work_box(&g));
                 }
             });
+            ui.menu_button("Обучение", |ui| {
+                let on = self.play.is_some();
+                if ui
+                    .selectable_label(on, "Пошаговый просмотр построения")
+                    .on_hover_text("Объекты появляются по одному в порядке построения, с описанием каждого шага")
+                    .clicked()
+                {
+                    self.play = if on { None } else { Some(Play { step: 1, playing: true, last: ui.ctx().input(|i| i.time) }) };
+                    ui.close();
+                }
+                if ui.button("Задания…").clicked() {
+                    self.tasks_win = true;
+                    ui.close();
+                }
+            });
             ui.menu_button("Справка", |ui| {
                 ui.set_max_width(380.0);
                 ui.label("Эпюр: колесо — масштаб, перетаскивание фона — сдвиг, двойной щелчок — вписать.");
@@ -4618,6 +4659,192 @@ impl DgApp {
     }
 
     /// Объекты, подсвечиваемые в видах.
+    /// Шаги просмотра: видимые объекты в порядке построения.
+    fn play_steps(&self) -> Vec<Id> {
+        self.scene.objects.iter().filter(|o| o.visible).map(|o| o.id).collect()
+    }
+
+    /// Панель пошагового просмотра (над строкой состояния).
+    fn play_panel(&mut self, ui: &mut egui::Ui) {
+        let steps = self.play_steps();
+        let n = steps.len();
+        let now = ui.ctx().input(|i| i.time);
+        let Some(p) = &mut self.play else { return };
+        p.step = p.step.min(n);
+        if p.playing {
+            if now - p.last > 1.6 {
+                p.step += 1;
+                p.last = now;
+                if p.step >= n {
+                    p.step = n;
+                    p.playing = false;
+                }
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Пошаговый просмотр").strong());
+            if ui.button("⏮").on_hover_text("К началу").clicked() {
+                p.step = 0;
+                p.playing = false;
+            }
+            if ui.button("◀").on_hover_text("Шаг назад (←)").clicked() {
+                p.step = p.step.saturating_sub(1);
+                p.playing = false;
+            }
+            let lbl = if p.playing { "⏸" } else { "▶" };
+            if ui.button(lbl).on_hover_text("Воспроизведение (пробел)").clicked() {
+                if !p.playing && p.step >= n {
+                    p.step = 0;
+                }
+                p.playing = !p.playing;
+                p.last = now;
+            }
+            if ui.button("▶|").on_hover_text("Шаг вперёд (→)").clicked() {
+                p.step = (p.step + 1).min(n);
+                p.playing = false;
+            }
+            if ui.button("⏭").on_hover_text("Всё построение").clicked() {
+                p.step = n;
+                p.playing = false;
+            }
+            let mut k = p.step;
+            if ui.add(egui::Slider::new(&mut k, 0..=n).show_value(false)).changed() {
+                p.step = k;
+                p.playing = false;
+            }
+            ui.label(format!("шаг {} из {n}", p.step));
+            ui.separator();
+            let text = match p.step.checked_sub(1).and_then(|i| steps.get(i)).and_then(|id| self.scene.get(*id)) {
+                Some(o) => format!("{} — {}", o.name, self.scene.describe(&o.def)),
+                None => "исходное состояние: пустой эпюр".into(),
+            };
+            ui.label(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("✕ Закрыть").clicked() {
+                    close = true;
+                }
+            });
+        });
+        // клавиши: ← → и пробел
+        let (left, right, space) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space)));
+        if ui.ctx().memory(|m| m.focused().is_none()) {
+            if left {
+                p.step = p.step.saturating_sub(1);
+                p.playing = false;
+            }
+            if right {
+                p.step = (p.step + 1).min(n);
+                p.playing = false;
+            }
+            if space {
+                p.playing = !p.playing;
+                p.last = now;
+            }
+        }
+        if close {
+            self.play = None;
+        }
+    }
+
+    /// Объекты, ещё не показанные при пошаговом просмотре, и текущий шаг.
+    fn play_hidden(&self) -> (Vec<Id>, Option<Id>) {
+        let Some(p) = &self.play else { return (vec![], None) };
+        let steps = self.play_steps();
+        let cur = p.step.checked_sub(1).and_then(|i| steps.get(i)).copied();
+        (steps.into_iter().skip(p.step).collect(), cur)
+    }
+
+    /// Окно со списком заданий и текущим заданием.
+    fn tasks_window(&mut self, ctx: &egui::Context) {
+        use crate::tasks::TASKS;
+        if self.tasks_win {
+            let mut open = true;
+            let mut start = None;
+            egui::Window::new("Задания").open(&mut open).default_width(360.0).show(ctx, |ui| {
+                ui.label("Выберите задание: загрузятся исходные данные. Постройте ответ любыми инструментами и нажмите «Проверить».");
+                ui.separator();
+                for (i, t) in TASKS.iter().enumerate() {
+                    if ui.button(format!("{}. {}", i + 1, t.title)).on_hover_text(t.text).clicked() {
+                        start = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = start {
+                self.start_task(i);
+                open = false;
+            }
+            if !open {
+                self.tasks_win = false;
+            }
+        }
+        let Some(ts) = &self.task else { return };
+        let t = &TASKS[ts.idx];
+        let mut open = true;
+        let (mut check, mut restart, mut hint, mut next) = (false, false, false, false);
+        egui::Window::new(format!("Задание {}: {}", ts.idx + 1, t.title))
+            .open(&mut open)
+            .default_width(440.0)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 110.0))
+            .show(ctx, |ui| {
+                ui.label(RichText::new(t.text).strong());
+                if ts.hint {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Подсказка: {}", t.hint)).italics());
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    check = ui.button("✔ Проверить").clicked();
+                    hint = ui.button("Подсказка").clicked();
+                    restart = ui.button("Начать заново").on_hover_text("Удалить построения и вернуть исходные данные").clicked();
+                });
+                if let Some(v) = &ts.verdict {
+                    ui.separator();
+                    for x in v {
+                        let (mark, col) = if x.ok { ("✔", OK_COLOR) } else { ("✘", red()) };
+                        let by = x.by.as_ref().map(|b| format!(" — объект {b}")).unwrap_or_default();
+                        ui.colored_label(col, format!("{mark} {}{by}", x.what));
+                    }
+                    if v.iter().all(|x| x.ok) {
+                        ui.colored_label(OK_COLOR, RichText::new("Задание решено верно!").strong());
+                        if ts.idx + 1 < TASKS.len() {
+                            next = ui.button("Следующее задание →").clicked();
+                        }
+                    } else {
+                        ui.label("Не найдено объекта, совпадающего с ответом. Проверьте построение (допуск 1 мм).");
+                    }
+                }
+            });
+        let idx = ts.idx;
+        if check {
+            let geo = self.scene.evaluate();
+            if let Some(ts) = &mut self.task {
+                ts.verdict = Some(crate::tasks::check(t, &self.scene, &geo, &ts.given));
+            }
+        }
+        if hint && let Some(ts) = &mut self.task {
+            ts.hint = !ts.hint;
+        }
+        if restart {
+            self.start_task(idx);
+        }
+        if next {
+            self.start_task(idx + 1);
+        }
+        if !open {
+            self.task = None;
+        }
+    }
+
+    fn start_task(&mut self, i: usize) {
+        let s = (crate::tasks::TASKS[i].build)();
+        let given = s.objects.iter().map(|o| o.id).collect();
+        self.load_scene(s);
+        self.play = None;
+        self.task = Some(TaskState { idx: i, given, verdict: None, hint: false });
+    }
+
     fn highlighted(&self) -> Vec<Id> {
         let mut v: Vec<Id> = self.sel.iter().map(|s| s.0).collect();
         v.extend(self.form.slots.iter().copied());
@@ -4800,6 +5027,11 @@ impl eframe::App for DgApp {
                     }
                 });
             });
+        if self.play.is_some() {
+            egui::Panel::bottom("play")
+                .frame(egui::Frame::new().fill(gray(246)).inner_margin(egui::Margin::symmetric(8, 4)))
+                .show(ui, |ui| self.play_panel(ui));
+        }
         egui::Panel::left("tree")
             .resizable(true)
             .default_size(250.0)
@@ -4812,7 +5044,12 @@ impl eframe::App for DgApp {
         let geo = self.scene.evaluate();
         let bx = work_box(&geo);
         let overlay = self.overlay(&geo, &bx);
-        let hl = self.highlighted();
+        let (play_hidden, play_cur) = self.play_hidden();
+        let hl = match (&self.play, play_cur) {
+            (Some(_), Some(c)) => vec![c],
+            (Some(_), None) => vec![],
+            _ => self.highlighted(),
+        };
         let mut dialog_anchor = egui::Pos2::ZERO;
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -4842,6 +5079,12 @@ impl eframe::App for DgApp {
                 )
             };
             ui.painter().rect_filled(rect, 0.0, gray(180));
+            // пошаговый просмотр: ещё не построенное временно скрыто
+            for id in &play_hidden {
+                if let Some(o) = self.scene.get_mut(*id) {
+                    o.visible = false;
+                }
+            }
             let out2 = self
                 .view2d
                 .show(ui, r2d, &mut self.scene, &geo, &bx, &self.settings, &hl, &overlay);
@@ -4851,6 +5094,11 @@ impl eframe::App for DgApp {
                 .filter_map(|m| measure::eval(m, &self.scene, &geo, &bx))
                 .collect();
             let p3 = self.view3d.show(ui, r3d, &self.scene, &geo, &bx, &self.settings, &hl, &annos);
+            for id in &play_hidden {
+                if let Some(o) = self.scene.get_mut(*id) {
+                    o.visible = true;
+                }
+            }
             // разделитель — после видов, чтобы перехватывать мышь у их краёв
             let sresp = ui.interact(bar, ui.scope_id().with("view_split"), egui::Sense::drag());
             if sresp.hovered() || sresp.dragged() {
@@ -4914,6 +5162,7 @@ impl eframe::App for DgApp {
         self.rename_window(&ctx);
         self.json_window(&ctx);
         self.sheet_window(&ctx);
+        self.tasks_window(&ctx);
     }
 }
 

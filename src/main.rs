@@ -17,6 +17,7 @@ mod scene;
 mod sections;
 mod unfold;
 mod surfaces;
+mod tasks;
 mod view2d;
 mod view3d;
 mod visibility;
