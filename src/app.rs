@@ -16,7 +16,7 @@ use crate::view2d::{Click2D, View2D};
 use crate::view3d::View3D;
 use egui::{Color32, RichText};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // Инструменты
@@ -2960,6 +2960,28 @@ impl DgApp {
             }
             _ => None,
         };
+        // угол поворота, заданный ограничениями на повёрнутые объекты
+        let rot_driven: Vec<String> = match obj.def {
+            Def::PointRot { c, plane, angle, .. } => {
+                let mut dep: HashSet<Id> = HashSet::new();
+                for o in &self.scene.objects {
+                    if let Def::PointRot { c: c2, plane: p2, angle: a2, .. } = o.def
+                        && c2 == c
+                        && p2 == plane
+                        && (a2 - angle).abs() < 1e-9
+                    {
+                        dep.extend(self.scene.dependents(o.id));
+                    }
+                }
+                self.scene
+                    .constraints
+                    .iter()
+                    .filter(|k| k.enabled && k.kind.refs().iter().any(|r| dep.contains(r)))
+                    .map(|k| constraints::describe(k, &self.scene))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         let o = self.scene.get_mut(id).unwrap();
         let mut changed = false;
         // угол повёрнутой точки: (старый, новый) — меняется у всех точек того же поворота
@@ -2981,6 +3003,18 @@ impl DgApp {
                         changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(0.5))).changed();
                         ui.end_row();
                     }
+                }
+                Def::PointRot { angle, .. } if !rot_driven.is_empty() => {
+                    ui.label("Угол, °");
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(fmt(*angle)).strong());
+                        ui.label(
+                            RichText::new(format!("подбирается по ограничениям: {}", rot_driven.join("; ")))
+                                .small()
+                                .weak(),
+                        );
+                    });
+                    ui.end_row();
                 }
                 Def::PointRot { angle, .. } => {
                     ui.label("Угол, °");
@@ -3812,6 +3846,71 @@ mod tests {
         app.form.rot_angle = 30.0;
         app.create_object();
         assert!(app.scene.objects.iter().any(|o| o.name == "B₂"));
+    }
+
+    /// Угол поворота подбирается решателем по ограничениям ∥ / ⊥ / ∥ оси на повёрнутый
+    /// отрезок; исходные точки остаются на месте.
+    #[test]
+    fn rotation_angle_by_constraints() {
+        let setup = || {
+            let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+            let (a, ab) = (id(&app, "A"), id(&app, "AB"));
+            app.set_tool(Tool::Rotate);
+            app.handle_pick(Some(a), Some(Proj::H));
+            app.handle_pick(Some(ab), Some(Proj::H));
+            app.form.rot_angle = 10.0;
+            app.create_object();
+            app
+        };
+        let dir_h = |app: &DgApp, n: &str| {
+            let g = app.scene.evaluate();
+            let l = g[&id(app, n)].as_line().unwrap();
+            let (u, v) = Proj::H.uv(l.d);
+            let k = u.hypot(v);
+            (u / k, v / k)
+        };
+        let angle = |app: &DgApp| match app.scene.get(id(app, "B₁")).unwrap().def {
+            Def::PointRot { angle, .. } => angle,
+            _ => panic!(),
+        };
+        let before = Scene::demo_aux().evaluate();
+        let still = |app: &DgApp| {
+            let g = app.scene.evaluate();
+            for n in ["A", "B"] {
+                let i = id(app, n);
+                assert!((g[&i].as_point().unwrap() - before[&i].as_point().unwrap()).len() < 1e-6, "{n} сдвинулась");
+            }
+        };
+        // ∥ оси x (горизонтальность в π₁)
+        let mut app = setup();
+        let ab1 = id(&app, "AB₁");
+        app.set_tool(Tool::Horizontal);
+        app.handle_pick(Some(ab1), Some(Proj::H));
+        constraints::solve(&mut app.scene, &[]);
+        assert!(dir_h(&app, "AB₁").1.abs() < 1e-6, "{:?} {:?}", dir_h(&app, "AB₁"), app.form.message);
+        assert!((angle(&app) - 10.0).abs() > 1.0);
+        still(&app);
+        // ⊥ исходному отрезку в π₁: поворот на ±90°
+        let mut app = setup();
+        let (ab, ab1) = (id(&app, "AB"), id(&app, "AB₁"));
+        app.set_tool(Tool::Perp);
+        app.handle_pick(Some(ab1), Some(Proj::H));
+        app.handle_pick(Some(ab), Some(Proj::H));
+        constraints::solve(&mut app.scene, &[]);
+        let (d0, d1) = (dir_h(&app, "AB"), dir_h(&app, "AB₁"));
+        assert!((d0.0 * d1.0 + d0.1 * d1.1).abs() < 1e-6, "{:?}", app.form.message);
+        assert!((angle(&app).abs() - 90.0).abs() < 1e-3, "{}", angle(&app));
+        still(&app);
+        // ∥ исходному: угол 0 (или 180)
+        let mut app = setup();
+        let (ab, ab1) = (id(&app, "AB"), id(&app, "AB₁"));
+        app.set_tool(Tool::Parallel);
+        app.handle_pick(Some(ab1), Some(Proj::H));
+        app.handle_pick(Some(ab), Some(Proj::H));
+        constraints::solve(&mut app.scene, &[]);
+        let a = angle(&app).rem_euclid(180.0);
+        assert!(!(1e-3..=180.0 - 1e-3).contains(&a), "{}", angle(&app));
+        still(&app);
     }
 
     /// Меню замены плоскостей: оси всех пар смежных плоскостей, выбор делает плоскость текущей.
