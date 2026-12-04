@@ -28,6 +28,10 @@ pub struct View2D {
     pub scale: f32,
     #[serde(skip)]
     drag_point: Option<(Id, Proj)>,
+    #[serde(skip)]
+    needs_fit: bool,
+    #[serde(skip)]
+    last_p3: Option<bool>,
 }
 
 impl Default for View2D {
@@ -36,6 +40,8 @@ impl Default for View2D {
             offset: Vec2::new(150.0, 0.0),
             scale: 3.0,
             drag_point: None,
+            needs_fit: true,
+            last_p3: None,
         }
     }
 }
@@ -83,8 +89,24 @@ fn dist_to_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 impl View2D {
+    /// Запросить подгонку масштаба под сцену при следующей отрисовке.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.needs_fit = true;
+    }
+
+    fn fit(&mut self, rect: Rect, bx: &Aabb, p3: bool) {
+        let (lo, hi) = (bx.min, bx.max);
+        // экранные смещения от O в единицах длины
+        let x0 = -hi.x;
+        let x1 = (-lo.x).max(if p3 { hi.y } else { 0.0 });
+        let y0 = (-hi.z).min(lo.y);
+        let y1 = (-lo.z).max(hi.y);
+        let w = (x1 - x0).max(1.0) as f32;
+        let h = (y1 - y0).max(1.0) as f32;
+        let s = (rect.width() * 0.92 / w).min(rect.height() * 0.92 / h).clamp(0.2, 60.0);
+        self.scale = s;
+        self.offset = -Vec2::new(((x0 + x1) * 0.5) as f32, ((y0 + y1) * 0.5) as f32) * s;
+        self.needs_fit = false;
     }
 
     /// Рисует эпюр и обрабатывает ввод. Возвращает объект, по которому щёлкнули.
@@ -99,6 +121,13 @@ impl View2D {
         st: &Settings,
         selected: Option<Id>,
     ) -> Option<Option<Id>> {
+        if self.last_p3.is_some_and(|p| p != st.show_p3) {
+            self.needs_fit = true;
+        }
+        self.last_p3 = Some(st.show_p3);
+        if self.needs_fit {
+            self.fit(rect, bx, st.show_p3);
+        }
         let resp = ui.interact(rect, ui.scope_id().with("view2d"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, BG_COLOR);
@@ -278,6 +307,9 @@ impl View2D {
                                 with_alpha(col, alpha),
                                 Stroke::NONE,
                             ));
+                            let mut closed = poly.clone();
+                            closed.push(poly[0]);
+                            shapes.push(Shape::line(closed, Stroke::new(1.2, Color32::from_gray(70))));
                             for i in 0..poly.len() {
                                 hits.push(Hit::Seg(poly[i], poly[(i + 1) % poly.len()], o.id));
                             }
@@ -383,7 +415,10 @@ impl View2D {
 
         // --- ввод
         if resp.drag_started() {
-            self.drag_point = resp.interact_pointer_pos().and_then(|p| pick(p, true));
+            let origin = ui.input(|i| i.pointer.press_origin());
+            self.drag_point = origin
+                .or(resp.interact_pointer_pos())
+                .and_then(|p| pick(p, true));
         }
         if resp.dragged() {
             match self.drag_point {

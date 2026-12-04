@@ -261,7 +261,7 @@ impl DgApp {
 
         egui::Grid::new("form_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Имя");
-            ui.text_edit_singleline(&mut self.form.name);
+            ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0));
             ui.end_row();
 
             if self.form.tool == Tool::PointXYZ {
@@ -404,7 +404,7 @@ impl DgApp {
             ui.label(RichText::new("Свойства").strong());
             egui::Grid::new("props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.label("Имя");
-                ui.text_edit_singleline(&mut o.name);
+                ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(150.0));
                 ui.end_row();
                 ui.label("Задание");
                 ui.label(desc);

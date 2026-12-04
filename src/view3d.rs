@@ -258,7 +258,8 @@ impl View3D {
 
         // --- пользовательские плоскости
         let mut occluders: Vec<Occluder> = Vec::new();
-        let mut planes: Vec<(f64, Vec<V3>, Color32, bool, Option<Vec<V3>>)> = Vec::new();
+        type PlaneItem = (f64, Vec<V3>, Color32, bool, Option<Vec<V3>>);
+        let mut planes: Vec<PlaneItem> = Vec::new();
         for o in scene.objects.iter().filter(|o| o.visible) {
             if let Some(Geo::Plane(pl, pts)) = geo.get(&o.id) {
                 let poly = bx.clip_plane(*pl);

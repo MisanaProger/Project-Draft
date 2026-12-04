@@ -305,18 +305,18 @@ impl Scene {
         let d = s.add("D".into(), Def::Point { p: V3::new(85.0, 50.0, 55.0) });
         let e = s.add("E".into(), Def::Point { p: V3::new(30.0, 20.0, 5.0) });
         let de = s.add("d".into(), Def::Segment { a: d, b: e });
-        s.add("K".into(), Def::PointLP { line: de, plane: pl });
-        for (x, y) in [(a, b), (b, c), (c, a)] {
-            let id = s.add(String::new(), Def::Segment { a: x, b: y });
-            if let Some(o) = s.get_mut(id) {
-                o.color = [90, 90, 90];
-                o.name = format!(
-                    "{}{}",
-                    if x == a { "A" } else if x == b { "B" } else { "C" },
-                    if y == a { "A" } else if y == b { "B" } else { "C" }
-                );
-            }
+        // Классическое решение: через d проводим вспомогательную
+        // горизонтально-проецирующую плоскость Σ, строим линию пересечения
+        // m = α ∩ Σ, искомая точка K = d ∩ m.
+        let sigma = s.add(
+            "Σ".into(),
+            Def::PlaneProj { kind: ProjKind::Horizontal, line: de },
+        );
+        if let Some(o) = s.get_mut(sigma) {
+            o.color = [140, 140, 150];
         }
+        let m = s.add("m".into(), Def::LinePP { a: pl, b: sigma });
+        s.add("K".into(), Def::PointLL { a: de, b: m });
         s
     }
 }
