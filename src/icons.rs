@@ -29,6 +29,7 @@ pub enum Icon {
     Arc,
     Loft,
     Sweep,
+    Align,
     Ruled,
     NonRuled,
     AuxPlane,
@@ -182,6 +183,23 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             p.add(Shape::line(pts, st));
             dot(at(3.0, 12.0), 2.2, acc);
             dot(at(21.0, 12.0 - 7.0 * (std::f32::consts::TAU * 0.9).sin()), 2.2, acc);
+        }
+        Icon::Align => {
+            // наклонная плоскость (треугольник) поворачивается вокруг следа и ложится на π₁
+            line(at(2.0, 20.0), at(22.0, 20.0), thin);
+            p.add(Shape::convex_polygon(
+                vec![at(4.0, 20.0), at(14.0, 6.0), at(18.0, 20.0)],
+                c.gamma_multiply(0.25),
+                Stroke::new(1.3 * s, c),
+            ));
+            let arc: Vec<Pos2> = (0..=12)
+                .map(|k| {
+                    let a = (-55.0 + 55.0 * k as f32 / 12.0).to_radians();
+                    at(4.0 + 17.2 * a.cos(), 20.0 + 17.2 * a.sin())
+                })
+                .collect();
+            p.extend(Shape::dashed_line(&arc, Stroke::new(1.2 * s, acc), 2.0 * s, 1.5 * s));
+            dot(at(21.2, 20.0), 2.2, acc);
         }
         Icon::Arc => {
             let pts: Vec<Pos2> = (0..=20)

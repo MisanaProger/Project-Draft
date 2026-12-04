@@ -679,6 +679,82 @@ impl View2D {
                 }
             }
         }
+        // способ совмещения: ось (след или линия уровня), пути точек ⊥ оси и — для выбранной
+        // точки — построение радиуса прямоугольным треугольником
+        {
+            use crate::scene::{align_axis, proj_normal};
+            let pt = |id: Id| geo.get(&id).and_then(|x| x.as_point());
+            type AlignKey = (Id, u8, Option<Id>, bool);
+            let mut axes: HashMap<AlignKey, (Line3, Proj, Vec<f64>)> = HashMap::new();
+            let acc = Color32::from_rgb(214, 120, 30);
+            for o in scene.objects.iter().filter(|o| o.visible) {
+                let Def::PointAlign { p, plane, onto, level, flip, back, .. } = o.def else { continue };
+                if onto == Proj::W && !st.show_p3 {
+                    continue;
+                }
+                let (Some(Geo::Plane(pl, _)), Some(pp), Some(q)) = (geo.get(&plane), pt(p), pt(o.id)) else { continue };
+                let h = level.and_then(pt).map(|k| k.dot(proj_normal(onto))).unwrap_or(0.0);
+                let Ok((axis, ang)) = align_axis(*pl, onto, h, flip) else { continue };
+                let full = crate::surfaces::rotate(pp, axis, if back { -ang } else { ang });
+                // точка на плоскости и её совмещённое положение
+                let (on, al) = if back { (full, pp) } else { (pp, full) };
+                let foot = axis.p + axis.d * axis.d.dot(on - axis.p);
+                let mp = |x: V3| m.map(onto, x);
+                let ls = Stroke::new(0.9, link_color());
+                shapes.extend(Shape::dashed_line(&[mp(on), mp(foot), mp(al)], ls, 4.0, 3.0));
+                if (q - al).len() > 1e-6 && (q - on).len() > 1e-6 {
+                    // промежуточное положение
+                    top.push(Shape::circle_stroke(mp(q), 4.0, Stroke::new(1.2, acc)));
+                }
+                axes.entry((plane, onto as u8, level, flip))
+                    .or_insert((axis, onto, Vec::new()))
+                    .2
+                    .push(axis.d.dot(on - axis.p));
+                if selected.contains(&o.id) || selected.contains(&p) {
+                    // катеты: проекция радиуса и разность высот; гипотенуза — радиус вращения
+                    let e = proj_normal(onto);
+                    let dh = (on - foot).dot(e).abs();
+                    let (f2, o2, a2) = (mp(foot), mp(on), mp(al));
+                    let along = (mp(foot + axis.d) - f2).normalized();
+                    let t = o2 + along * (dh * m.s as f64) as f32;
+                    let st2 = Stroke::new(1.3, acc);
+                    shapes.push(Shape::line_segment([o2, t], st2));
+                    shapes.push(Shape::line_segment([f2, t], st2));
+                    // дуга радиуса R из конца гипотенузы до совмещённой точки
+                    let r = (t - f2).length();
+                    let (a0, a1) = ((t - f2).angle(), (a2 - f2).angle());
+                    let mut d = a1 - a0;
+                    while d > std::f32::consts::PI {
+                        d -= std::f32::consts::TAU;
+                    }
+                    while d < -std::f32::consts::PI {
+                        d += std::f32::consts::TAU;
+                    }
+                    let arc: Vec<Pos2> = (0..=24)
+                        .map(|k| {
+                            let a = a0 + d * k as f32 / 24.0;
+                            f2 + Vec2::angled(a) * r
+                        })
+                        .collect();
+                    shapes.extend(Shape::dashed_line(&arc, st2, 4.0, 3.0));
+                    // прямой угол у проекции точки
+                    let u = (f2 - o2).normalized() * 6.0;
+                    let w = along * 6.0;
+                    shapes.push(Shape::line(vec![o2 + u, o2 + u + w, o2 + w], Stroke::new(0.9, acc)));
+                    if st.show_labels {
+                        labels.push(Lbl::along(t + (f2 - t) * 0.5, f2 - t, "R".into(), font.clone(), acc));
+                        labels.push(Lbl::along(o2 + (t - o2) * 0.5, t - o2, "Δ".into(), font.clone(), acc));
+                    }
+                }
+            }
+            // оси совмещения — по одной на совмещение, с запасом за крайние точки
+            for (_, (axis, onto, ts)) in axes {
+                let (lo, hi) = ts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| (a.min(*t), b.max(*t)));
+                let pad = 15.0 + (hi - lo) * 0.1;
+                let (a, b) = (axis.p + axis.d * (lo - pad), axis.p + axis.d * (hi + pad));
+                shapes.push(Shape::line_segment([m.map(onto, a), m.map(onto, b)], Stroke::new(1.1, acc)));
+            }
+        }
         for (f, pc, pp, angle) in &overlay.rot_preview {
             shapes.extend(rot_arc(&m, f, *pc, *pp, *angle, Stroke::new(1.3, SELECT_COLOR)));
             let q = crate::scene::rotate_point(f, *pc, *pp, *angle);

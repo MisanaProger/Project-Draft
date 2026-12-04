@@ -150,6 +150,45 @@ pub enum Def {
     /// перпендикулярно плоскости проекций `plane`, на угол `angle` (в градусах,
     /// положительный — против часовой стрелки на эпюре).
     PointRot { p: Id, c: Id, plane: RotPlane, angle: f64 },
+    /// Способ совмещения: точка `p` плоскости `plane`, повёрнутая вместе с плоскостью
+    /// вокруг её следа на плоскости проекций `onto` (или, если задана точка `level`, —
+    /// вокруг линии уровня через неё: горизонтали, фронтали, профильной прямой) до
+    /// положения, параллельного `onto`. `flip` — поворот в другую сторону, `frac` — доля
+    /// поворота (1 — совмещённое положение), `back` — обратный поворот (из совмещённого
+    /// положения на плоскость).
+    PointAlign { p: Id, plane: Id, onto: Proj, level: Option<Id>, flip: bool, frac: f64, back: bool },
+}
+
+/// Нормаль к плоскости проекций (координатная ось).
+pub fn proj_normal(pr: Proj) -> V3 {
+    match pr {
+        Proj::H => V3::Z,
+        Proj::V => V3::Y,
+        Proj::W => V3::X,
+    }
+}
+
+/// Ось и угол совмещения: плоскость `pl` поворачивается вокруг прямой её пересечения
+/// с плоскостью уровня (нормаль к `onto`, координата `h`) до положения, параллельного
+/// `onto`. Угол (рад) — наименьший по модулю, `flip` — в другую сторону.
+pub fn align_axis(pl: Plane3, onto: Proj, h: f64, flip: bool) -> Result<(Line3, f64), String> {
+    let e = proj_normal(onto);
+    let u = pl.n.cross(e);
+    if u.len() < 1e-9 {
+        return Err(format!("плоскость параллельна {} — она уже в натуральную величину", onto.name()));
+    }
+    let c = pl.n.dot(e);
+    let det = 1.0 - c * c;
+    let p0 = pl.n * ((pl.d - c * h) / det) + e * ((h - c * pl.d) / det);
+    // поворот вокруг k = u/|u| переводит n в e на угол θ ∈ (0, π), в −e — на θ − π
+    let th = u.len().atan2(c);
+    let small = if th <= std::f64::consts::FRAC_PI_2 { th } else { th - std::f64::consts::PI };
+    let ang = if flip {
+        if small > 0.0 { small - std::f64::consts::PI } else { small + std::f64::consts::PI }
+    } else {
+        small
+    };
+    Ok((Line3 { p: p0, d: u.normalized() }, ang))
 }
 
 /// Плоскость проекций, перпендикулярно которой направлена ось вращения.
@@ -242,7 +281,11 @@ pub enum Kind {
 impl Def {
     pub fn kind(&self) -> Kind {
         match self {
-            Def::Point { .. } | Def::PointLL { .. } | Def::PointLP { .. } | Def::PointRot { .. } => Kind::Point,
+            Def::Point { .. }
+            | Def::PointLL { .. }
+            | Def::PointLP { .. }
+            | Def::PointRot { .. }
+            | Def::PointAlign { .. } => Kind::Point,
             Def::Segment { .. } | Def::Line { .. } | Def::LinePP { .. } => Kind::Linear,
             Def::Circle { .. }
             | Def::Circle3P { .. }
@@ -284,6 +327,7 @@ impl Def {
             Def::SurfRev { axis, genr } => vec![axis, genr],
             Def::AuxProj { parent, align, .. } => parent.into_iter().chain(align.map(|a| a.refs()).unwrap_or_default()).collect(),
             Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
+            Def::PointAlign { p, plane, level, .. } => [p, plane].into_iter().chain(level).collect(),
             Def::PointRot { p, c, plane, .. } => match plane {
                 RotPlane::Aux(a) => vec![p, c, a],
                 RotPlane::Main(_) => vec![p, c],
@@ -687,6 +731,27 @@ impl Scene {
         match *def {
             Def::Point { p } => format!("({}; {}; {})", fmt(p.x), fmt(p.y), fmt(p.z)),
             Def::PointLL { a, b } => format!("{} ∩ {}", n(a), n(b)),
+            Def::PointAlign { p, plane, onto, level, flip, frac, back } => format!(
+                "{} {} {} (плоскость {}, ось — {}){}{}",
+                n(p),
+                if back { "возвращена из совмещения с" } else { "совмещена с" },
+                onto.name(),
+                n(plane),
+                match level {
+                    Some(k) => format!(
+                        "{} через {}",
+                        match onto {
+                            Proj::H => "горизонталь",
+                            Proj::V => "фронталь",
+                            Proj::W => "профильная прямая",
+                        },
+                        n(k)
+                    ),
+                    None => "след".into(),
+                },
+                if flip { ", в другую сторону" } else { "" },
+                if frac < 1.0 { format!(", поворот на {}%", fmt(frac * 100.0)) } else { String::new() }
+            ),
             Def::PointRot { p, c, plane, angle } => format!(
                 "{} повёрнута вокруг {} ⊥ {} на {}°",
                 n(p),
@@ -980,6 +1045,19 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
             Def::PointRot { p, c, plane, angle } => {
                 let f = plane.frame(g).ok_or_else(|| Invalid("плоскость вращения не определена".into()))?;
                 Geo::Point(rotate_point(&f, point(c)?, point(p)?, angle))
+            }
+            Def::PointAlign { p, plane: pl, onto, level, flip, frac, back } => {
+                let h = match level {
+                    Some(k) => point(k)?.dot(proj_normal(onto)),
+                    None => 0.0,
+                };
+                match align_axis(plane(pl)?, onto, h, flip) {
+                    Ok((axis, ang)) => {
+                        let a = if back { -ang } else { ang } * frac;
+                        Geo::Point(sf::rotate(point(p)?, axis, a))
+                    }
+                    Err(e) => Invalid(e),
+                }
             }
             Def::PointLL { a, b } => {
                 match intersect_lines(line(a)?, line(b)?, tol.max(1e-6)) {
