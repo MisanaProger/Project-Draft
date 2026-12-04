@@ -58,6 +58,11 @@ pub struct Out2D {
     pub click: Option<Click2D>,
     /// Точка, координаты которой изменены перетаскиванием.
     pub moved: Option<(Id, Proj)>,
+    /// Прямоугольники подписей ограничений на экране.
+    pub note_rects: Vec<(Id, Rect)>,
+    /// Щелчок / двойной щелчок по подписи ограничения.
+    pub note_click: Option<Id>,
+    pub note_double: Option<Id>,
 }
 
 /// Какое поле эпюра под экранной точкой.
@@ -388,6 +393,92 @@ impl View2D {
                         }
                     }
                 }
+                Geo::Curve(pts, closed) => {
+                    for (i, pr) in projs.iter().enumerate() {
+                        let mut q: Vec<Pos2> = pts.iter().map(|p| m.map(*pr, *p)).collect();
+                        if *closed && !q.is_empty() {
+                            q.push(q[0]);
+                        }
+                        if sel {
+                            shapes.push(Shape::line(q.clone(), Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
+                        }
+                        shapes.push(Shape::line(q.clone(), stroke));
+                        for w in q.windows(2) {
+                            hits.push(Hit::Seg(w[0], w[1], o.id, *pr));
+                        }
+                        if st.show_labels && q.len() > 4 {
+                            let at = q[q.len() / 5];
+                            top.push(painter_text(
+                                ui,
+                                at + Vec2::new(6.0, -6.0),
+                                Align2::LEFT_BOTTOM,
+                                sub(&o.name, i as u8 + 1),
+                                font.clone(),
+                                col,
+                            ));
+                        }
+                    }
+                }
+                Geo::Surface(sg) => {
+                    let normals = sg.normals();
+                    for (i, pr) in projs.iter().enumerate() {
+                        let view = match pr {
+                            Proj::H => V3::Z,
+                            Proj::V => V3::Y,
+                            Proj::W => V3::X,
+                        };
+                        let mut label_at: Option<Pos2> = None;
+                        if st.show_generators {
+                            for (a, b) in sg.generators(16) {
+                                shapes.push(Shape::line_segment(
+                                    [m.map(*pr, a), m.map(*pr, b)],
+                                    Stroke::new(0.8, with_alpha(col, 110)),
+                                ));
+                            }
+                        }
+                        // очерк
+                        for (a, b) in sg.silhouette(view, &normals) {
+                            let (qa, qb) = (m.map(*pr, a), m.map(*pr, b));
+                            if sel {
+                                shapes.push(Shape::line_segment(
+                                    [qa, qb],
+                                    Stroke::new(6.0, with_alpha(SELECT_COLOR, 100)),
+                                ));
+                            }
+                            shapes.push(Shape::line_segment([qa, qb], stroke));
+                            hits.push(Hit::Seg(qa, qb, o.id, *pr));
+                            if label_at.is_none_or(|l| qa.y < l.y) {
+                                label_at = Some(qa);
+                            }
+                        }
+                        // ограничивающие линии
+                        for line in sg.boundaries() {
+                            let q: Vec<Pos2> = line.iter().map(|p| m.map(*pr, *p)).collect();
+                            if sel {
+                                shapes.push(Shape::line(q.clone(), Stroke::new(6.0, with_alpha(SELECT_COLOR, 100))));
+                            }
+                            shapes.push(Shape::line(q.clone(), stroke));
+                            for w in q.windows(2) {
+                                hits.push(Hit::Seg(w[0], w[1], o.id, *pr));
+                            }
+                            if label_at.is_none() {
+                                label_at = q.first().copied();
+                            }
+                        }
+                        if st.show_labels
+                            && let Some(at) = label_at
+                        {
+                            top.push(painter_text(
+                                ui,
+                                at + Vec2::new(8.0, -8.0),
+                                Align2::LEFT_BOTTOM,
+                                sub(&o.name, i as u8 + 1),
+                                FontId::proportional(15.0),
+                                col,
+                            ));
+                        }
+                    }
+                }
                 Geo::Invalid(_) => {}
             }
         }
@@ -443,7 +534,8 @@ impl View2D {
                 continue;
             }
             let q = m.map(n.proj, n.at) + Vec2::new(10.0, 10.0);
-            note_label(&painter, q, n, &mut placed);
+            let r = note_label(&painter, q, n, &mut placed);
+            out.note_rects.push((n.cid, r));
         }
 
         let linear: Vec<Id> = scene
@@ -573,6 +665,27 @@ impl View2D {
             Color32::from_gray(70),
         );
 
+        let note_at = |pos: Pos2| {
+            out.note_rects
+                .iter()
+                .rev()
+                .find(|(_, r)| r.contains(pos))
+                .map(|(id, _)| *id)
+        };
+        if resp.double_clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+            && let Some(cid) = note_at(pos)
+        {
+            out.note_double = Some(cid);
+            return out;
+        }
+        if resp.clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+            && let Some(cid) = note_at(pos)
+        {
+            out.note_click = Some(cid);
+            return out;
+        }
         if resp.clicked()
             && let Some(pos) = resp.interact_pointer_pos()
         {

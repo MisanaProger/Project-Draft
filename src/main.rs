@@ -7,6 +7,7 @@ mod constraints;
 mod geom;
 mod icons;
 mod scene;
+mod surfaces;
 mod view2d;
 mod view3d;
 

@@ -6,6 +6,7 @@
 use crate::constraints::{CKind, Constraint};
 use crate::geom::Proj;
 use crate::geom::*;
+use crate::surfaces::{self as sf, SurfGeo};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -74,6 +75,32 @@ pub enum Def {
     PlanePerp { p: Id, line: Id },
     /// Плоскость через точку параллельно другой плоскости.
     PlanePar { p: Id, plane: Id },
+
+    // ----- кривые
+    /// Окружность уровня: центр, плоскость окружности ∥ плоскости проекций.
+    Circle { c: Id, axis: Axis, r: f64 },
+    /// Окружность через три точки.
+    Circle3P { a: Id, b: Id, c: Id },
+    /// Кривая (сплайн) через точки.
+    Spline { pts: Vec<Id>, closed: bool },
+
+    // ----- линейчатые поверхности
+    /// Цилиндрическая: направляющая, образующая (отрезок задаёт направление и длину),
+    /// необязательно — ограничивающая плоскость.
+    SurfCyl { dir: Id, genr: Id, bound: Option<Id> },
+    /// Коническая: направляющая и вершина.
+    SurfCone { dir: Id, apex: Id },
+    /// Линейчатая с двумя направляющими (цилиндроид, косая плоскость…),
+    /// ограниченная этими направляющими.
+    SurfRuled { a: Id, b: Id },
+
+    // ----- поверхности вращения и нелинейчатые
+    /// Поверхность вращения образующей вокруг оси.
+    SurfRev { axis: Id, genr: Id },
+    /// Сфера.
+    Sphere { c: Id, r: f64 },
+    /// Тор: центр, ось ⊥ плоскости уровня, радиусы R (до центра образующей) и r.
+    Torus { c: Id, axis: Axis, big: f64, small: f64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +108,8 @@ pub enum Kind {
     Point,
     Linear,
     Plane,
+    Curve,
+    Surface,
 }
 
 impl Def {
@@ -88,12 +117,26 @@ impl Def {
         match self {
             Def::Point { .. } | Def::PointLL { .. } | Def::PointLP { .. } => Kind::Point,
             Def::Segment { .. } | Def::Line { .. } | Def::LinePP { .. } => Kind::Linear,
+            Def::Circle { .. } | Def::Circle3P { .. } | Def::Spline { .. } => Kind::Curve,
+            Def::SurfCyl { .. }
+            | Def::SurfCone { .. }
+            | Def::SurfRuled { .. }
+            | Def::SurfRev { .. }
+            | Def::Sphere { .. }
+            | Def::Torus { .. } => Kind::Surface,
             _ => Kind::Plane,
         }
     }
 
     pub fn deps(&self) -> Vec<Id> {
         match *self {
+            Def::Circle { c, .. } | Def::Sphere { c, .. } | Def::Torus { c, .. } => vec![c],
+            Def::Circle3P { a, b, c } => vec![a, b, c],
+            Def::Spline { ref pts, .. } => pts.clone(),
+            Def::SurfCyl { dir, genr, bound } => std::iter::once(dir).chain([genr]).chain(bound).collect(),
+            Def::SurfCone { dir, apex } => vec![dir, apex],
+            Def::SurfRuled { a, b } => vec![a, b],
+            Def::SurfRev { axis, genr } => vec![axis, genr],
             Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
             Def::PointLL { a, b }
             | Def::Segment { a, b }
@@ -126,6 +169,9 @@ pub enum Geo {
     Line(Line3),
     /// Плоскость + опорные точки (например, треугольник ABC), если есть.
     Plane(Plane3, Vec<V3>),
+    /// Кривая: ломаная (плотная дискретизация) и признак замкнутости.
+    Curve(Vec<V3>, bool),
+    Surface(Box<SurfGeo>),
     Invalid(String),
 }
 
@@ -140,6 +186,14 @@ impl Geo {
     pub fn as_point(&self) -> Option<V3> {
         match *self {
             Geo::Point(p) => Some(p),
+            _ => None,
+        }
+    }
+    /// Линия как ломаная: отрезок или кривая (для направляющих поверхностей).
+    pub fn as_path(&self) -> Option<(Vec<V3>, bool)> {
+        match self {
+            Geo::Segment(a, b) => Some((vec![*a, *b], false)),
+            Geo::Curve(p, c) => Some((p.clone(), *c)),
             _ => None,
         }
     }
@@ -193,6 +247,14 @@ impl Scene {
                 .map(|c| c.to_string())
                 .collect(),
             Kind::Plane => PLANE_NAMES.iter().map(|s| s.to_string()).collect(),
+            Kind::Curve => ["k", "l", "n", "q", "r", "s", "t", "u", "v", "w"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         };
         for round in 0.. {
             for c in &candidates {
@@ -306,6 +368,31 @@ impl Scene {
             Def::PlaneProj { kind, line } => format!("{} ∋ {}", kind.title(), n(line)),
             Def::PlanePerp { p, line } => format!("∋ {}, ⊥ {}", n(p), n(line)),
             Def::PlanePar { p, plane } => format!("∋ {}, ∥ {}", n(p), n(plane)),
+            Def::Circle { c, axis, r } => {
+                let lvl = match axis {
+                    Axis::Z => "∥ П₁",
+                    Axis::Y => "∥ П₂",
+                    Axis::X => "∥ П₃",
+                };
+                format!("окружность ({}, R = {}) {lvl}", n(c), fmt(r))
+            }
+            Def::Circle3P { a, b, c } => format!("окружность ({}, {}, {})", n(a), n(b), n(c)),
+            Def::Spline { ref pts, closed } => format!(
+                "кривая ({}){}",
+                pts.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "),
+                if closed { ", замкнутая" } else { "" }
+            ),
+            Def::SurfCyl { dir, genr, bound } => match bound {
+                Some(b) => format!("цилиндрическая: {}, ∥ {}, до {}", n(dir), n(genr), n(b)),
+                None => format!("цилиндрическая: {}, образующая {}", n(dir), n(genr)),
+            },
+            Def::SurfCone { dir, apex } => format!("коническая: {}, вершина {}", n(dir), n(apex)),
+            Def::SurfRuled { a, b } => format!("линейчатая: {} – {}", n(a), n(b)),
+            Def::SurfRev { axis, genr } => format!("вращения: ось {}, образующая {}", n(axis), n(genr)),
+            Def::Sphere { c, r } => format!("сфера ({}, R = {})", n(c), fmt(r)),
+            Def::Torus { c, big, small, .. } => {
+                format!("тор ({}, R = {}, r = {})", n(c), fmt(big), fmt(small))
+            }
         }
     }
 
@@ -367,6 +454,42 @@ impl Scene {
     }
 }
 
+impl Scene {
+    /// Пример с поверхностями: наклонный цилиндр, ограниченный плоскостью
+    /// общего положения, конус и сфера.
+    pub fn demo_surfaces() -> Scene {
+        let mut s = Scene::default();
+        let o1 = s.add("O₁".into(), Def::Point { p: V3::new(105.0, 40.0, 0.0) });
+        let k1 = s.add("k₁".into(), Def::Circle { c: o1, axis: Axis::Z, r: 18.0 });
+        let g1 = s.add("G".into(), Def::Point { p: V3::new(130.0, 20.0, 5.0) });
+        let g2 = s.add("H".into(), Def::Point { p: V3::new(115.0, 30.0, 50.0) });
+        let g = s.add("g".into(), Def::Segment { a: g1, b: g2 });
+        let a = s.add("A".into(), Def::Point { p: V3::new(140.0, 10.0, 60.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(70.0, 20.0, 40.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(110.0, 80.0, 45.0) });
+        let pl = s.add("β".into(), Def::Plane3P { a, b, c });
+        if let Some(o) = s.get_mut(pl) {
+            o.color = [150, 150, 160];
+        }
+        s.add("Φ".into(), Def::SurfCyl { dir: k1, genr: g, bound: Some(pl) });
+        let o2 = s.add("O₂".into(), Def::Point { p: V3::new(45.0, 40.0, 0.0) });
+        let k2 = s.add("k₂".into(), Def::Circle { c: o2, axis: Axis::Z, r: 20.0 });
+        let sp = s.add("S".into(), Def::Point { p: V3::new(40.0, 35.0, 60.0) });
+        s.add("Λ".into(), Def::SurfCone { dir: k2, apex: sp });
+        let o3 = s.add("O₃".into(), Def::Point { p: V3::new(-5.0, 35.0, 25.0) });
+        s.add("Σ".into(), Def::Sphere { c: o3, r: 20.0 });
+        s
+    }
+}
+
+pub fn axis_vec(a: Axis) -> V3 {
+    match a {
+        Axis::X => V3::X,
+        Axis::Y => V3::Y,
+        Axis::Z => V3::Z,
+    }
+}
+
 pub fn fmt(v: f64) -> String {
     let r = (v * 100.0).round() / 100.0;
     if (r - r.round()).abs() < 1e-9 {
@@ -389,6 +512,11 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
             .and_then(|x| x.as_line())
             .filter(|l| l.d.len() > EPS)
             .ok_or_else(|| Invalid(format!("прямая {} не определена", name(id))))
+    };
+    let path = |id: Id| -> Result<(Vec<V3>, bool), Geo> {
+        g.get(&id)
+            .and_then(|x| x.as_path())
+            .ok_or_else(|| Invalid(format!("линия {} не определена (нужен отрезок или кривая)", name(id))))
     };
     let plane = |id: Id| -> Result<Plane3, Geo> {
         g.get(&id)
@@ -488,6 +616,76 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 let (p, pl) = (point(p)?, plane(pl)?);
                 Geo::Plane(Plane3::from_point_normal(p, pl.n).unwrap(), vec![])
             }
+            Def::Circle { c, axis, r } => {
+                if r <= 0.0 {
+                    return Err(Invalid("радиус должен быть положительным".into()));
+                }
+                Geo::Curve(sf::circle(point(c)?, axis_vec(axis), r, 96), true)
+            }
+            Def::Circle3P { a, b, c } => {
+                match sf::circle_3p(point(a)?, point(b)?, point(c)?, 96) {
+                    Some(p) => Geo::Curve(p, true),
+                    None => Invalid("точки лежат на одной прямой".into()),
+                }
+            }
+            Def::Spline { ref pts, closed } => {
+                let p: Vec<V3> = pts.iter().map(|id| point(*id)).collect::<Result<_, _>>()?;
+                if p.len() < 2 || (closed && p.len() < 3) {
+                    return Err(Invalid("мало точек".into()));
+                }
+                Geo::Curve(sf::spline(&p, closed, 16), closed)
+            }
+            Def::SurfCyl { dir, genr, bound } => {
+                let (d, closed) = path(dir)?;
+                let d = sf::resample(&d, closed, sf::NU);
+                let v = match g.get(&genr) {
+                    Some(Geo::Segment(a, b)) => *b - *a,
+                    Some(Geo::Line(l)) if bound.is_some() => l.d,
+                    _ => return Err(Invalid("образующая — отрезок (или прямая при ограничивающей плоскости)".into())),
+                };
+                match bound {
+                    Some(b) => match sf::cylinder_to_plane(&d, closed, v, plane(b)?) {
+                        Some(s) => Geo::Surface(Box::new(s)),
+                        None => Invalid("образующая параллельна ограничивающей плоскости".into()),
+                    },
+                    None => Geo::Surface(Box::new(sf::cylinder(&d, closed, v))),
+                }
+            }
+            Def::SurfCone { dir, apex } => {
+                let (d, closed) = path(dir)?;
+                let d = sf::resample(&d, closed, sf::NU);
+                Geo::Surface(Box::new(sf::cone(&d, closed, point(apex)?)))
+            }
+            Def::SurfRuled { a, b } => {
+                let (pa, ca) = path(a)?;
+                let (pb, cb) = path(b)?;
+                let closed = ca && cb;
+                let pa = sf::resample(&pa, closed, sf::NU);
+                let pb = sf::resample(&pb, closed, sf::NU);
+                Geo::Surface(Box::new(sf::ruled(&pa, &pb, closed)))
+            }
+            Def::SurfRev { axis, genr } => {
+                let ax = line(axis)?;
+                let (p, closed) = path(genr)?;
+                let is_seg = matches!(g.get(&genr), Some(Geo::Segment(..)));
+                let mut p = sf::resample(&p, closed, sf::NV * 2);
+                if closed {
+                    p.push(p[0]);
+                }
+                Geo::Surface(Box::new(sf::revolution(&p, ax, is_seg)))
+            }
+            Def::Sphere { c, r } => {
+                if r <= 0.0 {
+                    return Err(Invalid("радиус должен быть положительным".into()));
+                }
+                Geo::Surface(Box::new(sf::sphere(point(c)?, r)))
+            }
+            Def::Torus { c, axis, big, small } => {
+                if big <= 0.0 || small <= 0.0 {
+                    return Err(Invalid("радиусы должны быть положительными".into()));
+                }
+                Geo::Surface(Box::new(sf::torus(point(c)?, axis_vec(axis), big, small)))
+            }
         })
     })();
     match r {
@@ -497,6 +695,15 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn demo_surfaces_valid() {
+        let s = Scene::demo_surfaces();
+        let g = s.evaluate();
+        for o in &s.objects {
+            assert!(!matches!(g.get(&o.id), Some(Geo::Invalid(_))), "{} invalid: {:?}", o.name, g.get(&o.id).map(|g| matches!(g, Geo::Invalid(_))));
+        }
+    }
+
     use super::*;
 
     #[test]

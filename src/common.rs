@@ -27,6 +27,8 @@ pub struct Settings {
     pub show_hidden: bool,
     /// Значки ограничений на чертеже.
     pub show_constraints: bool,
+    /// Образующие линейчатых поверхностей.
+    pub show_generators: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             snap: 1.0,
             show_hidden: true,
             show_constraints: true,
+            show_generators: true,
         }
     }
 }
@@ -65,6 +68,8 @@ pub fn work_box(geo: &HashMap<Id, Geo>) -> Aabb {
                 add(*b);
             }
             Geo::Plane(_, pts) => pts.iter().for_each(|p| add(*p)),
+            Geo::Curve(pts, _) => pts.iter().for_each(|p| add(*p)),
+            Geo::Surface(sg) => sg.points().for_each(|p| add(*p)),
             _ => {}
         }
     }
@@ -112,6 +117,8 @@ pub const BG_COLOR: Color32 = Color32::from_rgb(252, 252, 248);
 
 /// Подпись ограничения на чертеже.
 pub struct Note {
+    /// Ограничение, к которому относится подпись.
+    pub cid: crate::scene::Id,
     pub at: crate::geom::V3,
     /// Поле эпюра, в котором показывается подпись.
     pub proj: crate::geom::Proj,
@@ -140,7 +147,7 @@ pub fn note_label(
     pos: egui::Pos2,
     n: &Note,
     placed: &mut Vec<egui::Rect>,
-) {
+) -> egui::Rect {
     let col = if n.ok { OK_COLOR } else { BAD_COLOR };
     let galley = painter.layout_no_wrap(n.text.clone(), egui::FontId::proportional(12.0), col);
     let mut pos = pos;
@@ -164,4 +171,5 @@ pub fn note_label(
     painter.rect_filled(rect, 3.0, fill);
     painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, col), egui::StrokeKind::Inside);
     painter.galley(pos, galley, col);
+    rect
 }

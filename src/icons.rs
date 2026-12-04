@@ -20,6 +20,11 @@ pub enum Icon {
     Vertical,
     Equal,
     Fix,
+    Plane3,
+    Circle,
+    Spline,
+    Ruled,
+    NonRuled,
 }
 
 /// Нарисовать иконку в квадрате `r` цветом `c` (акцент — `acc`).
@@ -136,6 +141,53 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
         Icon::Equal => {
             line(at(5.0, 9.0), at(19.0, 9.0), Stroke::new(2.2 * s, acc));
             line(at(5.0, 15.0), at(19.0, 15.0), Stroke::new(2.2 * s, acc));
+        }
+        Icon::Plane3 => {
+            p.add(Shape::convex_polygon(
+                vec![at(4.0, 19.0), at(12.0, 4.0), at(20.0, 16.0)],
+                fill,
+                thin,
+            ));
+            dot(at(4.0, 19.0), 2.4, acc);
+            dot(at(12.0, 4.0), 2.4, acc);
+            dot(at(20.0, 16.0), 2.4, acc);
+        }
+        Icon::Circle => {
+            p.circle_stroke(at(12.0, 12.0), 8.0 * s, st);
+            dot(at(12.0, 12.0), 1.8, acc);
+            line(at(12.0, 12.0), at(18.0, 7.0), thin);
+        }
+        Icon::Spline => {
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|k| {
+                    let t = k as f32 / 20.0;
+                    at(3.0 + 18.0 * t, 12.0 - 7.0 * (t * std::f32::consts::TAU * 0.9).sin())
+                })
+                .collect();
+            p.add(Shape::line(pts, st));
+            dot(at(3.0, 12.0), 2.2, acc);
+            dot(at(21.0, 12.0 - 7.0 * (std::f32::consts::TAU * 0.9).sin()), 2.2, acc);
+        }
+        Icon::Ruled => {
+            // две направляющие и образующие между ними
+            let top: Vec<Pos2> = (0..=10).map(|k| at(3.0 + k as f32 * 1.8, 5.0 + ((k as f32) * 0.6).sin() * 2.0)).collect();
+            let bot: Vec<Pos2> = (0..=10).map(|k| at(3.0 + k as f32 * 1.8, 19.0 - ((k as f32) * 0.5).cos() * 1.5)).collect();
+            for k in (0..=10).step_by(2) {
+                line(top[k], bot[k], Stroke::new(1.0 * s, acc));
+            }
+            p.add(Shape::line(top, st));
+            p.add(Shape::line(bot, st));
+        }
+        Icon::NonRuled => {
+            p.circle_filled(at(12.0, 12.0), 9.0 * s, fill);
+            p.circle_stroke(at(12.0, 12.0), 9.0 * s, st);
+            let eq: Vec<Pos2> = (0..=24)
+                .map(|k| {
+                    let a = k as f32 / 24.0 * std::f32::consts::TAU;
+                    at(12.0 + 9.0 * a.cos(), 12.0 + 3.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(eq, Stroke::new(1.0 * s, acc)));
         }
         Icon::Fix => {
             // точка на «земле» с штриховкой

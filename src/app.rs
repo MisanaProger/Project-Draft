@@ -27,7 +27,12 @@ enum Tool {
     Point,
     Segment,
     Line,
+    Plane3,
     Plane,
+    Circle,
+    Spline,
+    Ruled,
+    NonRuled,
     PointLL,
     PointLP,
     LinePP,
@@ -43,9 +48,11 @@ enum Tool {
 
 impl Tool {
     /// Группы панели инструментов (разделяются чертой, как в Onshape).
-    const GROUPS: [&'static [Tool]; 4] = [
+    const GROUPS: [&'static [Tool]; 6] = [
         &[Tool::Select],
-        &[Tool::Point, Tool::Segment, Tool::Line, Tool::Plane],
+        &[Tool::Point, Tool::Segment, Tool::Line, Tool::Plane3, Tool::Plane],
+        &[Tool::Circle, Tool::Spline],
+        &[Tool::Ruled, Tool::NonRuled],
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
         &[
             Tool::Dimension,
@@ -66,6 +73,11 @@ impl Tool {
             Tool::Segment => Icon::Segment,
             Tool::Line => Icon::Line,
             Tool::Plane => Icon::Plane,
+            Tool::Plane3 => Icon::Plane3,
+            Tool::Circle => Icon::Circle,
+            Tool::Spline => Icon::Spline,
+            Tool::Ruled => Icon::Ruled,
+            Tool::NonRuled => Icon::NonRuled,
             Tool::PointLL => Icon::LineLine,
             Tool::PointLP => Icon::LinePlane,
             Tool::LinePP => Icon::PlanePlane,
@@ -87,6 +99,11 @@ impl Tool {
             Tool::Segment => "Отрезок",
             Tool::Line => "Прямая",
             Tool::Plane => "Плоскость",
+            Tool::Plane3 => "Плоскость по 3 точкам",
+            Tool::Circle => "Окружность",
+            Tool::Spline => "Кривая по точкам",
+            Tool::Ruled => "Линейчатая поверхность",
+            Tool::NonRuled => "Поверхность вращения / нелинейчатая",
             Tool::PointLL => "Пересечение прямых",
             Tool::PointLP => "Пересечение прямой и плоскости",
             Tool::LinePP => "Пересечение плоскостей",
@@ -108,7 +125,14 @@ impl Tool {
                             Щелчок по проекции прямой — точка на прямой.",
             Tool::Segment => "Отрезок по двум точкам",
             Tool::Line => "Прямая через две точки",
-            Tool::Plane => "Плоскость: по трём точкам, через прямую, уровня, проецирующая…",
+            Tool::Plane => "Плоскость: через прямую, уровня, проецирующая, ⊥ прямой, ∥ плоскости…",
+            Tool::Plane3 => "Плоскость по трём точкам: щёлкните три точки",
+            Tool::Circle => "Окружность уровня (центр, радиус) или через три точки",
+            Tool::Spline => "Кривая через точки: щёлкайте точки по порядку; ✔ или Enter — готово, \
+                             щелчок по первой точке — замкнуть",
+            Tool::Ruled => "Линейчатая поверхность: цилиндрическая, коническая, с двумя направляющими \
+                            (цилиндроид, косая плоскость); ограничивается направляющими или плоскостью",
+            Tool::NonRuled => "Поверхность вращения (ось + образующая), сфера, тор",
             Tool::PointLL => "Точка пересечения двух прямых",
             Tool::PointLP => "Точка пересечения прямой и плоскости",
             Tool::LinePP => "Линия пересечения двух плоскостей",
@@ -125,13 +149,15 @@ impl Tool {
     }
 
     fn is_constraint(self) -> bool {
-        Tool::GROUPS[3].contains(&self)
+        Tool::GROUPS[5].contains(&self)
     }
 
     fn result_kind(self) -> Kind {
         match self {
             Tool::Segment | Tool::Line | Tool::LinePP => Kind::Linear,
-            Tool::Plane => Kind::Plane,
+            Tool::Plane | Tool::Plane3 => Kind::Plane,
+            Tool::Circle | Tool::Spline => Kind::Curve,
+            Tool::Ruled | Tool::NonRuled => Kind::Surface,
             _ => Kind::Point,
         }
     }
@@ -172,7 +198,60 @@ impl PlaneMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum CircleMode {
+    #[default]
+    Level,
+    ThreePoints,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum RuledMode {
+    #[default]
+    Cylinder,
+    CylinderToPlane,
+    Cone,
+    TwoDirectrices,
+}
+
+impl RuledMode {
+    const ALL: [RuledMode; 4] = [
+        RuledMode::Cylinder,
+        RuledMode::CylinderToPlane,
+        RuledMode::Cone,
+        RuledMode::TwoDirectrices,
+    ];
+    fn title(self) -> &'static str {
+        match self {
+            RuledMode::Cylinder => "цилиндрическая (направляющая + образующая)",
+            RuledMode::CylinderToPlane => "цилиндрическая до плоскости",
+            RuledMode::Cone => "коническая (направляющая + вершина)",
+            RuledMode::TwoDirectrices => "с двумя направляющими (цилиндроид, косая пл.)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum SurfMode {
+    #[default]
+    Revolution,
+    Sphere,
+    Torus,
+}
+
+impl SurfMode {
+    const ALL: [SurfMode; 3] = [SurfMode::Revolution, SurfMode::Sphere, SurfMode::Torus];
+    fn title(self) -> &'static str {
+        match self {
+            SurfMode::Revolution => "вращения (ось + образующая)",
+            SurfMode::Sphere => "сфера",
+            SurfMode::Torus => "тор",
+        }
+    }
+}
+
 const P: &[Kind] = &[Kind::Point];
+const DIRX: &[Kind] = &[Kind::Linear, Kind::Curve];
 const LN: &[Kind] = &[Kind::Linear];
 const PL: &[Kind] = &[Kind::Plane];
 
@@ -189,6 +268,11 @@ enum Step {
 struct Form {
     tool: Tool,
     plane_mode: PlaneMode,
+    circle_mode: CircleMode,
+    ruled_mode: RuledMode,
+    surf_mode: SurfMode,
+    radius: f64,
+    small: f64,
     name: String,
     xyz: [f64; 3],
     /// Выбранные объекты (для построений — по слотам, для ограничений — по порядку).
@@ -203,6 +287,8 @@ struct Form {
     /// Последнее созданное размерное ограничение (его значение правится в диалоге).
     last_dim: Option<Id>,
     message: Option<(bool, String)>,
+    /// Замкнуть строящуюся кривую.
+    spline_closed: bool,
 }
 
 impl Form {
@@ -212,6 +298,25 @@ impl Form {
             Tool::PointLP => vec![("Прямая", LN), ("Плоскость", PL)],
             Tool::Segment | Tool::Line => vec![("Точка 1", P), ("Точка 2", P)],
             Tool::LinePP => vec![("Плоскость 1", PL), ("Плоскость 2", PL)],
+            Tool::Plane3 => vec![("Точка 1", P), ("Точка 2", P), ("Точка 3", P)],
+            Tool::Circle => match self.circle_mode {
+                CircleMode::Level => vec![("Центр", P)],
+                CircleMode::ThreePoints => vec![("Точка 1", P), ("Точка 2", P), ("Точка 3", P)],
+            },
+            Tool::Ruled => match self.ruled_mode {
+                RuledMode::Cylinder => vec![("Направляющая", DIRX), ("Образующая (отрезок)", LN)],
+                RuledMode::CylinderToPlane => vec![
+                    ("Направляющая", DIRX),
+                    ("Направление образующих", LN),
+                    ("Ограничивающая плоскость", PL),
+                ],
+                RuledMode::Cone => vec![("Направляющая", DIRX), ("Вершина", P)],
+                RuledMode::TwoDirectrices => vec![("Направляющая 1", DIRX), ("Направляющая 2", DIRX)],
+            },
+            Tool::NonRuled => match self.surf_mode {
+                SurfMode::Revolution => vec![("Ось вращения", LN), ("Образующая", DIRX)],
+                SurfMode::Sphere | SurfMode::Torus => vec![("Центр", P)],
+            },
             Tool::Plane => match self.plane_mode {
                 PlaneMode::ThreePoints => vec![("Точка 1", P), ("Точка 2", P), ("Точка 3", P)],
                 PlaneMode::PointLine => vec![("Точка", P), ("Прямая", LN)],
@@ -237,6 +342,9 @@ impl Form {
 
     fn build_object(&self) -> Result<Def, String> {
         let spec = self.slot_spec();
+        if self.tool == Tool::Spline && self.slots.len() < 2 {
+            return Err("Укажите хотя бы две точки".into());
+        }
         if self.slots.len() < spec.len() {
             return Err(format!("Укажите: {}", spec[self.slots.len()].0.to_lowercase()));
         }
@@ -249,6 +357,34 @@ impl Form {
             Tool::Segment => Def::Segment { a: ids[0], b: ids[1] },
             Tool::Line => Def::Line { a: ids[0], b: ids[1] },
             Tool::LinePP => Def::LinePP { a: ids[0], b: ids[1] },
+            Tool::Plane3 => Def::Plane3P { a: ids[0], b: ids[1], c: ids[2] },
+            Tool::Circle => match self.circle_mode {
+                CircleMode::Level => Def::Circle {
+                    c: ids[0],
+                    axis: self.axis.unwrap_or(Axis::Z),
+                    r: self.radius,
+                },
+                CircleMode::ThreePoints => Def::Circle3P { a: ids[0], b: ids[1], c: ids[2] },
+            },
+            Tool::Spline => Def::Spline { pts: ids.clone(), closed: false },
+            Tool::Ruled => match self.ruled_mode {
+                RuledMode::Cylinder => Def::SurfCyl { dir: ids[0], genr: ids[1], bound: None },
+                RuledMode::CylinderToPlane => {
+                    Def::SurfCyl { dir: ids[0], genr: ids[1], bound: Some(ids[2]) }
+                }
+                RuledMode::Cone => Def::SurfCone { dir: ids[0], apex: ids[1] },
+                RuledMode::TwoDirectrices => Def::SurfRuled { a: ids[0], b: ids[1] },
+            },
+            Tool::NonRuled => match self.surf_mode {
+                SurfMode::Revolution => Def::SurfRev { axis: ids[0], genr: ids[1] },
+                SurfMode::Sphere => Def::Sphere { c: ids[0], r: self.radius },
+                SurfMode::Torus => Def::Torus {
+                    c: ids[0],
+                    axis: self.axis.unwrap_or(Axis::Z),
+                    big: self.radius,
+                    small: self.small,
+                },
+            },
             Tool::Plane => match self.plane_mode {
                 PlaneMode::ThreePoints => Def::Plane3P { a: ids[0], b: ids[1], c: ids[2] },
                 PlaneMode::PointLine => Def::PlanePL { p: ids[0], line: ids[1] },
@@ -280,8 +416,8 @@ impl Form {
                 Some((*id, o.def.kind(), matches!(o.def, Def::Segment { .. })))
             })
             .collect();
-        if k.iter().any(|x| x.1 == Plane) {
-            return Step::Err("Ограничения на эпюре задаются для точек и прямых".into());
+        if k.iter().any(|x| x.1 != Point && x.1 != Linear) {
+            return Step::Err("Ограничения на эпюре задаются для точек и прямых (отрезков)".into());
         }
         let kinds: Vec<Kind> = k.iter().map(|x| x.1).collect();
         let id = |i: usize| k[i].0;
@@ -353,6 +489,10 @@ impl Form {
                     p.name()
                 ),
             },
+            Tool::Spline => format!(
+                "Щёлкайте точки кривой по порядку (выбрано {}). ✔ или Enter — готово, щелчок по первой точке — замкнуть.",
+                self.slots.len()
+            ),
             Tool::Plane if self.plane_mode == PlaneMode::Level => {
                 "Задайте вид и значение в диалоге и нажмите ✓.".into()
             }
@@ -367,7 +507,7 @@ impl Form {
                 if self.slots.is_empty() {
                     format!("{}: щёлкните проекцию объекта на эпюре.", t.title())
                 } else {
-                    format!("{}: укажите второй объект{pr}.", t.title())
+                    format!("{}: укажите второй объект{pr} (объекты из одного поля).", t.title())
                 }
             }
             _ => {
@@ -392,8 +532,15 @@ pub struct DgApp {
     view3d: View3D,
     #[serde(skip)]
     form: Form,
+    /// Выбранные объекты (как в Onshape — щелчки добавляют к выбору) и поле,
+    /// в котором объект выбран на эпюре.
     #[serde(skip)]
-    selected: Option<Id>,
+    sel: Vec<(Id, Option<Proj>)>,
+    /// Размер, значение которого редактируется прямо на чертеже.
+    #[serde(skip)]
+    editing: Option<(Id, String)>,
+    #[serde(skip)]
+    note_rects: Vec<(Id, egui::Rect)>,
     #[serde(skip)]
     selected_c: Option<Id>,
     #[serde(skip)]
@@ -416,7 +563,9 @@ impl Default for DgApp {
             view2d: View2D::default(),
             view3d: View3D::default(),
             form: Form::default(),
-            selected: None,
+            sel: Vec::new(),
+            editing: None,
+            note_rects: Vec::new(),
             selected_c: None,
             json: None,
             renaming: None,
@@ -438,6 +587,11 @@ fn kind_icon(def: &Def) -> Icon {
         Def::Segment { .. } => Icon::Segment,
         Def::Line { .. } => Icon::Line,
         Def::LinePP { .. } => Icon::PlanePlane,
+        Def::Plane3P { .. } => Icon::Plane3,
+        Def::Circle { .. } | Def::Circle3P { .. } => Icon::Circle,
+        Def::Spline { .. } => Icon::Spline,
+        Def::SurfCyl { .. } | Def::SurfCone { .. } | Def::SurfRuled { .. } => Icon::Ruled,
+        Def::SurfRev { .. } | Def::Sphere { .. } | Def::Torus { .. } => Icon::NonRuled,
         _ => Icon::Plane,
     }
 }
@@ -474,13 +628,82 @@ impl DgApp {
             self.form.message = None;
             self.form.last_dim = None;
             self.form.name = self.scene.suggest_name(t.result_kind());
+            if self.form.radius <= 0.0 {
+                self.form.radius = 25.0;
+                self.form.small = 8.0;
+            }
         }
+    }
+
+    /// Выбрать один объект (вместо текущего выбора).
+    fn select_one(&mut self, id: Id, proj: Option<Proj>) {
+        self.sel = vec![(id, proj)];
+        self.selected_c = None;
+    }
+
+    /// Единственный выбранный объект.
+    fn single(&self) -> Option<Id> {
+        match self.sel[..] {
+            [(id, _)] => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Щелчок по иконке инструмента. Для ограничений — как в скетчере Onshape:
+    /// если подходящие объекты уже выбраны, ограничение накладывается сразу,
+    /// иначе инструмент включается и ждёт выбора объектов.
+    fn tool_clicked(&mut self, t: Tool) {
+        if self.form.tool == t {
+            self.set_tool(Tool::Select);
+            return;
+        }
+        if t.is_constraint() && !self.sel.is_empty() {
+            let sel = std::mem::take(&mut self.sel);
+            let projs: Vec<Option<Proj>> = sel.iter().map(|s| s.1).collect();
+            let pr = projs[0];
+            if projs.iter().any(|p| *p != pr) {
+                self.set_tool(t);
+                self.form.message = Some((
+                    false,
+                    "Ограничение не может связывать объекты разных полей эпюра — выберите объекты заново".into(),
+                ));
+                return;
+            }
+            let Some(pr) = pr else {
+                self.set_tool(t);
+                self.form.message =
+                    Some((false, "Ограничения задаются на эпюре — щёлкните проекции объектов".into()));
+                return;
+            };
+            self.set_tool(t);
+            self.form.slots = sel.iter().map(|s| s.0).collect();
+            self.form.cproj = Some(pr);
+            match self.form.constraint_step(&self.scene, true) {
+                Step::Done(k) => {
+                    self.create_constraint(k);
+                    // предвыбор израсходован — возвращаемся в режим выбора
+                    let msg = self.form.message.take();
+                    let ed = self.editing.take();
+                    self.set_tool(Tool::Select);
+                    self.form.message = msg;
+                    self.editing = ed;
+                }
+                Step::Wait => {}
+                Step::Err(e) => {
+                    self.form.message = Some((false, e));
+                    self.form.reset_input();
+                }
+            }
+            return;
+        }
+        self.set_tool(t);
     }
 
     fn load_scene(&mut self, s: Scene) {
         self.scene = s;
-        self.selected = None;
+        self.sel.clear();
         self.selected_c = None;
+        self.editing = None;
         self.form.reset_input();
         self.form.last_dim = None;
         self.form.name = self.scene.suggest_name(self.form.tool.result_kind());
@@ -492,21 +715,23 @@ impl DgApp {
 
     fn delete_object(&mut self, id: Id) {
         self.scene.remove_cascade(id);
-        if self.selected == Some(id) {
-            self.selected = None;
-        }
+        self.sel.retain(|s| self.scene.get(s.0).is_some());
         self.form.reset_input();
         self.dirty = true;
     }
 
     fn create_object(&mut self) {
-        let def = match self.form.build_object() {
+        let mut def = match self.form.build_object() {
             Ok(d) => d,
             Err(e) => {
                 self.form.message = Some((false, e));
                 return;
             }
         };
+        if let Def::Spline { closed, .. } = &mut def {
+            *closed = self.form.spline_closed;
+        }
+        self.form.spline_closed = false;
         let kind = def.kind();
         let id = self.scene.add(self.form.name.clone(), def);
         let name = self.scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
@@ -515,7 +740,7 @@ impl DgApp {
             Some(Geo::Invalid(e)) => (false, format!("{name}: {e}")),
             _ => (true, format!("Создан объект {name}")),
         });
-        self.selected = Some(id);
+        self.select_one(id, None);
         self.form.name = self.scene.suggest_name(kind);
         self.form.reset_input();
     }
@@ -531,7 +756,7 @@ impl DgApp {
         if let (Some(m), Some(v)) = (constraints::measure(&kind, proj, &g), kind.value_mut()) {
             *v = (m * 100.0).round() / 100.0;
         }
-        let has_value = kind.value().is_some();
+        let value = kind.value();
         let id = self.scene.add_constraint(kind, proj);
         let text = self
             .scene
@@ -539,8 +764,11 @@ impl DgApp {
             .last()
             .map(|c| constraints::describe(c, &self.scene))
             .unwrap_or_default();
-        self.selected_c = Some(id);
-        self.form.last_dim = has_value.then_some(id);
+        self.form.last_dim = value.is_some().then_some(id);
+        // размер — сразу открыть поле ввода значения на чертеже (как в Onshape)
+        if let Some(v) = value {
+            self.editing = Some((id, fmt(v)));
+        }
         self.dirty = true;
         self.form.message = Some((true, text));
     }
@@ -565,25 +793,68 @@ impl DgApp {
     fn handle_pick(&mut self, picked: Option<Id>, proj: Option<Proj>) {
         let tool = self.form.tool;
         if tool == Tool::Select {
-            self.selected = picked;
             self.selected_c = None;
+            match picked {
+                None => self.sel.clear(),
+                Some(id) => match self.sel.iter().position(|s| s.0 == id) {
+                    Some(i) if self.sel[i].1 == proj => {
+                        self.sel.remove(i);
+                    }
+                    Some(i) => self.sel[i].1 = proj,
+                    None => self.sel.push((id, proj)),
+                },
+            }
             return;
         }
-        let Some(id) = picked else { return };
-        let Some(kind) = self.scene.get(id).map(|o| o.def.kind()) else { return };
         if tool.is_constraint() {
+            let Some(id) = picked else {
+                if tool == Tool::Dimension && !self.form.slots.is_empty() {
+                    self.advance_constraint(true);
+                } else {
+                    self.form.reset_input();
+                }
+                return;
+            };
             let Some(pr) = proj else {
                 self.form.message = Some((false, "Ограничения задаются на эпюре — щёлкните проекцию".into()));
                 return;
             };
+            if let Some(cp) = self.form.cproj
+                && cp != pr
+                && !self.form.slots.is_empty()
+            {
+                self.form.message = Some((
+                    false,
+                    format!(
+                        "Ограничение не может связывать объекты разных полей эпюра: первый объект выбран в {}, \
+                         этот — в {}",
+                        cp.name(),
+                        pr.name()
+                    ),
+                ));
+                return;
+            }
             if self.form.slots.contains(&id) {
                 return;
             }
-            if self.form.cproj.is_none() {
-                self.form.cproj = Some(pr);
-            }
+            self.form.cproj = Some(pr);
+            self.form.message = None;
             self.form.slots.push(id);
             self.advance_constraint(false);
+            return;
+        }
+        let Some(id) = picked else { return };
+        let Some(kind) = self.scene.get(id).map(|o| o.def.kind()) else { return };
+        if tool == Tool::Spline {
+            if kind != Kind::Point {
+                return;
+            }
+            if self.form.slots.first() == Some(&id) && self.form.slots.len() >= 3 {
+                self.form.spline_closed = true;
+                self.create_object();
+            } else if !self.form.slots.contains(&id) {
+                self.form.slots.push(id);
+            }
             return;
         }
         // построения: заполняем слоты по видам
@@ -596,6 +867,8 @@ impl DgApp {
             if self.form.slots.len() == spec.len() {
                 self.create_object();
             }
+        } else if let Some((n, _)) = spec.get(self.form.slots.len()) {
+            self.form.message = Some((false, format!("Нужно указать: {}", n.to_lowercase())));
         }
     }
 
@@ -603,10 +876,6 @@ impl DgApp {
     fn handle_click_2d(&mut self, c: Click2D, geo: &HashMap<Id, Geo>) {
         let tool = self.form.tool;
         if tool != Tool::Point {
-            if c.obj.is_none() && tool == Tool::Dimension && !self.form.slots.is_empty() {
-                self.advance_constraint(true);
-                return;
-            }
             self.handle_pick(c.obj, c.obj_proj);
             return;
         }
@@ -616,7 +885,7 @@ impl DgApp {
         {
             match o.def.kind() {
                 Kind::Point => {
-                    self.selected = Some(id);
+                    self.select_one(id, c.obj_proj);
                     return;
                 }
                 Kind::Linear => {
@@ -636,12 +905,12 @@ impl DgApp {
                         self.form.message = Some((true, format!("Точка {pn} ∈ {ln} (в П₁ и П₂)")));
                         self.form.name = self.scene.suggest_name(Kind::Point);
                         self.form.pending = None;
-                        self.selected = Some(pid);
+                        self.select_one(pid, None);
                         self.dirty = true;
                         return;
                     }
                 }
-                Kind::Plane => {}
+                _ => {}
             }
         }
         let (a, b) = c.uv;
@@ -667,7 +936,7 @@ impl DgApp {
                     Some((true, format!("Точка {n} ({}; {}; {})", fmt(x), fmt(y), fmt(z))));
                 self.form.name = self.scene.suggest_name(Kind::Point);
                 self.form.pending = None;
-                self.selected = Some(id);
+                self.select_one(id, None);
             }
             None => self.form.pending = Some((c.proj, a, b)),
         }
@@ -688,6 +957,9 @@ impl DgApp {
                 if ui.button("Пример: ограничения на эпюре").clicked() {
                     self.load_scene(Scene::demo_constraints());
                 }
+                if ui.button("Пример: поверхности").clicked() {
+                    self.load_scene(Scene::demo_surfaces());
+                }
                 ui.separator();
                 if ui.button("Новый (очистить)").clicked() {
                     self.load_scene(Scene::default());
@@ -705,6 +977,7 @@ impl DgApp {
                 ui.checkbox(&mut s.show_labels, "Подписи");
                 ui.checkbox(&mut s.show_constraints, "Значки ограничений");
                 ui.checkbox(&mut s.show_grid, "Сетка на эпюре");
+                ui.checkbox(&mut s.show_generators, "Образующие поверхностей");
                 ui.separator();
                 ui.checkbox(&mut s.show_3d_projections, "3D: проекции объектов");
                 ui.checkbox(&mut s.show_hidden, "3D: невидимые линии пунктиром");
@@ -769,11 +1042,7 @@ impl DgApp {
                 for &t in group.iter() {
                     let tip = format!("{}\n{}", t.title(), t.tip());
                     if icons::button(ui, t.icon(), self.form.tool == t, &tip).clicked() {
-                        if self.form.tool == t {
-                            self.set_tool(Tool::Select);
-                        } else {
-                            self.set_tool(t);
-                        }
+                        self.tool_clicked(t);
                     }
                 }
             }
@@ -792,7 +1061,7 @@ impl DgApp {
         let mut rename = None;
         for o in self.scene.objects.iter_mut() {
             let invalid = matches!(geo.get(&o.id), Some(Geo::Invalid(_)));
-            let sel = self.selected == Some(o.id);
+            let sel = self.sel.iter().any(|s| s.0 == o.id);
             let row = ui.horizontal(|ui| {
                 icons::small(ui, kind_icon(&o.def));
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
@@ -837,8 +1106,16 @@ impl DgApp {
         }
         if let Some(id) = new_sel {
             if self.form.tool == Tool::Select || self.form.tool.is_constraint() {
-                self.selected = Some(id);
-                self.selected_c = None;
+                if ui.input(|i| i.modifiers.ctrl || i.modifiers.shift || i.modifiers.command) {
+                    if let Some(i) = self.sel.iter().position(|s| s.0 == id) {
+                        self.sel.remove(i);
+                    } else {
+                        self.sel.push((id, None));
+                    }
+                    self.selected_c = None;
+                } else {
+                    self.select_one(id, None);
+                }
             } else {
                 self.handle_pick(Some(id), None);
             }
@@ -922,7 +1199,7 @@ impl DgApp {
         }
         if let Some(id) = sel {
             self.selected_c = Some(id);
-            self.selected = None;
+            self.sel.clear();
         }
         if let Some(id) = delete {
             self.scene.constraints.retain(|c| c.id != id);
@@ -941,47 +1218,52 @@ impl DgApp {
 
     fn dialog(&mut self, ctx: &egui::Context, anchor: egui::Pos2, geo: &HashMap<Id, Geo>) {
         let tool = self.form.tool;
+        // ограничения, как в скетчере Onshape, работают без диалога
+        if tool.is_constraint() {
+            return;
+        }
         let (title, icon) = if tool != Tool::Select {
             (tool.title().to_string(), Some(tool.icon()))
         } else if let Some(c) = self.selected_c.and_then(|id| self.scene.constraints.iter().find(|c| c.id == id)) {
             ("Ограничение".to_string(), Some(constraint_icon(&c.kind)))
-        } else if let Some(o) = self.selected.and_then(|id| self.scene.get(id)) {
+        } else if let Some(o) = self.single().and_then(|id| self.scene.get(id)) {
             (o.name.clone(), Some(kind_icon(&o.def)))
         } else {
             return;
         };
-        egui::Window::new("dialog")
-            .title_bar(false)
-            .fixed_pos(anchor)
+        let mut ok = false;
+        let mut cancel = false;
+        egui::Window::new(RichText::new(&title).strong())
+            .id(egui::Id::unique("op_dialog"))
+            .default_pos(anchor)
             .resizable(false)
-            .collapsible(false)
+            .collapsible(true)
             .frame(
                 egui::Frame::window(&ctx.global_style())
                     .inner_margin(egui::Margin::same(8))
                     .corner_radius(6.0),
             )
             .show(ctx, |ui| {
-                ui.set_width(270.0);
-                let mut ok = false;
-                let mut cancel = false;
+                ui.set_width(280.0);
                 ui.horizontal(|ui| {
                     if let Some(i) = icon {
                         icons::small(ui, i);
                     }
-                    ui.label(RichText::new(&title).strong().size(15.0));
+                    ui.label(
+                        RichText::new(if tool == Tool::Select { "Свойства" } else { "Построение" }).weak(),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add(egui::Button::new(RichText::new("✖").color(red())).frame(false))
+                            .add(egui::Button::new(RichText::new("✖").color(red())))
                             .on_hover_text("Отмена (Esc)")
                             .clicked()
                         {
                             cancel = true;
                         }
-                        let can_ok = tool != Tool::Select && !(tool.is_constraint() && tool != Tool::Dimension);
-                        if can_ok
+                        if tool != Tool::Select
                             && ui
-                                .add(egui::Button::new(RichText::new("✔").color(OK_COLOR)).frame(false))
-                                .on_hover_text("Применить")
+                                .add(egui::Button::new(RichText::new("✔").color(OK_COLOR)))
+                                .on_hover_text("Применить (Enter)")
                                 .clicked()
                         {
                             ok = true;
@@ -998,24 +1280,20 @@ impl DgApp {
                     ui.add_space(4.0);
                     ui.colored_label(if *good { OK_COLOR } else { red() }, msg);
                 }
-                if ok {
-                    if tool.is_constraint() {
-                        self.advance_constraint(true);
-                    } else {
-                        self.create_object();
-                    }
-                }
-                if cancel {
-                    if tool == Tool::Select {
-                        self.selected = None;
-                        self.selected_c = None;
-                    } else if self.form.busy() {
-                        self.form.reset_input();
-                    } else {
-                        self.set_tool(Tool::Select);
-                    }
-                }
             });
+        if ok {
+            self.create_object();
+        }
+        if cancel {
+            if tool == Tool::Select {
+                self.sel.clear();
+                self.selected_c = None;
+            } else if self.form.busy() {
+                self.form.reset_input();
+            } else {
+                self.set_tool(Tool::Select);
+            }
+        }
     }
 
     fn selection_box(&mut self, ui: &mut egui::Ui, label: &str, idx: usize) {
@@ -1053,32 +1331,91 @@ impl DgApp {
 
     fn tool_params(&mut self, ui: &mut egui::Ui) {
         let tool = self.form.tool;
-        if tool == Tool::Plane {
-            let before = self.form.plane_mode;
-            egui::ComboBox::from_id_salt("dlg_plane_mode")
-                .width(250.0)
-                .selected_text(self.form.plane_mode.title())
-                .show_ui(ui, |ui| {
-                    for m in PlaneMode::ALL {
-                        ui.selectable_value(&mut self.form.plane_mode, m, m.title());
-                    }
+        let before = (self.form.plane_mode, self.form.circle_mode, self.form.ruled_mode, self.form.surf_mode);
+        match tool {
+            Tool::Plane => {
+                egui::ComboBox::from_id_salt("dlg_plane_mode")
+                    .width(260.0)
+                    .selected_text(self.form.plane_mode.title())
+                    .show_ui(ui, |ui| {
+                        for m in PlaneMode::ALL {
+                            if m != PlaneMode::ThreePoints {
+                                ui.selectable_value(&mut self.form.plane_mode, m, m.title());
+                            }
+                        }
+                    });
+            }
+            Tool::Circle => {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.form.circle_mode, CircleMode::Level, "уровня (центр, R)");
+                    ui.selectable_value(&mut self.form.circle_mode, CircleMode::ThreePoints, "через 3 точки");
                 });
-            if before != self.form.plane_mode {
-                self.form.reset_input();
             }
+            Tool::Ruled => {
+                egui::ComboBox::from_id_salt("dlg_ruled_mode")
+                    .width(260.0)
+                    .selected_text(self.form.ruled_mode.title())
+                    .show_ui(ui, |ui| {
+                        for m in RuledMode::ALL {
+                            ui.selectable_value(&mut self.form.ruled_mode, m, m.title());
+                        }
+                    });
+            }
+            Tool::NonRuled => {
+                egui::ComboBox::from_id_salt("dlg_surf_mode")
+                    .width(260.0)
+                    .selected_text(self.form.surf_mode.title())
+                    .show_ui(ui, |ui| {
+                        for m in SurfMode::ALL {
+                            ui.selectable_value(&mut self.form.surf_mode, m, m.title());
+                        }
+                    });
+            }
+            _ => {}
         }
+        if self.form.tool == Tool::Plane && self.form.plane_mode == PlaneMode::ThreePoints {
+            self.form.plane_mode = PlaneMode::PointLine;
+        }
+        if before != (self.form.plane_mode, self.form.circle_mode, self.form.ruled_mode, self.form.surf_mode) {
+            self.form.reset_input();
+        }
+        let level_axis = (tool == Tool::Circle && self.form.circle_mode == CircleMode::Level)
+            || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Torus);
+        let has_r = level_axis || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Sphere);
         egui::Grid::new("dlg_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-            if !tool.is_constraint() {
-                ui.label("Имя");
-                ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0));
-                ui.end_row();
-            }
+            ui.label("Имя");
+            ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0));
+            ui.end_row();
             if tool == Tool::Point {
                 for (i, c) in ["x", "y", "z"].iter().enumerate() {
                     ui.label(*c);
                     ui.add(egui::DragValue::new(&mut self.form.xyz[i]).speed(0.5));
                     ui.end_row();
                 }
+            }
+            if level_axis {
+                ui.label("Плоскость");
+                let axis = self.form.axis.get_or_insert(Axis::Z);
+                ui.vertical(|ui| {
+                    ui.radio_value(axis, Axis::Z, "горизонтальная ∥ П₁");
+                    ui.radio_value(axis, Axis::Y, "фронтальная ∥ П₂");
+                    ui.radio_value(axis, Axis::X, "профильная ∥ П₃");
+                });
+                ui.end_row();
+            }
+            if has_r {
+                ui.label(if tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Torus {
+                    "R (до оси трубки)"
+                } else {
+                    "Радиус R"
+                });
+                ui.add(egui::DragValue::new(&mut self.form.radius).speed(0.5).range(0.1..=1000.0));
+                ui.end_row();
+            }
+            if tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Torus {
+                ui.label("r (трубки)");
+                ui.add(egui::DragValue::new(&mut self.form.small).speed(0.25).range(0.1..=1000.0));
+                ui.end_row();
             }
             if tool == Tool::Plane && self.form.plane_mode == PlaneMode::Level {
                 ui.label("Вид");
@@ -1107,54 +1444,32 @@ impl DgApp {
             for (i, (label, _)) in spec.iter().enumerate() {
                 self.selection_box(ui, label, i);
             }
-            if tool.is_constraint() {
-                ui.label("Поле");
-                ui.horizontal(|ui| {
-                    for p in [Proj::H, Proj::V, Proj::W] {
-                        let on = self.form.cproj == Some(p);
-                        if ui.selectable_label(on, p.name()).clicked() {
-                            self.form.cproj = Some(p);
-                        }
-                    }
-                });
-                ui.end_row();
+            if tool == Tool::Spline {
                 let n = self.form.slots.len();
-                for i in 0..=n.min(1) {
-                    let label = if i == 0 { "Объект 1" } else { "Объект 2" };
-                    self.selection_box(ui, label, i);
+                for i in 0..=n {
+                    self.selection_box(ui, &format!("Точка {}", i + 1), i);
                 }
             }
         });
-        if tool.is_constraint() {
-            ui.label(
-                RichText::new("Поле определяется проекцией, по которой вы щёлкнули на эпюре.")
-                    .small()
-                    .weak(),
-            );
-        }
-        if tool == Tool::Point {
-            ui.label(RichText::new("✔ — создать по координатам, или щёлкните на эпюре.").small().weak());
-        }
-        // значение последнего созданного размера — сразу можно поправить
-        if let Some(cid) = self.form.last_dim {
-            let mut changed = false;
-            if let Some(c) = self.scene.constraints.iter_mut().find(|c| c.id == cid) {
-                let angle = c.kind.is_angle();
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Значение размера:").strong());
-                    if let Some(v) = c.kind.value_mut() {
-                        let mut dv = egui::DragValue::new(v).speed(0.25).range(0.0..=f64::INFINITY);
-                        if angle {
-                            dv = dv.suffix("°").range(0.0..=180.0);
-                        }
-                        changed = ui.add(dv).changed();
-                    }
-                });
+        let note = match tool {
+            Tool::Point => "✔ — создать по координатам, или щёлкните на эпюре.",
+            Tool::Spline => "✔ / Enter — готово; щелчок по первой точке — замкнуть кривую.",
+            Tool::Ruled => match self.form.ruled_mode {
+                RuledMode::Cylinder => "Образующие ∥ отрезку и равны ему по длине.",
+                RuledMode::CylinderToPlane => "Образующие ∥ прямой, проведены от направляющей до плоскости.",
+                RuledMode::Cone => "Образующие соединяют точки направляющей с вершиной.",
+                RuledMode::TwoDirectrices => {
+                    "Образующие соединяют соответственные точки направляющих \
+                     (две прямые — косая плоскость/гиперб. параболоид, кривые — цилиндроид)."
+                }
+            },
+            Tool::NonRuled if self.form.surf_mode == SurfMode::Revolution => {
+                "Образующая (прямая или кривая) вращается вокруг оси; поверхность ограничена её концами."
             }
-            if changed {
-                self.dirty = true;
-            }
+            _ => "",
+        };
+        if !note.is_empty() {
+            ui.label(RichText::new(note).small().weak());
         }
     }
 
@@ -1221,7 +1536,7 @@ impl DgApp {
             return;
         }
 
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.single() else { return };
         let Some(obj) = self.scene.get(id) else { return };
         let desc = self.scene.describe(&obj.def);
         let deps = self.scene.dependents(id).len() - 1;
@@ -1248,6 +1563,24 @@ impl DgApp {
                 Def::PlaneLevel { value, .. } => {
                     ui.label("c");
                     changed |= ui.add(egui::DragValue::new(value).speed(0.5)).changed();
+                    ui.end_row();
+                }
+                Def::Circle { r, .. } | Def::Sphere { r, .. } => {
+                    ui.label("Радиус R");
+                    changed |= ui.add(egui::DragValue::new(r).speed(0.5).range(0.1..=1000.0)).changed();
+                    ui.end_row();
+                }
+                Def::Torus { big, small, .. } => {
+                    ui.label("R / r");
+                    ui.horizontal(|ui| {
+                        changed |= ui.add(egui::DragValue::new(big).speed(0.5).range(0.1..=1000.0)).changed();
+                        changed |= ui.add(egui::DragValue::new(small).speed(0.25).range(0.1..=1000.0)).changed();
+                    });
+                    ui.end_row();
+                }
+                Def::Spline { closed, .. } => {
+                    ui.label("Замкнутая");
+                    changed |= ui.checkbox(closed, "").changed();
                     ui.end_row();
                 }
                 _ => {}
@@ -1308,6 +1641,111 @@ impl DgApp {
                 self.scene.add_constraint(CKind::Fix { p: id }, Proj::V);
             }
         });
+    }
+
+    /// Подсказка в строке состояния (учитывает выбор в режиме выбора).
+    fn status_hint(&self) -> String {
+        if self.form.tool == Tool::Select && !self.sel.is_empty() {
+            let names: Vec<String> = self
+                .sel
+                .iter()
+                .map(|(id, pr)| {
+                    let n = o_name(&self.scene, *id);
+                    match pr {
+                        Some(p) => format!("{n} ({})", p.name()),
+                        None => n,
+                    }
+                })
+                .collect();
+            return format!(
+                "Выбрано: {}. Нажмите значок ограничения, чтобы наложить его на выбранное; \
+                 щелчок по пустому месту — снять выбор.",
+                names.join(", ")
+            );
+        }
+        if self.editing.is_some() {
+            return "Введите значение размера и нажмите Enter (Esc — оставить как есть).".into();
+        }
+        self.form.hint()
+    }
+
+    /// Начать редактирование значения размера на чертеже.
+    fn start_edit(&mut self, cid: Id) {
+        self.selected_c = Some(cid);
+        self.sel.clear();
+        if let Some(v) = self.scene.constraints.iter().find(|c| c.id == cid).and_then(|c| c.kind.value()) {
+            self.editing = Some((cid, fmt(v)));
+        }
+    }
+
+    /// Поле ввода значения размера прямо у его подписи на эпюре.
+    fn dim_editor(&mut self, ctx: &egui::Context) {
+        let Some((cid, text)) = &mut self.editing else { return };
+        let cid = *cid;
+        let Some(c) = self.scene.constraints.iter().find(|c| c.id == cid) else {
+            self.editing = None;
+            return;
+        };
+        let angle = c.kind.is_angle();
+        let pos = self
+            .note_rects
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == cid)
+            .map(|(_, r)| r.left_top() - egui::vec2(4.0, 4.0))
+            .unwrap_or_else(|| ctx.content_rect().center());
+        let mut commit = false;
+        let mut cancel = false;
+        egui::Area::new(egui::Id::unique("dim_editor"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(text)
+                                .desired_width(64.0)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        if !r.has_focus() && !r.lost_focus() {
+                            r.request_focus();
+                        }
+                        if angle {
+                            ui.label("°");
+                        }
+                        if ui.small_button("✔").clicked() {
+                            commit = true;
+                        }
+                        if r.lost_focus() {
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                commit = true;
+                            } else {
+                                cancel = true;
+                            }
+                        }
+                    });
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if commit {
+            let parsed = text.trim().replace(',', ".").parse::<f64>();
+            match parsed {
+                Ok(v) if v >= 0.0 && (!angle || v <= 180.0) => {
+                    if let Some(c) = self.scene.constraints.iter_mut().find(|c| c.id == cid)
+                        && let Some(x) = c.kind.value_mut()
+                    {
+                        *x = v;
+                    }
+                    self.dirty = true;
+                    self.editing = None;
+                }
+                _ => self.form.message = Some((false, "Неверное значение размера".into())),
+            }
+        } else if cancel {
+            self.editing = None;
+        }
     }
 
     fn rename_window(&mut self, ctx: &egui::Context) {
@@ -1389,6 +1827,7 @@ impl DgApp {
                         text: constraints::glyph(&c.kind),
                         ok: constraints::error(c, geo).is_some_and(|e| e <= constraints::SATISFIED),
                         selected: self.selected_c == Some(c.id),
+                        cid: c.id,
                     });
                 }
             }
@@ -1398,7 +1837,7 @@ impl DgApp {
 
     /// Объекты, подсвечиваемые в видах.
     fn highlighted(&self) -> Vec<Id> {
-        let mut v: Vec<Id> = self.selected.into_iter().collect();
+        let mut v: Vec<Id> = self.sel.iter().map(|s| s.0).collect();
         v.extend(self.form.slots.iter().copied());
         if let Some(c) = self.selected_c.and_then(|id| self.scene.constraints.iter().find(|c| c.id == id)) {
             v.extend(c.kind.refs());
@@ -1431,22 +1870,33 @@ impl eframe::App for DgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let no_focus = ctx.memory(|m| m.focused().is_none());
-        if no_focus && ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
-            if let Some(cid) = self.selected_c.take() {
-                self.scene.constraints.retain(|c| c.id != cid);
-                self.dirty = true;
-            } else if let Some(id) = self.selected.take() {
-                self.delete_object(id);
+        if no_focus && self.editing.is_none() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+                if let Some(cid) = self.selected_c.take() {
+                    self.scene.constraints.retain(|c| c.id != cid);
+                    self.dirty = true;
+                } else {
+                    for (id, _) in std::mem::take(&mut self.sel) {
+                        self.delete_object(id);
+                    }
+                }
             }
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.form.busy() {
-                self.form.reset_input();
-            } else if self.form.tool != Tool::Select {
-                self.set_tool(Tool::Select);
-            } else {
-                self.selected = None;
-                self.selected_c = None;
+            if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                match self.form.tool {
+                    Tool::Spline => self.create_object(),
+                    Tool::Dimension => self.advance_constraint(true),
+                    _ => {}
+                }
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if self.form.busy() {
+                    self.form.reset_input();
+                } else if self.form.tool != Tool::Select {
+                    self.set_tool(Tool::Select);
+                } else {
+                    self.sel.clear();
+                    self.selected_c = None;
+                }
             }
         }
 
@@ -1474,7 +1924,13 @@ impl eframe::App for DgApp {
                 ui.horizontal(|ui| {
                     icons::small(ui, self.form.tool.icon());
                     ui.label(RichText::new(self.form.tool.title()).strong());
-                    ui.label(RichText::new(self.form.hint()).color(Color32::from_rgb(40, 90, 160)));
+                    ui.label(RichText::new(self.status_hint()).color(Color32::from_rgb(40, 90, 160)));
+                    if let Some((good, msg)) = &self.form.message
+                        && (self.form.tool.is_constraint() || self.form.tool == Tool::Select)
+                    {
+                        ui.separator();
+                        ui.colored_label(if *good { OK_COLOR } else { red() }, msg);
+                    }
                 });
             });
         egui::Panel::left("tree")
@@ -1520,7 +1976,13 @@ impl eframe::App for DgApp {
                 self.lock = Some((id, mask));
                 self.dirty = true;
             }
-            if let Some(c) = out2.click {
+            self.note_rects = out2.note_rects;
+            if let Some(cid) = out2.note_double {
+                self.start_edit(cid);
+            } else if let Some(cid) = out2.note_click {
+                self.selected_c = Some(cid);
+                self.sel.clear();
+            } else if let Some(c) = out2.click {
                 self.handle_click_2d(c, &geo);
             } else if let Some(p) = p3 {
                 self.handle_pick(p, None);
@@ -1529,6 +1991,7 @@ impl eframe::App for DgApp {
 
         let geo = self.scene.evaluate();
         self.dialog(&ctx, dialog_anchor, &geo);
+        self.dim_editor(&ctx);
         if self.dirty {
             ctx.request_repaint();
         }
