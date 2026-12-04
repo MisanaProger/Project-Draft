@@ -6,7 +6,7 @@
 
 use crate::common::*;
 use crate::geom::*;
-use crate::scene::{AuxGeo, Def, Geo, Id, Scene};
+use crate::scene::{Def, Geo, Id, Scene};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -51,6 +51,8 @@ pub struct Click2D {
     pub uv: (f64, f64),
     /// Координаты без привязки.
     pub raw: (f64, f64),
+    /// Точка эпюра без привязки (в единицах длины от O, ось y вниз).
+    pub epure: (f64, f64),
 }
 
 #[derive(Default)]
@@ -97,6 +99,14 @@ impl Mapper {
             Proj::W => (p.y * s, -p.z * s),
         };
         self.o + Vec2::new(dx as f32, dy as f32)
+    }
+    /// Точка эпюра (в единицах длины от O, ось y вниз) → экран.
+    fn map2(&self, w: (f64, f64)) -> Pos2 {
+        self.o + Vec2::new((w.0 * self.s as f64) as f32, (w.1 * self.s as f64) as f32)
+    }
+    /// Экран → точка эпюра.
+    fn unmap2(&self, q: Pos2) -> (f64, f64) {
+        (((q.x - self.o.x) / self.s) as f64, ((q.y - self.o.y) / self.s) as f64)
     }
     /// Обратное преобразование: точка экрана → пара координат в плоскости проекций.
     fn unmap(&self, pr: Proj, q: Pos2) -> (f64, f64) {
@@ -172,11 +182,7 @@ impl View2D {
                 let Geo::Aux(ag) = g else { continue };
                 for g2 in geo.values() {
                     if let Some(p) = g2.as_point() {
-                        let (u, v) = ag.epure_uv(p);
-                        extra.push(match ag.base {
-                            Proj::H => (-u, v),
-                            _ => (-u, -v),
-                        });
+                        extra.push(ag.frame.epure_of(p));
                     }
                 }
             }
@@ -507,13 +513,17 @@ impl View2D {
         for o in scene.objects.iter().filter(|o| o.visible) {
             let Some(Geo::Aux(ag)) = geo.get(&o.id) else { continue };
             let n = scene.aux_index(o.id);
-            let base = ag.base;
+            let f = ag.frame;
+            // базовая плоскость: номер и название
+            let (bi, bname) = match ag.parent {
+                Some(pid) => (scene.aux_index(pid), scene.get(pid).map(|x| x.name.clone()).unwrap_or_default()),
+                None => (ag.base.index(), ag.base.name().to_string()),
+            };
             let sel = selected.contains(&o.id);
             let col = color(o.color);
-            let to_screen = |uv: (f64, f64)| m.map(base, AuxGeo::lift(base, uv.0, uv.1, 0.0));
-            // новая ось x₁₄ — через весь вид
-            let a = to_screen(ag.p);
-            let b = to_screen((ag.p.0 + ag.d.0, ag.p.1 + ag.d.1));
+            // новая ось x₁₄ (x₄₅…) — через весь вид
+            let a = m.map2(f.o2);
+            let b = m.map2((f.o2.0 + f.du.0, f.o2.1 + f.du.1));
             let dir = (b - a).normalized();
             let len = rect.width() + rect.height();
             let (qa, qb) = (a - dir * len * 2.0, a + dir * len * 2.0);
@@ -523,19 +533,19 @@ impl View2D {
             shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.3, AXIS_COLOR)));
             // видимая часть оси — для выбора щелчком
             if let Some((ca, cb)) = clip_to_rect(qa, qb, rect) {
-                hits.push(Hit::Seg(ca, cb, o.id, base));
+                hits.push(Hit::Seg(ca, cb, o.id, ag.base));
                 // подписи: x₁₄ и названия плоскостей по сторонам от оси
-                let along = if dir.x < 0.0 { -dir } else { dir };
-                let end = if (cb - ca).dot(along) > 0.0 { cb } else { ca };
+                // подпись — у конца оси, дальнего от начала координат
+                let end = if (cb - m.o).length() > (ca - m.o).length() { cb } else { ca };
+                let along = (end - if end == cb { ca } else { cb }).normalized();
                 let at = end - along * 40.0;
-                let nrm_uv = ag.normal();
-                let tip = to_screen((ag.p.0 + nrm_uv.0 * ag.side, ag.p.1 + nrm_uv.1 * ag.side));
+                let tip = m.map2((f.o2.0 + f.dv.0, f.o2.1 + f.dv.1));
                 let new_side = (tip - a).normalized();
                 top.push(painter_text(
                     ui,
                     at - new_side * 12.0,
                     Align2::CENTER_CENTER,
-                    format!("x{}{}", subscript(base.index()), subscript(n)),
+                    format!("x{}{}", subscript(bi), subscript(n)),
                     FontId::proportional(15.0),
                     AXIS_COLOR,
                 ));
@@ -551,12 +561,12 @@ impl View2D {
                     ui,
                     at - along * 30.0 - new_side * 12.0,
                     Align2::CENTER_CENTER,
-                    base.name().to_string(),
+                    bname,
                     field_font.clone(),
                     fc,
                 ));
             }
-            let pnt = |v: V3| to_screen(ag.epure_uv(v));
+            let pnt = |v: V3| m.map2(f.epure_of(v));
             // проекции объектов на новую плоскость
             for other in scene.objects.iter().filter(|x| x.visible && x.id != o.id) {
                 let Some(g2) = geo.get(&other.id) else { continue };
@@ -566,7 +576,7 @@ impl View2D {
                     Geo::Point(p) => {
                         let q = pnt(*p);
                         if st.show_links {
-                            let qb = m.map(base, *p);
+                            let qb = m.map2(ag.base_frame.epure_of(*p));
                             shapes.extend(Shape::dashed_line(&[qb, q], link, 5.0, 3.0));
                         }
                         top.push(Shape::circle_filled(q, 3.4, oc));
@@ -681,8 +691,8 @@ impl View2D {
         }
 
         // --- первая точка новой оси дополнительной плоскости проекций
-        if let Some((pr, a, b)) = overlay.aux_first {
-            let q = m.map(pr, AuxGeo::lift(pr, a, b, 0.0));
+        if let Some(w) = overlay.aux_first {
+            let q = m.map2(w);
             let acc = Stroke::new(1.4, SELECT_COLOR);
             if let Some(h) = hover {
                 let d = (h - q).normalized();
@@ -867,6 +877,7 @@ impl View2D {
                 proj,
                 uv: (a, b),
                 raw: m.unmap(proj, pos),
+                epure: m.unmap2(pos),
             });
         }
         if resp.double_clicked() && !overlay.placing {

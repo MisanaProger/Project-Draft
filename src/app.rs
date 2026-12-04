@@ -342,8 +342,12 @@ struct Form {
     message: Option<(bool, String)>,
     /// Замкнуть строящуюся кривую.
     spline_closed: bool,
-    /// Первая точка новой оси дополнительной плоскости проекций.
-    aux_first: Option<(Proj, f64, f64)>,
+    /// Первая точка новой оси дополнительной плоскости проекций (на эпюре)
+    /// и поле, в котором она указана (для основной базовой плоскости).
+    aux_first: Option<(f64, f64)>,
+    aux_field: Option<Proj>,
+    /// Базовая дополнительная плоскость (None — П₁/П₂/П₃ по полю щелчка).
+    aux_base: Option<Id>,
 }
 
 impl Form {
@@ -545,9 +549,14 @@ impl Form {
                     p.name()
                 ),
             },
-            Tool::AuxPlane => match self.aux_first {
-                None => "Щёлкните первую точку новой оси в поле П₁ или П₂ (можно по проекции точки).".into(),
-                Some((p, ..)) => format!("Щёлкните вторую точку новой оси в поле {} (Esc — отмена).", p.name()),
+            Tool::AuxPlane => match (self.aux_first, self.aux_base) {
+                (None, None) => {
+                    "Щёлкните первую точку новой оси в поле П₁ или П₂ (можно по проекции точки).".into()
+                }
+                (None, Some(_)) => "Щёлкните первую точку новой оси рядом с проекциями на базовой \
+                                    плоскости (база выбрана в диалоге)."
+                    .into(),
+                (Some(_), _) => "Щёлкните вторую точку новой оси (Esc — отмена).".into(),
             },
             t if t.measure().is_some() => match self.slots.len() {
                 0 => format!("{}: щёлкните объект на эпюре, в 3D или в дереве.", t.title()),
@@ -701,6 +710,18 @@ impl DgApp {
             self.form.message = None;
             self.form.last_dim = None;
             self.form.name = self.scene.suggest_name(t.result_kind());
+            // перенос плоскостей продолжает цепочку: база — последняя доп. плоскость
+            if t == Tool::AuxPlane
+                && self.form.aux_base.is_none_or(|b| self.scene.get(b).is_none())
+            {
+                self.form.aux_base = self
+                    .scene
+                    .objects
+                    .iter()
+                    .rev()
+                    .find(|o| o.def.kind() == Kind::Aux)
+                    .map(|o| o.id);
+            }
             if self.form.radius <= 0.0 {
                 self.form.radius = 25.0;
                 self.form.small = 8.0;
@@ -1177,54 +1198,82 @@ impl DgApp {
         }
     }
 
-    /// Инструмент «Дополнительная плоскость проекций»: две точки новой оси.
+    /// Базовая плоскость для новой дополнительной плоскости проекций:
+    /// выбранная в диалоге дополнительная или None — основная по полю щелчка.
+    fn aux_base(&self, geo: &HashMap<Id, Geo>) -> Option<(Id, crate::scene::AuxGeo)> {
+        let id = self.form.aux_base?;
+        match geo.get(&id) {
+            Some(Geo::Aux(ag)) => Some((id, **ag)),
+            _ => None,
+        }
+    }
+
+    /// Инструмент «Дополнительная плоскость проекций»: две точки новой оси
+    /// в поле базовой плоскости (П₁, П₂, П₃ или уже построенной П₄, П₅…).
     fn aux_click(&mut self, c: Click2D, geo: &HashMap<Id, Geo>) {
-        // щелчок по проекции точки — ось точно через неё
-        let mut pr = c.proj;
-        let mut uv = c.uv;
-        if let (Some(id), Some(op)) = (c.obj, c.obj_proj)
-            && let Some(p) = geo.get(&id).and_then(|g| g.as_point())
-        {
-            pr = op;
-            uv = op.uv(p);
-        }
-        if pr == Proj::W {
-            self.form.message = Some((false, "Новую ось задают в поле П₁ или П₂".into()));
-            return;
-        }
-        let Some((fp, a, b)) = self.form.aux_first else {
-            self.form.aux_first = Some((pr, uv.0, uv.1));
+        let points: Vec<V3> = geo.values().filter_map(|g| g.as_point()).collect();
+        let aux = self.aux_base(geo);
+        // точка эпюра щелчка, с привязкой к проекциям точек
+        let (w, field) = match aux {
+            Some((_, ag)) => {
+                let tol = 10.0 / self.view2d.scale as f64;
+                let near = points
+                    .iter()
+                    .map(|p| ag.frame.epure_of(*p))
+                    .map(|q| (q, (q.0 - c.epure.0).hypot(q.1 - c.epure.1)))
+                    .filter(|x| x.1 < tol)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                (near.map(|x| x.0).unwrap_or(c.epure), None)
+            }
+            None => {
+                if let (Some(id), Some(op)) = (c.obj, c.obj_proj)
+                    && let Some(p) = geo.get(&id).and_then(|g| g.as_point())
+                {
+                    (Frame::main(op).epure_of(p), Some(op))
+                } else {
+                    (Frame::main(c.proj).epure(c.uv), Some(c.proj))
+                }
+            }
+        };
+        let Some(w0) = self.form.aux_first else {
+            self.form.aux_first = Some(w);
+            self.form.aux_field = field;
             self.form.message = None;
             return;
         };
-        if fp != pr {
+        if field != self.form.aux_field
+            && let (Some(a), Some(b)) = (self.form.aux_field, field)
+        {
             self.form.message = Some((
                 false,
-                format!("Обе точки новой оси должны быть в одном поле ({})", fp.name()),
+                format!("Обе точки новой оси должны быть в одном поле ({}, а не {})", a.name(), b.name()),
             ));
             return;
         }
-        let (du, dv) = (uv.0 - a, uv.1 - b);
-        let l = du.hypot(dv);
-        if l < 1e-6 {
+        if (w.0 - w0.0).hypot(w.1 - w0.1) < 1e-6 {
             return;
         }
-        // новые проекции — по другую сторону оси от проекций в базовом поле
-        let nrm = (-dv / l, du / l);
-        let mut sum = 0.0;
-        for g in geo.values() {
-            if let Some(p) = g.as_point() {
-                let (u, v) = pr.uv(p);
-                sum += (u - a) * nrm.0 + (v - b) * nrm.1;
+        let (frame, base, parent, bname) = match aux {
+            Some((pid, ag)) => (ag.frame, ag.base, Some(pid), o_name(&self.scene, pid)),
+            None => {
+                let pr = field.unwrap_or(Proj::H);
+                (Frame::main(pr), pr, None, pr.name().to_string())
             }
-        }
-        let side = if sum > 0.0 { -1.0 } else { 1.0 };
-        let def = Def::AuxProj { base: pr, p: [a, b], q: [uv.0, uv.1], side };
+        };
+        let (p, q) = (frame.st_of(w0), frame.st_of(w));
+        // новые проекции — по другую сторону оси от проекций на базовой плоскости
+        let side = frame.auto_side(p, q, &points);
+        let def = Def::AuxProj { base, parent, p: [p.0, p.1], q: [q.0, q.1], side };
         let id = self.scene.add(self.form.name.clone(), def);
         let n = o_name(&self.scene, id);
-        self.form.message = Some((true, format!("Создана плоскость {n} ⊥ {}", pr.name())));
+        self.form.message = Some((
+            true,
+            format!("Создана плоскость {n} ⊥ {bname}. Следующая будет строиться от {n} (база — в диалоге)."),
+        ));
         self.form.name = self.scene.suggest_name(Kind::Aux);
         self.form.reset_input();
+        // дальнейший перенос — от только что построенной плоскости
+        self.form.aux_base = Some(id);
         self.select_one(id, None);
     }
 
@@ -1724,6 +1773,38 @@ impl DgApp {
         if before != (self.form.plane_mode, self.form.circle_mode, self.form.ruled_mode, self.form.surf_mode) {
             self.form.reset_input();
         }
+        if tool == Tool::AuxPlane {
+            let auxes: Vec<(Id, String)> = self
+                .scene
+                .objects
+                .iter()
+                .filter(|o| o.def.kind() == Kind::Aux)
+                .map(|o| (o.id, o.name.clone()))
+                .collect();
+            if self.form.aux_base.is_some_and(|b| !auxes.iter().any(|a| a.0 == b)) {
+                self.form.aux_base = None;
+            }
+            let before = self.form.aux_base;
+            let cur = match self.form.aux_base {
+                Some(b) => format!("⊥ {}", o_name(&self.scene, b)),
+                None => "⊥ П₁ / П₂ / П₃ (по полю щелчка)".into(),
+            };
+            ui.horizontal(|ui| {
+                ui.label("Новая плоскость");
+                egui::ComboBox::from_id_salt("dlg_aux_base")
+                    .width(170.0)
+                    .selected_text(cur)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.form.aux_base, None, "⊥ П₁ / П₂ / П₃ (по полю щелчка)");
+                        for (id, name) in &auxes {
+                            ui.selectable_value(&mut self.form.aux_base, Some(*id), format!("⊥ {name}"));
+                        }
+                    });
+            });
+            if before != self.form.aux_base {
+                self.form.reset_input();
+            }
+        }
         let level_axis = (tool == Tool::Circle && self.form.circle_mode == CircleMode::Level)
             || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Torus);
         let has_r = level_axis || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Sphere);
@@ -1935,13 +2016,13 @@ impl DgApp {
                     });
                     ui.end_row();
                 }
-                Def::AuxProj { base, p, q, side } => {
-                    ui.label("Перпендикулярна");
-                    ui.label(base.name());
-                    ui.end_row();
-                    let (cu, cv) = match base {
-                        Proj::H => ("x", "y"),
-                        _ => ("x", "z"),
+                Def::AuxProj { base, parent, p, q, side } => {
+                    // координаты в поле базовой плоскости
+                    let (cu, cv) = match (parent, base) {
+                        (Some(_), _) => ("s", "t"),
+                        (None, Proj::H) => ("x", "y"),
+                        (None, Proj::V) => ("x", "z"),
+                        (None, Proj::W) => ("y", "z"),
                     };
                     for (lbl, pt) in [("Точка оси 1", p), ("Точка оси 2", q)] {
                         ui.label(lbl);

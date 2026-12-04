@@ -691,18 +691,22 @@ impl View3D {
 }
 
 /// Прямоугольник дополнительной плоскости проекций в пределах рабочего объёма:
-/// от базовой плоскости (новая ось) до наибольшей «высоты» объектов.
+/// вдоль новой оси и от базовой плоскости (новая ось) до наибольшей «высоты».
 fn aux_rect(ag: &AuxGeo, bx: &Aabb) -> Vec<V3> {
-    let (mut t0, mut t1, mut hmax) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
+    let f = ag.frame;
+    let (mut s0, mut s1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut h0, mut h1) = (0.0f64, 0.0f64);
     for c in bx.corners() {
-        let (u, v) = ag.base.uv(c);
-        let t = (u - ag.p.0) * ag.d.0 + (v - ag.p.1) * ag.d.1;
-        t0 = t0.min(t);
-        t1 = t1.max(t);
-        hmax = hmax.max(ag.height(c));
+        let (s, h) = f.st(c);
+        s0 = s0.min(s);
+        s1 = s1.max(s);
+        h0 = h0.min(h);
+        h1 = h1.max(h);
     }
-    let at = |t: f64, h: f64| AuxGeo::lift(ag.base, ag.p.0 + ag.d.0 * t, ag.p.1 + ag.d.1 * t, h);
-    vec![at(t0, 0.0), at(t1, 0.0), at(t1, hmax), at(t0, hmax)]
+    // основная часть — по сторону объектов (высоты ≥ 0)
+    let h0 = if h1 > 0.0 { 0.0 } else { h0 };
+    let at = |s: f64, h: f64| f.point3((s, h));
+    vec![at(s0, h0), at(s1, h0), at(s1, h1), at(s0, h1)]
 }
 
 fn centroid(p: &[V3]) -> V3 {

@@ -150,7 +150,8 @@ pub struct Note {
 #[derive(Default)]
 pub struct Overlay {
     /// Первая точка новой оси дополнительной плоскости проекций.
-    pub aux_first: Option<(crate::geom::Proj, f64, f64)>,
+    /// (точка эпюра в единицах длины от O, ось y вниз)
+    pub aux_first: Option<(f64, f64)>,
     /// Первая указанная проекция строящейся точки: (поле, координаты в поле).
     pub pending: Option<(crate::geom::Proj, f64, f64)>,
     pub notes: Vec<Note>,
