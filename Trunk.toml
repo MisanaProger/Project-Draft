@@ -1,0 +1,4 @@
+[build]
+target = "index.html"
+dist = "dist"
+# Для GitHub Pages public_url задаётся в workflow: --public-url /<repo>/

@@ -1,0 +1,517 @@
+//! Трёхмерный вид: наглядное изображение плоскостей проекций и объектов.
+//!
+//! Отрисовка сделана средствами 2D-рисовальщика egui: перспективная проекция,
+//! сортировка многоугольников по глубине и определение видимости участков
+//! прямых, закрытых плоскостями.
+
+use crate::common::*;
+use crate::geom::*;
+use crate::scene::{Geo, Id, Scene};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View3D {
+    pub yaw: f64,
+    pub pitch: f64,
+    pub dist: f64,
+    pub target: V3,
+    pub fov: f64,
+    #[serde(skip)]
+    needs_fit: bool,
+}
+
+impl Default for View3D {
+    fn default() -> Self {
+        Self {
+            yaw: 62f64.to_radians(),
+            pitch: 24f64.to_radians(),
+            dist: 300.0,
+            target: V3::new(40.0, 30.0, 30.0),
+            fov: 40f64.to_radians(),
+            needs_fit: true,
+        }
+    }
+}
+
+struct Cam {
+    eye: V3,
+    r: V3,
+    u: V3,
+    f: V3,
+    focal: f64,
+    center: Pos2,
+}
+
+const NEAR: f64 = 1.0;
+
+impl Cam {
+    fn to_cam(&self, p: V3) -> V3 {
+        let c = p - self.eye;
+        V3::new(c.dot(self.r), c.dot(self.u), c.dot(self.f))
+    }
+    fn screen(&self, c: V3) -> Pos2 {
+        Pos2::new(
+            self.center.x + (c.x * self.focal / c.z) as f32,
+            self.center.y - (c.y * self.focal / c.z) as f32,
+        )
+    }
+    fn point(&self, p: V3) -> Option<Pos2> {
+        let c = self.to_cam(p);
+        (c.z > NEAR).then(|| self.screen(c))
+    }
+    fn depth(&self, p: V3) -> f64 {
+        (p - self.eye).dot(self.f)
+    }
+    fn seg(&self, a: V3, b: V3) -> Option<(Pos2, Pos2)> {
+        let mut ca = self.to_cam(a);
+        let mut cb = self.to_cam(b);
+        if ca.z <= NEAR && cb.z <= NEAR {
+            return None;
+        }
+        if ca.z < NEAR {
+            ca = ca + (cb - ca) * ((NEAR - ca.z) / (cb.z - ca.z));
+        } else if cb.z < NEAR {
+            cb = cb + (ca - cb) * ((NEAR - cb.z) / (ca.z - cb.z));
+        }
+        Some((self.screen(ca), self.screen(cb)))
+    }
+    fn poly(&self, pts: &[V3]) -> Option<Vec<Pos2>> {
+        pts.iter().map(|p| self.point(*p)).collect()
+    }
+}
+
+/// Выпуклый многоугольник пользовательской плоскости — заслоняет линии.
+struct Occluder {
+    pl: Plane3,
+    poly: Vec<V3>,
+}
+
+impl Occluder {
+    fn hides(&self, eye: V3, q: V3) -> bool {
+        let dir = q - eye;
+        let den = self.pl.n.dot(dir);
+        if den.abs() < 1e-12 {
+            return false;
+        }
+        let t = (self.pl.d - self.pl.n.dot(eye)) / den;
+        if !(1e-3..0.995).contains(&t) {
+            return false;
+        }
+        let h = eye + dir * t;
+        let mut sign = 0.0;
+        let n = self.poly.len();
+        for i in 0..n {
+            let a = self.poly[i];
+            let b = self.poly[(i + 1) % n];
+            let s = self.pl.n.dot((b - a).cross(h - a));
+            if s.abs() < 1e-12 {
+                continue;
+            }
+            if sign == 0.0 {
+                sign = s.signum();
+            } else if s.signum() != sign {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl View3D {
+    pub fn fit(&mut self, bx: &Aabb) {
+        let fov = self.fov;
+        *self = Self::default();
+        self.fov = fov;
+        self.target = (bx.min + bx.max) * 0.5;
+        self.dist = (bx.max - bx.min).len() * 1.45;
+        self.needs_fit = false;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        scene: &Scene,
+        geo: &HashMap<Id, Geo>,
+        bx: &Aabb,
+        st: &Settings,
+        selected: Option<Id>,
+    ) -> Option<Option<Id>> {
+        if self.needs_fit {
+            self.fit(bx);
+        }
+        let resp = ui.interact(rect, ui.scope_id().with("view3d"), Sense::click_and_drag());
+
+        // --- ввод: вращение, панорамирование, масштаб
+        let pan = resp.dragged_by(egui::PointerButton::Secondary)
+            || resp.dragged_by(egui::PointerButton::Middle)
+            || (resp.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift));
+        if pan {
+            let d = resp.drag_delta();
+            let k = self.dist * (self.fov * 0.5).tan() * 2.0 / rect.height() as f64;
+            let (r, u, _) = self.basis();
+            self.target = self.target - r * (d.x as f64 * k) + u * (d.y as f64 * k);
+        } else if resp.dragged_by(egui::PointerButton::Primary) {
+            let d = resp.drag_delta();
+            self.yaw -= d.x as f64 * 0.008;
+            self.pitch = (self.pitch + d.y as f64 * 0.008).clamp(-1.55, 1.55);
+        }
+        if resp.hovered() {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let k = (-scroll as f64 * 0.0015).exp() / zoom as f64;
+            self.dist = (self.dist * k).clamp(5.0, 50_000.0);
+        }
+        if resp.double_clicked() {
+            self.fit(bx);
+        }
+
+        let (r, u, f) = self.basis();
+        let cam = Cam {
+            eye: self.target - f * self.dist,
+            r,
+            u,
+            f,
+            focal: rect.height() as f64 * 0.5 / (self.fov * 0.5).tan(),
+            center: rect.center(),
+        };
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(244, 246, 250));
+        let font = FontId::proportional(14.0);
+        let text = |pos: Pos2, anchor: Align2, t: String, font: FontId, col: Color32| {
+            ui.ctx()
+                .fonts_mut(|fv| Shape::text(fv, pos, anchor, t, font, col))
+        };
+
+        // --- плоскости проекций
+        let (lo, hi) = (bx.min, bx.max);
+        let p1 = vec![
+            V3::new(lo.x, lo.y, 0.0),
+            V3::new(hi.x, lo.y, 0.0),
+            V3::new(hi.x, hi.y, 0.0),
+            V3::new(lo.x, hi.y, 0.0),
+        ];
+        let p2 = vec![
+            V3::new(lo.x, 0.0, lo.z),
+            V3::new(hi.x, 0.0, lo.z),
+            V3::new(hi.x, 0.0, hi.z),
+            V3::new(lo.x, 0.0, hi.z),
+        ];
+        let p3 = vec![
+            V3::new(0.0, lo.y, lo.z),
+            V3::new(0.0, hi.y, lo.z),
+            V3::new(0.0, hi.y, hi.z),
+            V3::new(0.0, lo.y, hi.z),
+        ];
+        let mut base: Vec<(Vec<V3>, Color32, &str)> = vec![
+            (p1, Color32::from_rgba_unmultiplied(120, 160, 220, 50), "П₁"),
+            (p2, Color32::from_rgba_unmultiplied(120, 200, 140, 50), "П₂"),
+        ];
+        if st.show_p3 {
+            base.push((p3, Color32::from_rgba_unmultiplied(230, 200, 110, 50), "П₃"));
+        }
+        base.sort_by(|a, b| {
+            let da = cam.depth(centroid(&a.0));
+            let db = cam.depth(centroid(&b.0));
+            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (poly, col, name) in &base {
+            if let Some(sp) = cam.poly(poly) {
+                painter.add(Shape::convex_polygon(
+                    sp.clone(),
+                    *col,
+                    Stroke::new(1.0, Color32::from_gray(170)),
+                ));
+                // подпись в углу плоскости
+                let corner = poly[2];
+                if let Some(q) = cam.point(corner * 0.92 + centroid(poly) * 0.08) {
+                    painter.text(q, Align2::CENTER_CENTER, *name, font.clone(), Color32::from_gray(110));
+                }
+            }
+        }
+
+        // --- оси
+        let axes = [
+            (V3::new(lo.x, 0.0, 0.0), V3::new(hi.x, 0.0, 0.0), "X"),
+            (V3::new(0.0, lo.y, 0.0), V3::new(0.0, hi.y, 0.0), "Y"),
+            (V3::new(0.0, 0.0, lo.z), V3::new(0.0, 0.0, hi.z), "Z"),
+        ];
+        for (a, b, name) in axes {
+            if let Some((qa, qb)) = cam.seg(a, b) {
+                painter.line_segment([qa, qb], Stroke::new(1.6, AXIS_COLOR));
+                painter.text(
+                    qb + (qb - qa).normalized() * 10.0,
+                    Align2::CENTER_CENTER,
+                    name,
+                    FontId::proportional(16.0),
+                    AXIS_COLOR,
+                );
+            }
+        }
+        if let Some(q) = cam.point(V3::ZERO) {
+            painter.text(q + Vec2::new(4.0, 2.0), Align2::LEFT_TOP, "O", font.clone(), AXIS_COLOR);
+        }
+
+        // --- пользовательские плоскости
+        let mut occluders: Vec<Occluder> = Vec::new();
+        let mut planes: Vec<(f64, Vec<V3>, Color32, bool, Option<Vec<V3>>)> = Vec::new();
+        for o in scene.objects.iter().filter(|o| o.visible) {
+            if let Some(Geo::Plane(pl, pts)) = geo.get(&o.id) {
+                let poly = bx.clip_plane(*pl);
+                if poly.len() < 3 {
+                    continue;
+                }
+                occluders.push(Occluder { pl: *pl, poly: poly.clone() });
+                let tri = (pts.len() >= 3).then(|| pts.clone());
+                planes.push((
+                    cam.depth(centroid(&poly)),
+                    poly,
+                    color(o.color),
+                    selected == Some(o.id),
+                    tri,
+                ));
+            }
+        }
+        planes.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        for (_, poly, col, sel, tri) in &planes {
+            if let Some(sp) = cam.poly(poly) {
+                let fill = with_alpha(*col, if *sel { 85 } else { 55 });
+                let border = if *sel {
+                    Stroke::new(2.5, SELECT_COLOR)
+                } else {
+                    Stroke::new(1.2, with_alpha(*col, 200))
+                };
+                painter.add(Shape::convex_polygon(sp, fill, border));
+            }
+            if let Some(tri) = tri
+                && let Some(sp) = cam.poly(tri)
+            {
+                painter.add(Shape::convex_polygon(
+                    sp,
+                    with_alpha(*col, 70),
+                    Stroke::new(1.0, *col),
+                ));
+            }
+        }
+
+        let eye = cam.eye;
+        let hidden = |q: V3| occluders.iter().any(|oc| oc.hides(eye, q));
+
+        // Отрезок, разбитый на участки с учётом видимости.
+        let draw_vis = |a: V3, b: V3, stroke: Stroke, out: &mut Vec<Shape>| {
+            const N: usize = 48;
+            let mut run_start = 0usize;
+            let mut run_hidden = hidden(a + (b - a) * (0.5 / N as f64));
+            let flush = |i0: usize, i1: usize, hid: bool, out: &mut Vec<Shape>| {
+                let pa = a + (b - a) * (i0 as f64 / N as f64);
+                let pb = a + (b - a) * (i1 as f64 / N as f64);
+                if let Some((qa, qb)) = cam.seg(pa, pb) {
+                    if hid {
+                        if st.show_hidden {
+                            out.extend(Shape::dashed_line(
+                                &[qa, qb],
+                                Stroke::new(1.0, with_alpha(stroke.color, 150)),
+                                5.0,
+                                4.0,
+                            ));
+                        }
+                    } else {
+                        out.push(Shape::line_segment([qa, qb], stroke));
+                    }
+                }
+            };
+            for i in 1..N {
+                let h = hidden(a + (b - a) * ((i as f64 + 0.5) / N as f64));
+                if h != run_hidden {
+                    flush(run_start, i, run_hidden, out);
+                    run_start = i;
+                    run_hidden = h;
+                }
+            }
+            flush(run_start, N, run_hidden, out);
+        };
+
+        let mut shapes: Vec<Shape> = Vec::new();
+        let mut top: Vec<Shape> = Vec::new();
+        let mut hits: Vec<(Pos2, Option<Pos2>, Id)> = Vec::new();
+        let thin = |c: Color32| Stroke::new(1.0, with_alpha(c, 170));
+        let projections = |p: V3| -> Vec<V3> {
+            let mut v = vec![V3::new(p.x, p.y, 0.0), V3::new(p.x, 0.0, p.z)];
+            if st.show_p3 {
+                v.push(V3::new(0.0, p.y, p.z));
+            }
+            v
+        };
+
+        for o in scene.objects.iter().filter(|o| o.visible) {
+            let Some(g) = geo.get(&o.id) else { continue };
+            let col = color(o.color);
+            let sel = selected == Some(o.id);
+            match g {
+                Geo::Point(p) => {
+                    let p = *p;
+                    if st.show_3d_projections {
+                        let pr = projections(p);
+                        for (i, q) in pr.iter().enumerate() {
+                            if let Some((a, b)) = cam.seg(p, *q) {
+                                shapes.extend(Shape::dashed_line(&[a, b], thin(LINK_COLOR), 4.0, 3.0));
+                            }
+                            if let Some(s) = cam.point(*q) {
+                                top.push(Shape::circle_filled(s, 2.6, with_alpha(col, 200)));
+                                if st.show_labels {
+                                    top.push(text(
+                                        s + Vec2::new(4.0, -2.0),
+                                        Align2::LEFT_BOTTOM,
+                                        sub(&o.name, i as u8 + 1),
+                                        FontId::proportional(12.0),
+                                        with_alpha(col, 220),
+                                    ));
+                                }
+                            }
+                        }
+                        // ломаные связи с осями: A1 → Ax ← A2
+                        let ax = V3::new(p.x, 0.0, 0.0);
+                        for q in [pr[0], pr[1]] {
+                            if let Some((a, b)) = cam.seg(q, ax) {
+                                shapes.extend(Shape::dashed_line(&[a, b], thin(LINK_COLOR), 3.0, 3.0));
+                            }
+                        }
+                    }
+                    if let Some(s) = cam.point(p) {
+                        let hid = hidden(p);
+                        if sel {
+                            top.push(Shape::circle_filled(s, 9.0, with_alpha(SELECT_COLOR, 120)));
+                        }
+                        let c = if hid { with_alpha(col, 110) } else { col };
+                        top.push(Shape::circle_filled(s, 4.5, c));
+                        top.push(Shape::circle_stroke(s, 4.5, Stroke::new(1.0, Color32::WHITE)));
+                        hits.push((s, None, o.id));
+                        if st.show_labels {
+                            top.push(text(
+                                s + Vec2::new(6.0, -5.0),
+                                Align2::LEFT_BOTTOM,
+                                o.name.clone(),
+                                font.clone(),
+                                c,
+                            ));
+                        }
+                    }
+                }
+                Geo::Segment(..) | Geo::Line(_) => {
+                    let ends = match g {
+                        Geo::Segment(a, b) => Some((*a, *b)),
+                        Geo::Line(l) => bx.clip_line(*l),
+                        _ => None,
+                    };
+                    let Some((a, b)) = ends else { continue };
+                    if st.show_3d_projections {
+                        let (pa, pb) = (projections(a), projections(b));
+                        for i in 0..pa.len() {
+                            if let Some((qa, qb)) = cam.seg(pa[i], pb[i]) {
+                                shapes.push(Shape::line_segment([qa, qb], thin(col)));
+                            }
+                        }
+                    }
+                    if sel && let Some((qa, qb)) = cam.seg(a, b) {
+                        shapes.push(Shape::line_segment(
+                            [qa, qb],
+                            Stroke::new(7.0, with_alpha(SELECT_COLOR, 110)),
+                        ));
+                    }
+                    draw_vis(a, b, Stroke::new(if sel { 3.0 } else { 2.0 }, col), &mut shapes);
+                    if let Some((qa, qb)) = cam.seg(a, b) {
+                        hits.push((qa, Some(qb), o.id));
+                        if st.show_labels {
+                            let at = qb + (qa - qb).normalized() * 14.0
+                                + (qb - qa).normalized().rot90() * 9.0;
+                            top.push(text(at, Align2::CENTER_CENTER, o.name.clone(), font.clone(), col));
+                        }
+                    }
+                }
+                Geo::Plane(pl, _) => {
+                    if st.show_traces {
+                        let mut tr = vec![V3::Z, V3::Y];
+                        if st.show_p3 {
+                            tr.push(V3::X);
+                        }
+                        for n in tr {
+                            if let Some(t) = intersect_planes(*pl, Plane3 { n, d: 0.0 })
+                                && let Some((a, b)) = bx.clip_line(t)
+                                && let Some((qa, qb)) = cam.seg(a, b)
+                            {
+                                shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.6, col)));
+                            }
+                        }
+                    }
+                    let poly = bx.clip_plane(*pl);
+                    if let Some(sp) = cam.poly(&poly) {
+                        for i in 0..sp.len() {
+                            hits.push((sp[i], Some(sp[(i + 1) % sp.len()]), o.id));
+                        }
+                        if st.show_labels && !sp.is_empty() {
+                            let c = sp.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2()) / sp.len() as f32;
+                            let at = (sp[0].to_vec2() * 0.3 + c * 0.7).to_pos2();
+                            top.push(text(at, Align2::CENTER_CENTER, o.name.clone(), FontId::proportional(16.0), col));
+                        }
+                    }
+                }
+                Geo::Invalid(_) => {}
+            }
+        }
+        painter.extend(shapes);
+        painter.extend(top);
+
+        painter.text(
+            rect.left_top() + Vec2::new(8.0, 6.0),
+            Align2::LEFT_TOP,
+            "3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб, двойной щелчок — сброс",
+            FontId::proportional(12.0),
+            Color32::from_gray(90),
+        );
+
+        if resp.clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let mut best: Option<(f32, Id)> = None;
+            for (a, b, id) in &hits {
+                let (d, lim) = match b {
+                    None => ((*a - pos).length() - 4.0, 9.0),
+                    Some(b) => (seg_dist(pos, *a, *b) + 2.0, 6.0),
+                };
+                if d < lim && best.is_none_or(|x| d < x.0) {
+                    best = Some((d, *id));
+                }
+            }
+            return Some(best.map(|b| b.1));
+        }
+        None
+    }
+
+    fn basis(&self) -> (V3, V3, V3) {
+        let (cp, sp) = (self.pitch.cos(), self.pitch.sin());
+        let (cy, sy) = (self.yaw.cos(), self.yaw.sin());
+        let back = V3::new(cp * cy, cp * sy, sp); // от цели к камере
+        let f = -back;
+        let r = f.cross(V3::Z).normalized();
+        let u = r.cross(f);
+        (r, u, f)
+    }
+}
+
+fn centroid(p: &[V3]) -> V3 {
+    p.iter().fold(V3::ZERO, |s, q| s + *q) / p.len().max(1) as f64
+}
+
+fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let l2 = ab.length_sq();
+    if l2 < 1e-6 {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
+}

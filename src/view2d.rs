@@ -1,0 +1,478 @@
+//! Двумерный вид: эпюр Монжа (комплексный чертёж).
+//!
+//! Принята отечественная система обозначений: ось X направлена влево от
+//! начала координат O, фронтальная проекция (x, z) — над осью X,
+//! горизонтальная (x, y) — под осью, профильная (y, z) — справа от оси Z.
+
+use crate::common::*;
+use crate::geom::*;
+use crate::scene::{Def, Geo, Id, Scene};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Плоскость проекций.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proj {
+    H,
+    V,
+    W,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View2D {
+    /// Смещение начала координат O от центра области (в пикселях).
+    pub offset: Vec2,
+    /// Пикселей на единицу длины.
+    pub scale: f32,
+    #[serde(skip)]
+    drag_point: Option<(Id, Proj)>,
+}
+
+impl Default for View2D {
+    fn default() -> Self {
+        Self {
+            offset: Vec2::new(150.0, 0.0),
+            scale: 3.0,
+            drag_point: None,
+        }
+    }
+}
+
+enum Hit {
+    Point(Pos2, Id, Proj, bool),
+    Seg(Pos2, Pos2, Id),
+}
+
+struct Mapper {
+    o: Pos2,
+    s: f32,
+}
+
+impl Mapper {
+    fn map(&self, pr: Proj, p: V3) -> Pos2 {
+        let s = self.s as f64;
+        let (dx, dy) = match pr {
+            Proj::H => (-p.x * s, p.y * s),
+            Proj::V => (-p.x * s, -p.z * s),
+            Proj::W => (p.y * s, -p.z * s),
+        };
+        self.o + Vec2::new(dx as f32, dy as f32)
+    }
+    /// Обратное преобразование: точка экрана → пара координат в плоскости проекций.
+    fn unmap(&self, pr: Proj, q: Pos2) -> (f64, f64) {
+        let dx = ((q.x - self.o.x) / self.s) as f64;
+        let dy = ((q.y - self.o.y) / self.s) as f64;
+        match pr {
+            Proj::H => (-dx, dy),  // (x, y)
+            Proj::V => (-dx, -dy), // (x, z)
+            Proj::W => (dx, -dy),  // (y, z)
+        }
+    }
+}
+
+fn dist_to_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let l2 = ab.length_sq();
+    if l2 < 1e-6 {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
+}
+
+impl View2D {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Рисует эпюр и обрабатывает ввод. Возвращает объект, по которому щёлкнули.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        scene: &mut Scene,
+        geo: &HashMap<Id, Geo>,
+        bx: &Aabb,
+        st: &Settings,
+        selected: Option<Id>,
+    ) -> Option<Option<Id>> {
+        let resp = ui.interact(rect, ui.scope_id().with("view2d"), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, BG_COLOR);
+
+        let m = Mapper {
+            o: rect.center() + self.offset,
+            s: self.scale,
+        };
+        let projs: &[Proj] = if st.show_p3 {
+            &[Proj::H, Proj::V, Proj::W]
+        } else {
+            &[Proj::H, Proj::V]
+        };
+
+        let hover = resp.hover_pos();
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut shapes: Vec<Shape> = Vec::new();
+        let mut top: Vec<Shape> = Vec::new(); // точки и подписи — поверх
+        let font = FontId::proportional(14.0);
+
+        // --- сетка
+        if st.show_grid {
+            let step = [1.0f32, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0]
+                .into_iter()
+                .find(|s| s * self.scale >= 18.0)
+                .unwrap_or(500.0)
+                * self.scale;
+            let gc = Color32::from_gray(232);
+            let mut x = m.o.x - ((m.o.x - rect.left()) / step).floor() * step;
+            while x < rect.right() {
+                shapes.push(Shape::line_segment(
+                    [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+                    Stroke::new(1.0, gc),
+                ));
+                x += step;
+            }
+            let mut y = m.o.y - ((m.o.y - rect.top()) / step).floor() * step;
+            while y < rect.bottom() {
+                shapes.push(Shape::line_segment(
+                    [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                    Stroke::new(1.0, gc),
+                ));
+                y += step;
+            }
+        }
+
+        // --- оси
+        let ax = Stroke::new(1.3, AXIS_COLOR);
+        let right_end = if st.show_p3 { rect.right() } else { m.o.x };
+        shapes.push(Shape::line_segment(
+            [Pos2::new(rect.left(), m.o.y), Pos2::new(right_end, m.o.y)],
+            ax,
+        ));
+        shapes.push(Shape::line_segment(
+            [Pos2::new(m.o.x, rect.top()), Pos2::new(m.o.x, rect.bottom())],
+            ax,
+        ));
+        let afont = FontId::proportional(16.0);
+        let axis_labels: Vec<(Pos2, Align2, &str)> = {
+            let mut v = vec![
+                (Pos2::new(rect.left() + 8.0, m.o.y - 4.0), Align2::LEFT_BOTTOM, "X"),
+                (Pos2::new(m.o.x + 6.0, rect.top() + 6.0), Align2::LEFT_TOP, "Z"),
+                (Pos2::new(m.o.x + 6.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, "Y"),
+                (Pos2::new(m.o.x + 5.0, m.o.y + 3.0), Align2::LEFT_TOP, "O"),
+            ];
+            if st.show_p3 {
+                v.push((Pos2::new(rect.right() - 8.0, m.o.y + 4.0), Align2::RIGHT_TOP, "Y"));
+            }
+            v
+        };
+        if st.show_p3 {
+            // постоянная прямая эпюра (биссектриса)
+            let len = (rect.right() - m.o.x).max(rect.bottom() - m.o.y).max(0.0);
+            shapes.push(Shape::line_segment(
+                [m.o, m.o + Vec2::new(len, len)],
+                Stroke::new(1.0, Color32::from_gray(150)),
+            ));
+        }
+        // подписи полей
+        let field_font = FontId::proportional(13.0);
+        let fc = Color32::from_gray(160);
+        let field_labels = [
+            (m.o + Vec2::new(-10.0, -10.0), Align2::RIGHT_BOTTOM, "П₂"),
+            (m.o + Vec2::new(-10.0, 10.0), Align2::RIGHT_TOP, "П₁"),
+        ];
+
+        // --- объекты
+        let link = Stroke::new(0.8, LINK_COLOR);
+        for o in scene.objects.iter().filter(|o| o.visible) {
+            let Some(g) = geo.get(&o.id) else { continue };
+            let sel = selected == Some(o.id);
+            let col = color(o.color);
+            let width = if sel { 2.8 } else { 1.6 };
+            let stroke = Stroke::new(width, col);
+            match g {
+                Geo::Point(p) => {
+                    let p = *p;
+                    let ph = m.map(Proj::H, p);
+                    let pv = m.map(Proj::V, p);
+                    let pw = m.map(Proj::W, p);
+                    if st.show_links {
+                        shapes.extend(Shape::dashed_line(&[ph, pv], link, 5.0, 3.0));
+                        if st.show_p3 {
+                            shapes.extend(Shape::dashed_line(&[pv, pw], link, 5.0, 3.0));
+                            // через постоянную прямую: (x,y) → (y,y) → (y,z)
+                            let k = m.o + Vec2::new(pw.x - m.o.x, pw.x - m.o.x);
+                            shapes.extend(Shape::dashed_line(&[ph, k, pw], link, 5.0, 3.0));
+                        }
+                    }
+                    let free = matches!(o.def, Def::Point { .. });
+                    for (i, pr) in projs.iter().enumerate() {
+                        let q = m.map(*pr, p);
+                        if sel {
+                            top.push(Shape::circle_filled(q, 7.0, with_alpha(SELECT_COLOR, 120)));
+                        }
+                        top.push(Shape::circle_filled(q, 3.8, col));
+                        if !free {
+                            top.push(Shape::circle_stroke(q, 5.5, Stroke::new(1.0, col)));
+                        }
+                        hits.push(Hit::Point(q, o.id, *pr, free));
+                        if st.show_labels {
+                            top.push(painter_text(
+                                ui,
+                                q + Vec2::new(5.0, -4.0),
+                                Align2::LEFT_BOTTOM,
+                                sub(&o.name, i as u8 + 1),
+                                font.clone(),
+                                col,
+                            ));
+                        }
+                    }
+                }
+                Geo::Segment(..) | Geo::Line(_) => {
+                    let ends = match g {
+                        Geo::Segment(a, b) => Some((*a, *b)),
+                        Geo::Line(l) => bx.clip_line(*l),
+                        _ => None,
+                    };
+                    let Some((a, b)) = ends else { continue };
+                    for (i, pr) in projs.iter().enumerate() {
+                        let (qa, qb) = (m.map(*pr, a), m.map(*pr, b));
+                        if sel {
+                            shapes.push(Shape::line_segment(
+                                [qa, qb],
+                                Stroke::new(7.0, with_alpha(SELECT_COLOR, 110)),
+                            ));
+                        }
+                        if (qa - qb).length() < 0.8 {
+                            // проецирующая прямая вырождается в точку
+                            top.push(Shape::circle_stroke(qa, 4.5, stroke));
+                        } else {
+                            shapes.push(Shape::line_segment([qa, qb], stroke));
+                        }
+                        hits.push(Hit::Seg(qa, qb, o.id));
+                        if st.show_labels {
+                            let at = qb + (qb - qa).normalized() * -14.0;
+                            let n = (qb - qa).normalized().rot90() * 8.0;
+                            top.push(painter_text(
+                                ui,
+                                at + n,
+                                Align2::CENTER_CENTER,
+                                sub(&o.name, i as u8 + 1),
+                                font.clone(),
+                                col,
+                            ));
+                        }
+                    }
+                }
+                Geo::Plane(pl, pts) => {
+                    // проекции определяющего треугольника
+                    if pts.len() >= 3 {
+                        for pr in projs {
+                            let poly: Vec<Pos2> = pts.iter().map(|p| m.map(*pr, *p)).collect();
+                            let alpha = if sel { 70 } else { 35 };
+                            shapes.push(Shape::convex_polygon(
+                                poly.clone(),
+                                with_alpha(col, alpha),
+                                Stroke::NONE,
+                            ));
+                            for i in 0..poly.len() {
+                                hits.push(Hit::Seg(poly[i], poly[(i + 1) % poly.len()], o.id));
+                            }
+                        }
+                    }
+                    if st.show_traces {
+                        let traces = [
+                            (Proj::H, V3::Z, "h"),
+                            (Proj::V, V3::Y, "f"),
+                            (Proj::W, V3::X, "p"),
+                        ];
+                        for (pr, n, letter) in traces {
+                            if pr == Proj::W && !st.show_p3 {
+                                continue;
+                            }
+                            let Some(t) = intersect_planes(*pl, Plane3 { n, d: 0.0 }) else {
+                                continue;
+                            };
+                            let Some((a, b)) = bx.clip_line(t) else { continue };
+                            let (qa, qb) = (m.map(pr, a), m.map(pr, b));
+                            if sel {
+                                shapes.push(Shape::line_segment(
+                                    [qa, qb],
+                                    Stroke::new(7.0, with_alpha(SELECT_COLOR, 110)),
+                                ));
+                            }
+                            shapes.push(Shape::line_segment([qa, qb], Stroke::new(width, col)));
+                            hits.push(Hit::Seg(qa, qb, o.id));
+                            if st.show_labels {
+                                // подпись у конца, дальнего от оси
+                                let far = if (qa - m.o).length() > (qb - m.o).length() {
+                                    (qa, qb)
+                                } else {
+                                    (qb, qa)
+                                };
+                                let at = far.0 + (far.1 - far.0).normalized() * 16.0;
+                                let nrm = (far.1 - far.0).normalized().rot90() * 9.0;
+                                top.push(painter_text(
+                                    ui,
+                                    at + nrm,
+                                    Align2::CENTER_CENTER,
+                                    format!("{letter}₀{}", o.name),
+                                    font.clone(),
+                                    col,
+                                ));
+                            }
+                        }
+                    }
+                }
+                Geo::Invalid(_) => {}
+            }
+        }
+
+        painter.extend(shapes);
+        for (p, a, t) in axis_labels {
+            painter.text(p, a, t, afont.clone(), AXIS_COLOR);
+        }
+        for (p, a, t) in field_labels {
+            painter.text(p, a, t, field_font.clone(), fc);
+        }
+        if st.show_p3 {
+            painter.text(
+                m.o + Vec2::new(10.0, -10.0),
+                Align2::LEFT_BOTTOM,
+                "П₃",
+                field_font.clone(),
+                fc,
+            );
+        }
+        painter.extend(top);
+
+        // --- поиск объекта под курсором
+        let pick = |pos: Pos2, only_free: bool| -> Option<(Id, Proj)> {
+            let mut best: Option<(f32, Id, Proj)> = None;
+            for h in &hits {
+                if let Hit::Point(q, id, pr, free) = h {
+                    if only_free && !free {
+                        continue;
+                    }
+                    let d = (*q - pos).length();
+                    if d < 9.0 && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, *id, *pr));
+                    }
+                }
+            }
+            best.map(|b| (b.1, b.2))
+        };
+        let pick_any = |pos: Pos2| -> Option<Id> {
+            if let Some((id, _)) = pick(pos, false) {
+                return Some(id);
+            }
+            let mut best: Option<(f32, Id)> = None;
+            for h in &hits {
+                if let Hit::Seg(a, b, id) = h {
+                    let d = dist_to_seg(pos, *a, *b);
+                    if d < 6.0 && best.is_none_or(|x| d < x.0) {
+                        best = Some((d, *id));
+                    }
+                }
+            }
+            best.map(|b| b.1)
+        };
+
+        // --- ввод
+        if resp.drag_started() {
+            self.drag_point = resp.interact_pointer_pos().and_then(|p| pick(p, true));
+        }
+        if resp.dragged() {
+            match self.drag_point {
+                Some((id, pr)) => {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let (mut a, mut b) = m.unmap(pr, pos);
+                        if st.snap > 0.0 {
+                            a = (a / st.snap).round() * st.snap;
+                            b = (b / st.snap).round() * st.snap;
+                        }
+                        if let Some(o) = scene.get_mut(id)
+                            && let Def::Point { p } = &mut o.def
+                        {
+                            match pr {
+                                Proj::H => (p.x, p.y) = (a, b),
+                                Proj::V => (p.x, p.z) = (a, b),
+                                Proj::W => (p.y, p.z) = (a, b),
+                            }
+                        }
+                    }
+                }
+                None => self.offset += resp.drag_delta(),
+            }
+        }
+        if resp.drag_stopped() {
+            self.drag_point = None;
+        }
+        if let Some(hp) = hover {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let k = (scroll * 0.0015).exp() * zoom;
+            if (k - 1.0).abs() > 1e-4 {
+                let new_scale = (self.scale * k).clamp(0.2, 60.0);
+                let k = new_scale / self.scale;
+                let o = rect.center() + self.offset;
+                let o2 = hp + (o - hp) * k;
+                self.offset = o2 - rect.center();
+                self.scale = new_scale;
+            }
+            if pick(hp, true).is_some() || self.drag_point.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            // координаты под курсором
+            let dx = hp.x - m.o.x;
+            let dy = hp.y - m.o.y;
+            let txt = if dy <= 0.0 && (dx <= 0.0 || !st.show_p3) {
+                let (x, z) = m.unmap(Proj::V, hp);
+                format!("П₂: x = {}, z = {}", fmt(x), fmt(z))
+            } else if dy <= 0.0 {
+                let (y, z) = m.unmap(Proj::W, hp);
+                format!("П₃: y = {}, z = {}", fmt(y), fmt(z))
+            } else {
+                let (x, y) = m.unmap(Proj::H, hp);
+                format!("П₁: x = {}, y = {}", fmt(x), fmt(y))
+            };
+            painter.text(
+                rect.left_bottom() + Vec2::new(8.0, -6.0),
+                Align2::LEFT_BOTTOM,
+                txt,
+                FontId::monospace(12.0),
+                Color32::from_gray(90),
+            );
+        }
+        painter.text(
+            rect.left_top() + Vec2::new(8.0, 6.0),
+            Align2::LEFT_TOP,
+            "Эпюр (комплексный чертёж)",
+            FontId::proportional(14.0),
+            Color32::from_gray(70),
+        );
+
+        if resp.clicked() {
+            return Some(resp.interact_pointer_pos().and_then(pick_any));
+        }
+        if resp.double_clicked() {
+            self.reset();
+        }
+        None
+    }
+}
+
+use crate::scene::fmt;
+
+fn painter_text(
+    ui: &egui::Ui,
+    pos: Pos2,
+    anchor: Align2,
+    text: String,
+    font: FontId,
+    color: Color32,
+) -> Shape {
+    ui.ctx().fonts_mut(|f| Shape::text(f, pos, anchor, text, font, color))
+}
