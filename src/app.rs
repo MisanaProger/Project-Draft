@@ -1499,9 +1499,8 @@ impl DgApp {
 
     /// Новая точка двумя щелчками в разных полях эпюра (первый — запоминается).
     fn point_by_clicks(&mut self, c: &Click2D, geo: &HashMap<Id, Geo>) -> Option<Id> {
-        if let Some((pa, pb)) = self.point_axis(geo)
-            && self.ordered_points(pb)
-        {
+        // по порядку «исходная (текущая) плоскость → вторая плоскость оси»
+        if let Some((pa, pb)) = self.point_axis(geo) {
             let p = self.aux_point_click(c, pa, pb, geo)?;
             return Some(self.add_point_at(p));
         }
@@ -1785,11 +1784,6 @@ impl DgApp {
         }
     }
 
-    /// Точка строится по порядку «исходная плоскость → вторая»: при нескольких
-    /// плоскостях (есть доп. плоскости или π₃) и для пары с доп. плоскостью.
-    fn ordered_points(&self, b: PlaneRef) -> bool {
-        matches!(b, PlaneRef::Aux(_)) || self.planes().len() > 2
-    }
     /// Исходная (текущая) и вторая плоскость пары `a`–`b`.
     fn point_planes(&self, a: PlaneRef, b: PlaneRef) -> (PlaneRef, PlaneRef) {
         if self.cur_plane() == b { (b, a) } else { (a, b) }
@@ -2943,7 +2937,6 @@ impl DgApp {
         if matches!(self.form.tool, Tool::Point | Tool::Segment | Tool::Line)
             && self.form.slots.is_empty()
             && let Some((a, b)) = self.point_axis(&self.scene.evaluate())
-            && self.ordered_points(b)
         {
             let ax = self.axis_label(a, b);
             let (src, dst) = self.point_planes(a, b);
@@ -3509,7 +3502,7 @@ mod tests {
         let q = app.scene.objects.last().unwrap();
         let Def::Point { p: got } = q.def else { panic!() };
         assert!((got - p).len() < 0.6, "{got:?}");
-        // при нескольких плоскостях и паре π₁–π₂, текущая π₂: сначала π₂, затем π₁
+        // пара π₁–π₂, текущая π₂: сначала π₂, затем π₁
         app.set_cur_plane(PlaneRef::Main(Proj::V));
         app.form.pt_axis = Some((PlaneRef::Main(Proj::H), PlaneRef::Main(Proj::V)));
         let (fh, fv) = (crate::scene::Frame::main(Proj::H), crate::scene::Frame::main(Proj::V));
