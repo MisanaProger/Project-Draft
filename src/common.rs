@@ -29,6 +29,10 @@ pub struct Settings {
     pub show_constraints: bool,
     /// Образующие линейчатых поверхностей.
     pub show_generators: bool,
+    /// Видимость на эпюре: плоские фигуры и поверхности непрозрачны, закрытое — штрихом.
+    pub show_visibility: bool,
+    /// Конкурирующие точки для двух выбранных прямых.
+    pub show_competing: bool,
     /// Тёмная тема.
     #[serde(default)]
     pub dark: bool,
@@ -49,6 +53,8 @@ impl Default for Settings {
             show_hidden: true,
             show_constraints: true,
             show_generators: true,
+            show_visibility: true,
+            show_competing: true,
             dark: false,
             split: 0.5,
         }

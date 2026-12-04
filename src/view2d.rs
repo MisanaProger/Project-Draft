@@ -9,6 +9,7 @@ use crate::geom::*;
 use crate::scene::{Def, Geo, Id, Scene};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
+use crate::visibility::Occluders;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -322,6 +323,16 @@ impl View2D {
             (m.o + Vec2::new(-14.0, 12.0), Vec2::new(-1.0, 1.0), "π₁"),
         ];
 
+        // --- видимость: непрозрачные фигуры плоскостей и поверхности
+        let opaque = if st.show_visibility {
+            crate::visibility::opaque_triangles(geo, &|id| scene.get(id).is_some_and(|o| o.visible))
+        } else {
+            vec![]
+        };
+        let mk_occ = |f: crate::scene::Frame| (!opaque.is_empty()).then(|| Occluders::new(f, &opaque));
+        let occ_main: Vec<Option<Occluders>> =
+            projs.iter().map(|pr| mk_occ(crate::scene::Frame::main(*pr))).collect();
+
         // --- объекты
         let link = Stroke::new(0.8, link_color());
         for o in scene.objects.iter().filter(|o| o.visible) {
@@ -380,7 +391,7 @@ impl View2D {
                             // проецирующая прямая вырождается в точку
                             top.push(Shape::circle_stroke(qa, 4.5, stroke));
                         } else {
-                            shapes.push(Shape::line_segment([qa, qb], stroke));
+                            vis_line(&mut shapes, occ_main[i].as_ref(), o.id, &[a, b], &|p| m.map(*pr, p), stroke);
                         }
                         hits.push(Hit::Seg(qa, qb, o.id, *pr));
                         let is_seg = matches!(g, Geo::Segment(..));
@@ -395,7 +406,9 @@ impl View2D {
                 Geo::Plane(pl, pts) => {
                     // проекции определяющего треугольника
                     if pts.len() >= 3 {
-                        for pr in projs {
+                        let mut loop3 = pts.clone();
+                        loop3.push(pts[0]);
+                        for (i, pr) in projs.iter().enumerate() {
                             let poly: Vec<Pos2> = pts.iter().map(|p| m.map(*pr, *p)).collect();
                             let alpha = if sel { 70 } else { 35 };
                             shapes.push(Shape::convex_polygon(
@@ -403,11 +416,10 @@ impl View2D {
                                 with_alpha(col, alpha),
                                 Stroke::NONE,
                             ));
-                            let mut closed = poly.clone();
-                            closed.push(poly[0]);
-                            shapes.push(Shape::line(closed, Stroke::new(1.2, gray(70))));
-                            for i in 0..poly.len() {
-                                hits.push(Hit::Seg(poly[i], poly[(i + 1) % poly.len()], o.id, *pr));
+                            let edge = Stroke::new(1.2, gray(70));
+                            vis_line(&mut shapes, occ_main[i].as_ref(), o.id, &loop3, &|p| m.map(*pr, p), edge);
+                            for k in 0..poly.len() {
+                                hits.push(Hit::Seg(poly[k], poly[(k + 1) % poly.len()], o.id, *pr));
                             }
                         }
                     }
@@ -456,7 +468,11 @@ impl View2D {
                         if sel {
                             shapes.push(Shape::line(q.clone(), Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
                         }
-                        shapes.push(Shape::line(q.clone(), stroke));
+                        let mut p3 = pts.clone();
+                        if *closed && !p3.is_empty() {
+                            p3.push(p3[0]);
+                        }
+                        vis_line(&mut shapes, occ_main[i].as_ref(), o.id, &p3, &|p| m.map(*pr, p), stroke);
                         for w in q.windows(2) {
                             hits.push(Hit::Seg(w[0], w[1], o.id, *pr));
                         }
@@ -477,14 +493,16 @@ impl View2D {
                         let mut label_at: Option<Pos2> = None;
                         if st.show_generators {
                             for (a, b) in sg.generators(16) {
-                                shapes.push(Shape::line_segment(
-                                    [m.map(*pr, a), m.map(*pr, b)],
-                                    Stroke::new(0.8, with_alpha(col, 110)),
-                                ));
+                                let gs = Stroke::new(0.8, with_alpha(col, 110));
+                                vis_line(&mut shapes, occ_main[i].as_ref(), o.id, &[a, b], &|p| m.map(*pr, p), gs);
                             }
                         }
                         // очерк
-                        for (a, b) in sg.silhouette(view, &normals) {
+                        let sil = sg.silhouette(view, &normals);
+                        for line in crate::visibility::chain(&sil) {
+                            vis_line(&mut shapes, occ_main[i].as_ref(), o.id, &line, &|p| m.map(*pr, p), stroke);
+                        }
+                        for (a, b) in sil {
                             let (qa, qb) = (m.map(*pr, a), m.map(*pr, b));
                             if sel {
                                 shapes.push(Shape::line_segment(
@@ -492,7 +510,6 @@ impl View2D {
                                     Stroke::new(6.0, with_alpha(SELECT_COLOR, 100)),
                                 ));
                             }
-                            shapes.push(Shape::line_segment([qa, qb], stroke));
                             hits.push(Hit::Seg(qa, qb, o.id, *pr));
                             if label_at.is_none_or(|l| qa.y < l.y) {
                                 label_at = Some(qa);
@@ -504,7 +521,7 @@ impl View2D {
                             if sel {
                                 shapes.push(Shape::line(q.clone(), Stroke::new(6.0, with_alpha(SELECT_COLOR, 100))));
                             }
-                            shapes.push(Shape::line(q.clone(), stroke));
+                            vis_line(&mut shapes, occ_main[i].as_ref(), o.id, &line, &|p| m.map(*pr, p), stroke);
                             for w in q.windows(2) {
                                 hits.push(Hit::Seg(w[0], w[1], o.id, *pr));
                             }
@@ -631,6 +648,8 @@ impl View2D {
             labels.push(Lbl::at(end - along * 24.0, new_side, o.name.clone(), field_font.clone(), col));
             labels.push(Lbl::at(end - along * 24.0, -new_side + along * 0.0, bname, field_font.clone(), fc));
             let pnt = |v: V3| m.map2(f.epure_of(v));
+            let occ = mk_occ(f);
+            let occ = occ.as_ref();
             // проекции объектов на новую плоскость
             for other in scene.objects.iter().filter(|x| x.visible && x.id != o.id) {
                 let Some(g2) = geo.get(&other.id) else { continue };
@@ -659,7 +678,7 @@ impl View2D {
                         if (qa - qb).length() < 0.8 {
                             top.push(Shape::circle_stroke(qa, 4.5, st2));
                         } else {
-                            shapes.push(Shape::line_segment([qa, qb], st2));
+                            vis_line(&mut shapes, occ, other.id, &[a, b], &pnt, st2);
                         }
                         let is_seg = matches!(g2, Geo::Segment(..));
                         // вырожденный отрезок подписан совпавшими проекциями концов (A ≡ B)
@@ -671,29 +690,68 @@ impl View2D {
                     }
                     Geo::Plane(_, pts) if pts.len() >= 3 => {
                         let poly: Vec<Pos2> = pts.iter().map(|p| pnt(*p)).collect();
-                        shapes.push(Shape::convex_polygon(poly.clone(), with_alpha(oc, 30), Stroke::NONE));
-                        let mut closed = poly.clone();
-                        closed.push(poly[0]);
-                        shapes.push(Shape::line(closed, Stroke::new(1.2, gray(70))));
+                        shapes.push(Shape::convex_polygon(poly, with_alpha(oc, 30), Stroke::NONE));
+                        let mut loop3 = pts.clone();
+                        loop3.push(pts[0]);
+                        vis_line(&mut shapes, occ, other.id, &loop3, &pnt, Stroke::new(1.2, gray(70)));
                     }
                     Geo::Curve(pts, closed) => {
-                        let mut q: Vec<Pos2> = pts.iter().map(|p| pnt(*p)).collect();
-                        if *closed && !q.is_empty() {
-                            q.push(q[0]);
+                        let mut p3 = pts.clone();
+                        if *closed && !p3.is_empty() {
+                            p3.push(p3[0]);
                         }
-                        shapes.push(Shape::line(q, st2));
+                        vis_line(&mut shapes, occ, other.id, &p3, &pnt, st2);
                     }
                     Geo::Surface(sg) => {
                         let normals = sg.normals();
-                        for (a, b) in sg.silhouette(ag.plane.n, &normals) {
-                            shapes.push(Shape::line_segment([pnt(a), pnt(b)], st2));
+                        for line in crate::visibility::chain(&sg.silhouette(ag.plane.n, &normals)) {
+                            vis_line(&mut shapes, occ, other.id, &line, &pnt, st2);
                         }
                         for line in sg.boundaries() {
-                            let q: Vec<Pos2> = line.iter().map(|p| pnt(*p)).collect();
-                            shapes.push(Shape::line(q, st2));
+                            vis_line(&mut shapes, occ, other.id, &line, &pnt, st2);
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+
+        // конкурирующие точки двух выбранных прямых: в поле, где проекции пересекаются,
+        // а сами прямые — нет, точки 1 ≡ 2 совпадают; видна та, что ближе к наблюдателю
+        if st.show_competing && selected.len() == 2 {
+            let ends = |id: Id| match geo.get(&id) {
+                Some(Geo::Segment(a, b)) => Some((*a, *b)),
+                Some(Geo::Line(l)) => bx.clip_line(*l),
+                _ => None,
+            };
+            if let (Some(l1), Some(l2)) = (ends(selected[0]), ends(selected[1])) {
+                let acc = Color32::from_rgb(214, 120, 30);
+                let ls = Stroke::new(0.9, acc);
+                let size = (bx.max - bx.min).len().max(1.0);
+                let mut k = 1;
+                for pr in projs {
+                    let f = crate::scene::Frame::main(*pr);
+                    let Some((p1, p2)) = competing(&f, l1, l2) else { continue };
+                    let depth = |p: V3| p.dot(f.n);
+                    if (depth(p1) - depth(p2)).abs() < 1e-6 * size {
+                        continue; // прямые пересекаются
+                    }
+                    // ближняя к наблюдателю — первая
+                    let (front, back) = if depth(p1) > depth(p2) { (p1, p2) } else { (p2, p1) };
+                    let partner = if *pr == Proj::V { Proj::H } else { Proj::V };
+                    let (i, j) = (pr.index(), partner.index());
+                    let q = m.map(*pr, front);
+                    let (qf, qb) = (m.map(partner, front), m.map(partner, back));
+                    let far = if (qf - q).length() > (qb - q).length() { qf } else { qb };
+                    shapes.extend(Shape::dashed_line(&[q, far], ls, 4.0, 3.0));
+                    let name = format!("{}≡{}", sub(&k.to_string(), i), sub(&(k + 1).to_string(), i));
+                    top.push(Shape::circle_stroke(q, 4.0, Stroke::new(1.4, acc)));
+                    labels.push(Lbl::at(q, Vec2::new(1.0, -1.0), name, font.clone(), acc));
+                    for (pt, n) in [(qf, k), (qb, k + 1)] {
+                        top.push(Shape::circle_filled(pt, 3.0, acc));
+                        labels.push(Lbl::at(pt, Vec2::new(1.0, 0.0), sub(&n.to_string(), j), font.clone(), acc));
+                    }
+                    k += 2;
                 }
             }
         }
@@ -1396,6 +1454,46 @@ fn rot_arc(m: &Mapper, f: &crate::scene::Frame, c: V3, p: V3, deg: f64, st: Stro
 }
 
 /// Проекции видимых объектов на плоскость `hp` — широкой полупрозрачной обводкой.
+/// Конкурирующие точки двух отрезков (по концам) в поле `f`: точки на каждой
+/// из прямых, проекции которых совпадают в точке пересечения проекций.
+pub fn competing(f: &crate::scene::Frame, l1: (V3, V3), l2: (V3, V3)) -> Option<(V3, V3)> {
+    let (a1, b1) = (f.st(l1.0), f.st(l1.1));
+    let (a2, b2) = (f.st(l2.0), f.st(l2.1));
+    let d1 = (b1.0 - a1.0, b1.1 - a1.1);
+    let d2 = (b2.0 - a2.0, b2.1 - a2.1);
+    let den = d1.0 * d2.1 - d1.1 * d2.0;
+    let scale = (d1.0.hypot(d1.1) * d2.0.hypot(d2.1)).max(1e-12);
+    if den.abs() < 1e-9 * scale {
+        return None;
+    }
+    let w = (a2.0 - a1.0, a2.1 - a1.1);
+    let s = (w.0 * d2.1 - w.1 * d2.0) / den;
+    let t = (w.0 * d1.1 - w.1 * d1.0) / den;
+    let tol = 1e-9;
+    if !(-tol..=1.0 + tol).contains(&s) || !(-tol..=1.0 + tol).contains(&t) {
+        return None;
+    }
+    Some((l1.0 + (l1.1 - l1.0) * s, l2.0 + (l2.1 - l2.0) * t))
+}
+
+/// Ломаная в поле проекций: видимые участки — сплошной, закрытые непрозрачными
+/// объектами — штриховой тонкой линией (ГОСТ 2.303).
+fn vis_line(shapes: &mut Vec<Shape>, occ: Option<&Occluders>, own: Id, pts: &[V3], map: &dyn Fn(V3) -> Pos2, stroke: Stroke) {
+    let Some(occ) = occ else {
+        shapes.push(Shape::line(pts.iter().map(|p| map(*p)).collect(), stroke));
+        return;
+    };
+    let thin = Stroke::new((stroke.width * 0.55).max(0.9), stroke.color);
+    for (vis, run) in occ.split_polyline(pts, own) {
+        let q: Vec<Pos2> = run.iter().map(|p| map(*p)).collect();
+        if vis {
+            shapes.push(Shape::line(q, stroke));
+        } else {
+            shapes.extend(Shape::dashed_line(&q, thin, 6.0, 3.5));
+        }
+    }
+}
+
 fn plane_highlight(m: &Mapper, scene: &Scene, geo: &HashMap<Id, Geo>, hp: HlPlane, strong: bool, rect: Rect) -> Vec<Shape> {
     let map = |p: V3| match hp {
         HlPlane::Main(pr) => m.map(pr, p),

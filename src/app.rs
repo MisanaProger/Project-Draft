@@ -2608,6 +2608,9 @@ impl DgApp {
                 ui.checkbox(&mut s.show_constraints, "Значки ограничений");
                 ui.checkbox(&mut s.show_grid, "Сетка на эпюре");
                 ui.checkbox(&mut s.show_generators, "Образующие поверхностей");
+                ui.checkbox(&mut s.show_visibility, "Видимость на эпюре (невидимое — штрихом)")
+                    .on_hover_text("Плоскости, заданные фигурой, и поверхности непрозрачны: закрытые ими участки линий рисуются штриховой линией");
+                ui.checkbox(&mut s.show_competing, "Конкурирующие точки (две выбранные прямые)");
                 ui.separator();
                 ui.checkbox(&mut s.show_3d_projections, "3D: проекции объектов");
                 ui.checkbox(&mut s.show_hidden, "3D: невидимые линии пунктиром");

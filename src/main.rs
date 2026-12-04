@@ -14,6 +14,7 @@ mod scene;
 mod surfaces;
 mod view2d;
 mod view3d;
+mod visibility;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
