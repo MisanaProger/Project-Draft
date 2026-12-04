@@ -962,6 +962,36 @@ impl DgApp {
             return;
         }
         let g = self.scene.evaluate();
+        if let CKind::DirPts { line, p, q, .. } = kind {
+            let uv = |id: Id| g.get(&id).and_then(|x| x.as_point()).map(|v| proj.uv(v));
+            let i = proj.index();
+            if let (Some(a), Some(b)) = (uv(p), uv(q))
+                && (a.0 - b.0).hypot(a.1 - b.1) < 1e-6
+            {
+                let (pn, qn) = (o_name(&self.scene, p), o_name(&self.scene, q));
+                self.form.message = Some((
+                    false,
+                    format!(
+                        "Проекции {} и {} совпадают — прямая через них не определена. \
+                         Выберите другие точки или задайте ограничение в другом поле.",
+                        crate::common::sub(&pn, i),
+                        crate::common::sub(&qn, i)
+                    ),
+                ));
+                return;
+            }
+            if let Some(l) = g.get(&line).and_then(|x| x.as_line()) {
+                let (a, b) = (proj.uv(l.p), proj.uv(l.p + l.d));
+                if (a.0 - b.0).hypot(a.1 - b.1) < 1e-9 * l.d.len().max(1.0) {
+                    let ln = o_name(&self.scene, line);
+                    self.form.message = Some((
+                        false,
+                        format!("Прямая {} проецируется в точку — направление не определено", crate::common::sub(&ln, i)),
+                    ));
+                    return;
+                }
+            }
+        }
         if let (Some(m), Some(v)) = (constraints::measure(&kind, proj, &g), kind.value_mut()) {
             *v = (m * 100.0).round() / 100.0;
         }
@@ -971,11 +1001,22 @@ impl DgApp {
             return;
         }
         let value = kind.value();
+        // что должно остаться на месте: две точки (∥/⊥ по точкам — поворачивается прямая),
+        // первая из двух прямых (как в Onshape — подстраивается вторая)
+        let keep_ids: Vec<Id> = match kind {
+            CKind::DirPts { p, q, .. } => vec![p, q],
+            CKind::Parallel { a, .. } | CKind::Perp { a, .. } => self.scene.get(a).map(|o| o.def.deps()).unwrap_or_default(),
+            _ => vec![],
+        };
+        let keep: Vec<(Id, [bool; 3])> = keep_ids.into_iter().map(|i| (i, [true; 3])).collect();
         let mut id = 0;
-        let res = self.apply_checked(|s| {
-            id = s.add_constraint(kind, proj);
-            id
-        });
+        let res = self.apply_checked_keeping(
+            |s| {
+                id = s.add_constraint(kind, proj);
+                id
+            },
+            &keep,
+        );
         if let Err(e) = res {
             self.form.message = Some((false, e));
             return;
@@ -1001,6 +1042,15 @@ impl DgApp {
     /// ограничения невыполнимы (а до него выполнялись) — изменение отменяется,
     /// а конфликтующие ограничения подсвечиваются.
     fn apply_checked(&mut self, f: impl FnOnce(&mut Scene) -> Id) -> Result<(), String> {
+        self.apply_checked_keeping(f, &[])
+    }
+
+    /// Как `apply_checked`; `keep` — точки, которые решатель по возможности не двигает.
+    fn apply_checked_keeping(
+        &mut self,
+        f: impl FnOnce(&mut Scene) -> Id,
+        keep: &[(Id, [bool; 3])],
+    ) -> Result<(), String> {
         let before_ok = constraints::max_error(&self.scene) <= constraints::SATISFIED;
         let snapshot = self.scene.clone();
         let subject = f(&mut self.scene);
@@ -1010,7 +1060,7 @@ impl DgApp {
             self.conflicts.clear();
             return Ok(());
         }
-        if let Some(solved) = constraints::try_solve(&self.scene) {
+        if let Some(solved) = constraints::try_solve_keeping(&self.scene, keep) {
             self.scene = solved;
             self.conflicts.clear();
             return Ok(());
@@ -1896,9 +1946,7 @@ impl DgApp {
                 }
                 let r = ui.selectable_label(sel, txt);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let eye = if o.visible { "👁" } else { "–" };
-                    if ui
-                        .add(egui::Button::new(eye).frame(false))
+                    if icons::eye(ui, o.visible)
                         .on_hover_text(if o.visible { "Скрыть" } else { "Показать" })
                         .clicked()
                     {
@@ -2730,6 +2778,21 @@ impl DgApp {
         if self.editing.is_some() {
             return "Введите значение размера и нажмите Enter (Esc — оставить как есть).".into();
         }
+        if matches!(self.form.tool, Tool::Parallel | Tool::Perp) && !self.form.slots.is_empty() {
+            let kinds: Vec<Kind> =
+                self.form.slots.iter().filter_map(|id| self.scene.get(*id).map(|o| o.def.kind())).collect();
+            let pts = kinds.iter().filter(|k| **k == Kind::Point).count();
+            let lines = kinds.len() - pts;
+            let pr = self.form.cproj.map(|p| format!(" в поле {}", p.name())).unwrap_or_default();
+            let t = self.form.tool.title();
+            return match (lines, pts) {
+                (1, 0) => format!("{t}: щёлкните вторую прямую — или две точки (прямая через них){pr}."),
+                (1, 1) => format!("{t}: щёлкните вторую точку{pr} — прямая через две точки."),
+                (0, 1) => format!("{t}: щёлкните вторую точку{pr}, затем прямую."),
+                (0, 2) => format!("{t}: щёлкните прямую{pr} — она станет ∥/⊥ прямой через эти точки."),
+                _ => format!("{t}: укажите объекты{pr}."),
+            };
+        }
         if matches!(self.form.tool, Tool::Point | Tool::Segment | Tool::Line)
             && self.form.slots.is_empty()
             && let Some((a, b)) = self.point_axis(&self.scene.evaluate())
@@ -3147,4 +3210,99 @@ fn plane_equation(pl: &crate::geom::Plane3) -> String {
         }
     }
     format!("{out} = {}", fmt(d))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(app: &DgApp, name: &str) -> Id {
+        app.scene.objects.iter().find(|o| o.name == name).unwrap().id
+    }
+
+    /// Совпавшие проекции точек: понятный отказ; вырожденное ограничение не мешает остальным.
+    #[test]
+    fn dir_pts_coincident_projections() {
+        let mut app = DgApp { scene: Scene::demo_constraints(), ..Default::default() };
+        let (ke, a, c) = (id(&app, "KE"), id(&app, "A"), id(&app, "C"));
+        // C′ ≡ A′
+        let pa = app.scene.evaluate()[&a].as_point().unwrap();
+        if let Some(Object { def: Def::Point { p }, .. }) = app.scene.get_mut(c) {
+            p.x = pa.x;
+            p.y = pa.y;
+        }
+        let n = app.scene.constraints.len();
+        app.set_tool(Tool::Parallel);
+        for o in [ke, a, c] {
+            app.handle_pick(Some(o), Some(Proj::H));
+        }
+        assert_eq!(app.scene.constraints.len(), n);
+        assert!(app.form.message.as_ref().is_some_and(|m| m.1.contains("совпадают")));
+        // в П₂ проекции различны — ограничение создаётся
+        app.form.reset_input();
+        for o in [ke, a, c] {
+            app.handle_pick(Some(o), Some(Proj::V));
+        }
+        assert_eq!(app.scene.constraints.len(), n + 1, "{:?}", app.form.message);
+        // вырожденное ограничение (точки совпали в поле) не останавливает решатель
+        let mut s = Scene::demo_constraints();
+        let (a, c, ke) = (
+            s.objects.iter().find(|o| o.name == "A").unwrap().id,
+            s.objects.iter().find(|o| o.name == "C").unwrap().id,
+            s.objects.iter().find(|o| o.name == "KE").unwrap().id,
+        );
+        if let Some(Object { def: Def::Point { p }, .. }) = s.get_mut(c) {
+            p.x = pa.x;
+            p.y = pa.y;
+        }
+        s.constraints.clear();
+        s.add_constraint(CKind::DirPts { line: ke, p: a, q: c, perp: false }, Proj::H);
+        let ab = s.objects.iter().find(|o| o.name == "AB").unwrap().id;
+        let len = s.add_constraint(CKind::Length { seg: ab, value: 77.0 }, Proj::H);
+        constraints::solve(&mut s, &[]);
+        let g = s.evaluate();
+        let lc = s.constraints.iter().find(|x| x.id == len).unwrap();
+        assert!(constraints::error(lc, &g).unwrap() <= constraints::SATISFIED);
+    }
+
+    /// ∥ / ⊥ по прямой и двум точкам — щелчками в разном порядке и через предвыбор.
+    #[test]
+    fn dir_pts_via_clicks() {
+        for perp in [false, true] {
+            let tool = if perp { Tool::Perp } else { Tool::Parallel };
+            for order in [[0usize, 1, 2], [1, 2, 0], [1, 0, 2]] {
+                for pre in [false, true] {
+                    let mut app = DgApp { scene: Scene::demo_constraints(), ..Default::default() };
+                    app.scene.constraints.clear();
+                    let objs = [id(&app, "KE"), id(&app, "A"), id(&app, "C")];
+                    if pre {
+                        app.set_tool(Tool::Select);
+                        for i in order {
+                            app.handle_pick(Some(objs[i]), Some(Proj::H));
+                        }
+                        app.tool_clicked(tool);
+                    } else {
+                        app.set_tool(tool);
+                        for i in order {
+                            app.handle_pick(Some(objs[i]), Some(Proj::H));
+                        }
+                    }
+                    let msg = app.form.message.clone();
+                    let c = app.scene.constraints.iter().find(|c| matches!(c.kind, CKind::DirPts { .. })).cloned();
+                    assert!(c.is_some(), "perp={perp} order={order:?} pre={pre}: {msg:?}");
+                    constraints::solve(&mut app.scene, &[]);
+                    let g = app.scene.evaluate();
+                    let e = constraints::error(&c.unwrap(), &g).unwrap();
+                    assert!(e <= constraints::SATISFIED, "perp={perp} order={order:?}: невязка {e}");
+                    // точки A и C остаются на месте — поворачивается прямая
+                    let before = Scene::demo_constraints().evaluate();
+                    for n in ["A", "C"] {
+                        let i = id(&app, n);
+                        let d = (g[&i].as_point().unwrap() - before[&i].as_point().unwrap()).len();
+                        assert!(d < 1.0, "{n} сдвинулась на {d}");
+                    }
+                }
+            }
+        }
+    }
 }
