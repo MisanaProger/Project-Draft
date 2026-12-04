@@ -33,6 +33,11 @@ pub struct Settings {
     pub show_visibility: bool,
     /// Конкурирующие точки для двух выбранных прямых.
     pub show_competing: bool,
+    /// Режим листа: чертёж на формате с рамкой и основной надписью, линии и
+    /// шрифт по ГОСТ, в масштабе листа.
+    pub sheet_mode: bool,
+    /// На листе — цвета объектов (иначе всё чёрным).
+    pub sheet_color: bool,
     /// Тёмная тема.
     #[serde(default)]
     pub dark: bool,
@@ -55,6 +60,8 @@ impl Default for Settings {
             show_generators: true,
             show_visibility: true,
             show_competing: true,
+            sheet_mode: false,
+            sheet_color: false,
             dark: false,
             split: 0.5,
         }

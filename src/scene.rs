@@ -694,6 +694,9 @@ pub struct Scene {
     pub next_id: Id,
     #[serde(default)]
     pub constraints: Vec<Constraint>,
+    /// Лист чертежа: формат, масштаб, основная надпись.
+    #[serde(default)]
+    pub sheet: crate::gost::SheetDoc,
 }
 
 const PALETTE: [[u8; 3]; 8] = [

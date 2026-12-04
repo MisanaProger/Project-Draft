@@ -10,6 +10,7 @@ use crate::scene::{Def, Geo, Id, Scene};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use crate::visibility::Occluders;
+use crate::gost::{CapText, Ln, Style, tagged};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,6 +34,8 @@ pub struct View2D {
     needs_fit: bool,
     #[serde(skip)]
     last_p3: Option<bool>,
+    #[serde(skip)]
+    last_sheet: Option<bool>,
 }
 
 impl Default for View2D {
@@ -46,6 +49,7 @@ impl Default for View2D {
             captured: None,
             needs_fit: true,
             last_p3: None,
+            last_sheet: None,
         }
     }
 }
@@ -150,7 +154,8 @@ impl View2D {
         self.needs_fit = true;
     }
 
-    fn fit(&mut self, rect: Rect, bx: &Aabb, p3: bool, extra: &[(f64, f64)]) {
+    /// Габарит чертежа в координатах эпюра (от O, ось y вниз).
+    fn extents(bx: &Aabb, p3: bool, extra: &[(f64, f64)]) -> (f64, f64, f64, f64) {
         let (lo, hi) = (bx.min, bx.max);
         // экранные смещения от O в единицах длины
         let mut x0 = -hi.x;
@@ -163,9 +168,18 @@ impl View2D {
             y0 = y0.min(y);
             y1 = y1.max(y);
         }
+        (x0, y0, x1, y1)
+    }
+
+    fn fit(&mut self, rect: Rect, bx: &Aabb, p3: bool, extra: &[(f64, f64)]) {
+        let (x0, y0, x1, y1) = Self::extents(bx, p3, extra);
+        self.fit_box(rect, (x0, y0, x1, y1), 0.92);
+    }
+
+    fn fit_box(&mut self, rect: Rect, (x0, y0, x1, y1): (f64, f64, f64, f64), fill: f32) {
         let w = (x1 - x0).max(1.0) as f32;
         let h = (y1 - y0).max(1.0) as f32;
-        let s = (rect.width() * 0.92 / w).min(rect.height() * 0.92 / h).clamp(0.2, 60.0);
+        let s = (rect.width() * fill / w).min(rect.height() * fill / h).clamp(0.05, 60.0);
         self.scale = s;
         self.offset = -Vec2::new(((x0 + x1) * 0.5) as f32, ((y0 + y1) * 0.5) as f32) * s;
         self.needs_fit = false;
@@ -189,18 +203,39 @@ impl View2D {
             self.needs_fit = true;
         }
         self.last_p3 = Some(st.show_p3);
-        if self.needs_fit {
-            // новые проекции на дополнительных плоскостях тоже должны войти в вид
-            let mut extra = Vec::new();
-            for g in geo.values() {
-                let Geo::Aux(ag) = g else { continue };
-                for g2 in geo.values() {
-                    if let Some(p) = g2.as_point() {
-                        extra.push(ag.frame.epure_of(p));
+        if self.last_sheet.is_some_and(|p| p != st.sheet_mode) {
+            self.needs_fit = true;
+        }
+        self.last_sheet = Some(st.sheet_mode);
+        // новые проекции на дополнительных плоскостях и развёртки тоже должны войти в вид
+        let mut extra = Vec::new();
+        for g in geo.values() {
+            match g {
+                Geo::Aux(ag) => {
+                    for g2 in geo.values() {
+                        if let Some(p) = g2.as_point() {
+                            extra.push(ag.frame.epure_of(p));
+                        }
                     }
                 }
+                Geo::Sheet(sh) => extra.extend(sh.outline.iter().map(|x| x.0)),
+                _ => {}
             }
-            self.fit(rect, bx, st.show_p3, &extra);
+        }
+        if st.sheet_mode && scene.sheet.pos.is_none() {
+            let (x0, y0, x1, y1) = Self::extents(bx, st.show_p3, &extra);
+            scene.sheet.fit_scale((x0, y0), (x1, y1));
+            scene.sheet.center_on((x0, y0), (x1, y1));
+        }
+        if self.needs_fit {
+            if st.sheet_mode {
+                let (pw, ph) = scene.sheet.format.size();
+                let k = scene.sheet.k();
+                let pos = scene.sheet.pos.unwrap_or((0.0, 0.0));
+                self.fit_box(rect, (pos.0, pos.1, pos.0 + pw as f64 / k, pos.1 + ph as f64 / k), 0.96);
+            } else {
+                self.fit(rect, bx, st.show_p3, &extra);
+            }
         }
         let resp = ui.interact(rect, ui.scope_id().with("view2d"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -210,6 +245,24 @@ impl View2D {
             o: rect.center() + self.offset,
             s: self.scale,
         };
+        // лист: бумага, рамка, основная надпись
+        let sheet = &scene.sheet;
+        let k_sheet = sheet.k();
+        let style = if st.sheet_mode {
+            Style { sheet: true, mm: m.s / k_sheet as f32, color: st.sheet_color }
+        } else {
+            Style::screen()
+        };
+        let sheet_pos = sheet.pos.unwrap_or((0.0, 0.0));
+        let pap = |x: f32, y: f32| m.map2((sheet_pos.0 + x as f64 / k_sheet, sheet_pos.1 + y as f64 / k_sheet));
+        let (paper_w, paper_h) = sheet.format.size();
+        let mut sheet_texts: Vec<CapText> = Vec::new();
+        if st.sheet_mode {
+            painter.rect_filled(rect, 0.0, themed(gray(205), Color32::from_gray(70)));
+            let pr = Rect::from_two_pos(pap(0.0, 0.0), pap(paper_w, paper_h));
+            painter.rect_filled(pr.translate(Vec2::splat(3.0)), 0.0, Color32::from_black_alpha(60));
+            painter.rect_filled(pr, 0.0, Color32::WHITE);
+        }
         let projs: &[Proj] = if st.show_p3 {
             &[Proj::H, Proj::V, Proj::W]
         } else {
@@ -229,7 +282,7 @@ impl View2D {
         let pts3 = figure_points(geo);
 
         // --- сетка
-        if st.show_grid {
+        if st.show_grid && !st.sheet_mode {
             let step = [1.0f32, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0]
                 .into_iter()
                 .find(|s| s * self.scale >= 18.0)
@@ -256,6 +309,17 @@ impl View2D {
 
         // линии сетки не мешают подписям
         let grid_n = shapes.len();
+        if st.sheet_mode {
+            let sd = crate::gost::sheet_draw(sheet);
+            let ink = Color32::from_rgb(20, 20, 20);
+            for (kind, [a, b]) in sd.lines {
+                let w = if kind == Ln::Main { 1.6 } else { 0.8 };
+                shapes.push(tagged(kind, vec![pap(a.0, a.1), pap(b.0, b.1)], Stroke::new(w, ink)));
+            }
+            for ((x, y), h, text) in sd.texts {
+                sheet_texts.push(CapText { pos: pap(x, y), h: h * style.mm, text, color: ink });
+            }
+        }
 
         // --- оси: длина — габарит проекций фигуры плюс 10 % с каждой стороны
         let ax = Stroke::new(1.3, axis_color());
@@ -285,8 +349,8 @@ impl View2D {
             let x_right = if st.show_p3 || xr > m.o.x + 0.5 { xr + pad_x } else { m.o.x };
             (xl - pad_x, x_right, yt - pad_y, yb + pad_y)
         };
-        shapes.push(Shape::line_segment([Pos2::new(x_left, m.o.y), Pos2::new(x_right, m.o.y)], ax));
-        shapes.push(Shape::line_segment([Pos2::new(m.o.x, y_top), Pos2::new(m.o.x, y_bot)], ax));
+        shapes.push(tagged(Ln::Thin, vec![Pos2::new(x_left, m.o.y), Pos2::new(x_right, m.o.y)], ax));
+        shapes.push(tagged(Ln::Thin, vec![Pos2::new(m.o.x, y_top), Pos2::new(m.o.x, y_bot)], ax));
         // нарисованные оси — для подсветки оси перехода той же длины
         let mut axis_segs: Vec<(Pos2, Pos2)> = vec![
             (Pos2::new(x_left, m.o.y), Pos2::new(x_right, m.o.y)),
@@ -348,12 +412,12 @@ impl View2D {
                     let pv = m.map(Proj::V, p);
                     let pw = m.map(Proj::W, p);
                     if st.show_links {
-                        shapes.extend(Shape::dashed_line(&[ph, pv], link, 5.0, 3.0));
+                        shapes.push(tagged(Ln::Link, vec![ph, pv], link));
                         if st.show_p3 {
-                            shapes.extend(Shape::dashed_line(&[pv, pw], link, 5.0, 3.0));
+                            shapes.push(tagged(Ln::Link, vec![pv, pw], link));
                             // через постоянную прямую: (x,y) → (y,y) → (y,z)
                             let k = m.o + Vec2::new(pw.x - m.o.x, pw.x - m.o.x);
-                            shapes.extend(Shape::dashed_line(&[ph, k, pw], link, 5.0, 3.0));
+                            shapes.push(tagged(Ln::Link, vec![ph, k, pw], link));
                         }
                     }
                     let free = matches!(o.def, Def::Point { .. });
@@ -582,7 +646,7 @@ impl View2D {
                     // линии сгиба — штрихпунктирные с двумя точками (ГОСТ 2.303)
                     for (a, b) in &sh.folds {
                         let (qa, qb) = (m.map2(*a), m.map2(*b));
-                        shapes.extend(dash_dot2(qa, qb, fold));
+                        shapes.push(tagged(Ln::Fold, vec![qa, qb], fold));
                         hits.push(Hit::Seg(qa, qb, o.id, Proj::H));
                     }
                     let pts: Vec<Pos2> = sh.outline.iter().map(|x| m.map2(x.0)).collect();
@@ -643,7 +707,7 @@ impl View2D {
                             shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
                         }
                         if *dashed {
-                            shapes.extend(Shape::dashed_line(&[qa, qb], st2, 6.0, 3.0));
+                            shapes.push(tagged(Ln::Hidden, vec![qa, qb], Stroke::new(st2.width * 0.6, st2.color)));
                         } else {
                             shapes.push(Shape::line_segment([qa, qb], st2));
                         }
@@ -736,7 +800,7 @@ impl View2D {
             if sel {
                 shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
             }
-            shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.3, axis_color())));
+            shapes.push(tagged(Ln::Thin, vec![qa, qb], Stroke::new(1.3, axis_color())));
             axis_segs.push((qa, qb));
             if let Some((ca, cb)) = clip_to_rect(qa, qb, rect) {
                 hits.push(Hit::Seg(ca, cb, o.id, ag.base));
@@ -766,7 +830,7 @@ impl View2D {
                         let q = pnt(*p);
                         if st.show_links {
                             let qb = m.map2(ag.base_frame.epure_of(*p));
-                            shapes.extend(Shape::dashed_line(&[qb, q], link, 5.0, 3.0));
+                            shapes.push(tagged(Ln::Link, vec![qb, q], link));
                         }
                         top.push(Shape::circle_filled(q, 3.4, oc));
                         if st.show_labels {
@@ -856,7 +920,7 @@ impl View2D {
                     let q = m.map(*pr, front);
                     let (qf, qb) = (m.map(partner, front), m.map(partner, back));
                     let far = if (qf - q).length() > (qb - q).length() { qf } else { qb };
-                    shapes.extend(Shape::dashed_line(&[q, far], ls, 4.0, 3.0));
+                    shapes.push(tagged(Ln::Construct, vec![q, far], ls));
                     let name = format!("{}≡{}", sub(&k.to_string(), i), sub(&(k + 1).to_string(), i));
                     top.push(Shape::circle_stroke(q, 4.0, Stroke::new(1.4, acc)));
                     labels.push(Lbl::at(q, Vec2::new(1.0, -1.0), name, font.clone(), acc));
@@ -884,7 +948,7 @@ impl View2D {
                         if *closed && !q.is_empty() {
                             q.push(q[0]);
                         }
-                        shapes.extend(Shape::dashed_line(&q, stroke, 5.0, 3.0));
+                        shapes.push(tagged(Ln::Construct, q, stroke));
                     }
                 }
             };
@@ -998,7 +1062,7 @@ impl View2D {
                 }));
                 for f in frames {
                     let q: Vec<Pos2> = ctrl.iter().map(|p| m.map2(f.epure_of(*p))).collect();
-                    shapes.extend(Shape::dashed_line(&q, ls, 4.0, 3.0));
+                    shapes.push(tagged(Ln::Construct, q, ls));
                 }
             }
         }
@@ -1021,7 +1085,7 @@ impl View2D {
                 };
                 if let (Some(pf), Some(q)) = (partner, geo.get(&o.id).and_then(|x| x.as_point())) {
                     let (a, b) = (m.map2(pf.epure_of(pp)), m.map2(pf.epure_of(q)));
-                    shapes.extend(Shape::dashed_line(&[a, b], st, 4.0, 3.0));
+                    shapes.push(tagged(Ln::Construct, vec![a, b], st));
                 }
             }
         }
@@ -1047,7 +1111,7 @@ impl View2D {
                 let foot = axis.p + axis.d * axis.d.dot(on - axis.p);
                 let mp = |x: V3| m.map(onto, x);
                 let ls = Stroke::new(0.9, link_color());
-                shapes.extend(Shape::dashed_line(&[mp(on), mp(foot), mp(al)], ls, 4.0, 3.0));
+                shapes.push(tagged(Ln::Construct, vec![mp(on), mp(foot), mp(al)], ls));
                 if (q - al).len() > 1e-6 && (q - on).len() > 1e-6 {
                     // промежуточное положение
                     top.push(Shape::circle_stroke(mp(q), 4.0, Stroke::new(1.2, acc)));
@@ -1082,7 +1146,7 @@ impl View2D {
                             f2 + Vec2::angled(a) * r
                         })
                         .collect();
-                    shapes.extend(Shape::dashed_line(&arc, st2, 4.0, 3.0));
+                    shapes.push(tagged(Ln::Construct, arc, Stroke::new(0.9, st2.color)));
                     // прямой угол у проекции точки
                     let u = (f2 - o2).normalized() * 6.0;
                     let w = along * 6.0;
@@ -1117,13 +1181,25 @@ impl View2D {
             painter.extend(plane_highlight(&m, scene, geo, *hp, *strong, rect));
         }
         // снимок для экспорта: всё нарисованное, кроме сетки
-        let mut cap = std::mem::take(&mut self.capture).then(|| crate::dxf::Capture {
-            o: m.o,
-            s: m.s,
-            shapes: shapes[grid_n..].to_vec(),
-            texts: Vec::new(),
+        let mut cap = std::mem::take(&mut self.capture).then(|| {
+            let (o, s, page) = if st.sheet_mode {
+                (pap(0.0, paper_h), style.mm, Some((paper_w as f64, paper_h as f64)))
+            } else {
+                (m.o, m.s, None)
+            };
+            crate::dxf::Capture {
+                o,
+                s,
+                page,
+                color: !st.sheet_mode || st.sheet_color,
+                shapes: shapes[grid_n..].to_vec(),
+                texts: sheet_texts.clone(),
+            }
         });
-        painter.extend(shapes);
+        painter.extend(crate::gost::realize(shapes, &style));
+        for t in &sheet_texts {
+            painter.extend(crate::gost::text_shapes(t, &style));
+        }
         let mut fixed: Vec<Lbl> = Vec::new();
         for (p, d, t) in axis_labels {
             fixed.push(Lbl::at(p, d, t.to_string(), afont.clone(), axis_color()));
@@ -1137,7 +1213,7 @@ impl View2D {
         if let Some(c) = &mut cap {
             c.shapes.extend(top.iter().cloned());
         }
-        painter.extend(top);
+        painter.extend(crate::gost::realize(top, &style));
 
         // --- строящаяся точка: первая проекция и линия связи
         if let Some((pr, a, b)) = overlay.pending {
@@ -1207,7 +1283,7 @@ impl View2D {
             all.push(Lbl::at(q, Vec2::new(1.0, -1.0), names.join(" ≡ "), font.clone(), c));
         }
         all.extend(labels);
-        let mut placed = place_labels(&painter, all, &obstacles, cap.as_mut().map(|c| &mut c.texts));
+        let mut placed = place_labels(&painter, all, &obstacles, cap.as_mut().map(|c| &mut c.texts), &style);
         if cap.is_some() {
             self.captured = cap;
         }
@@ -1543,23 +1619,28 @@ struct Obstacles {
 }
 
 impl Obstacles {
+    fn gather(sh: &Shape, segs: &mut Vec<(Pos2, Pos2)>, dots: &mut Vec<(Pos2, f32)>) {
+        match sh {
+            Shape::LineSegment { points, .. } => segs.push((points[0], points[1])),
+            Shape::Path(p) => {
+                for w in p.points.windows(2) {
+                    segs.push((w[0], w[1]));
+                }
+                if p.closed && p.points.len() > 2 {
+                    segs.push((p.points[p.points.len() - 1], p.points[0]));
+                }
+            }
+            Shape::Circle(c) if c.radius > 0.0 => dots.push((c.center, c.radius)),
+            Shape::Vec(v) => v.iter().for_each(|x| Self::gather(x, segs, dots)),
+            _ => {}
+        }
+    }
+
     fn new<'a>(shapes: impl Iterator<Item = &'a Shape>, view: Rect) -> Self {
         let mut segs = Vec::new();
         let mut dots = Vec::new();
         for sh in shapes {
-            match sh {
-                Shape::LineSegment { points, .. } => segs.push((points[0], points[1])),
-                Shape::Path(p) => {
-                    for w in p.points.windows(2) {
-                        segs.push((w[0], w[1]));
-                    }
-                    if p.closed && p.points.len() > 2 {
-                        segs.push((p.points[p.points.len() - 1], p.points[0]));
-                    }
-                }
-                Shape::Circle(c) => dots.push((c.center, c.radius)),
-                _ => {}
-            }
+            Self::gather(sh, &mut segs, &mut dots);
         }
         let cell = 40.0;
         let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
@@ -1606,10 +1687,14 @@ fn place_labels(
     painter: &egui::Painter,
     labels: Vec<Lbl>,
     obst: &Obstacles,
-    mut out: Option<&mut Vec<(Rect, String, Color32, f32)>>,
+    mut out: Option<&mut Vec<CapText>>,
+    style: &Style,
 ) -> Vec<Rect> {
     let mut placed: Vec<Rect> = Vec::new();
-    let bg = with_alpha(bg_color(), 215);
+    let bg = if style.sheet { with_alpha(Color32::WHITE, 215) } else { with_alpha(bg_color(), 215) };
+    // на листе — чертёжный шрифт: 5 мм для осей, 3,5 мм для остального
+    let cap_h = |l: &Lbl| if l.font.size >= 15.5 { 5.0 } else { 3.5 } * style.mm;
+    let gaps: [f32; 3] = if style.sheet { [1.0, 2.5, 5.0].map(|g| (g * style.mm).max(3.0)) } else { [5.0, 14.0, 26.0] };
     let dirs: Vec<Vec2> = (0..8)
         .map(|k| {
             let a = k as f32 * std::f32::consts::FRAC_PI_4;
@@ -1618,12 +1703,17 @@ fn place_labels(
         .collect();
     for l in labels {
         let galley = painter.layout_no_wrap(l.text.clone(), l.font.clone(), l.color);
-        let size = galley.size() + Vec2::new(4.0, 0.0);
+        let size = if style.sheet {
+            let h = cap_h(&l);
+            Vec2::new(crate::gostfont::width(&l.text, h) + h * 0.6, h * 1.8)
+        } else {
+            galley.size() + Vec2::new(4.0, 0.0)
+        };
         let mut cands: Vec<(Pos2, f32)> = Vec::new(); // (якорь, штраф за удалённость)
         let slides: &[f32] = if l.along.is_some() { &[0.0, 18.0, -18.0, 36.0, -36.0, 60.0, -60.0] } else { &[0.0] };
         for (si, sl) in slides.iter().enumerate() {
             let base = l.anchor + l.along.unwrap_or(Vec2::ZERO) * *sl;
-            for (ri, gap) in [5.0f32, 14.0, 26.0].iter().enumerate() {
+            for (ri, gap) in gaps.iter().enumerate() {
                 let mut ds = vec![l.pref];
                 if l.along.is_some() {
                     ds.push(-l.pref);
@@ -1659,9 +1749,20 @@ fn place_labels(
         if obst.hits(r.shrink(1.0)) > 0 {
             painter.rect_filled(r, 3.0, bg);
         }
-        painter.galley(r.min + Vec2::new(2.0, 0.0), galley, l.color);
+        let ct = if style.sheet {
+            let h = cap_h(&l);
+            CapText { pos: Pos2::new(r.min.x + h * 0.25, r.center().y + h * 0.5), h, text: l.text.clone(), color: l.color }
+        } else {
+            let size = l.font.size;
+            CapText { pos: Pos2::new(r.min.x + 2.0, r.max.y - size * 0.22), h: size * 0.68, text: l.text.clone(), color: l.color }
+        };
+        if style.sheet {
+            painter.extend(crate::gost::text_shapes(&ct, style));
+        } else {
+            painter.galley(r.min + Vec2::new(2.0, 0.0), galley, l.color);
+        }
         if let Some(o) = out.as_deref_mut() {
-            o.push((r, l.text.clone(), l.color, l.font.size));
+            o.push(ct);
         }
         placed.push(r);
     }
@@ -1675,7 +1776,7 @@ fn rot_arc(m: &Mapper, f: &crate::scene::Frame, c: V3, p: V3, deg: f64, st: Stro
     let pts: Vec<Pos2> = (0..=n)
         .map(|i| m.map2(f.epure_of(crate::scene::rotate_point(f, c, p, deg * i as f64 / n as f64))))
         .collect();
-    let mut v = Shape::dashed_line(&pts, st, 4.0, 3.0);
+    let mut v = vec![tagged(Ln::Construct, pts, st)];
     let q = m.map2(f.epure_of(c));
     v.push(Shape::line_segment([q - Vec2::new(4.0, 0.0), q + Vec2::new(4.0, 0.0)], st));
     v.push(Shape::line_segment([q - Vec2::new(0.0, 4.0), q + Vec2::new(0.0, 4.0)], st));
@@ -1705,31 +1806,6 @@ pub fn competing(f: &crate::scene::Frame, l1: (V3, V3), l2: (V3, V3)) -> Option<
     Some((l1.0 + (l1.1 - l1.0) * s, l2.0 + (l2.1 - l2.0) * t))
 }
 
-/// Штрихпунктирная линия с двумя точками (линии сгиба на развёртке).
-fn dash_dot2(a: Pos2, b: Pos2, st: Stroke) -> Vec<Shape> {
-    let len = (b - a).length();
-    if len < 1e-3 {
-        return vec![];
-    }
-    let d = (b - a) / len;
-    let pattern = [(18.0, true), (3.0, false), (1.0, true), (3.0, false), (1.0, true), (3.0, false)];
-    let mut out = Vec::new();
-    let mut t = 0.0f32;
-    'outer: loop {
-        for (l, on) in pattern {
-            let t1 = (t + l).min(len);
-            if on {
-                out.push(Shape::line_segment([a + d * t, a + d * t1.max(t + 0.8).min(len)], st));
-            }
-            t = t1;
-            if t >= len {
-                break 'outer;
-            }
-        }
-    }
-    out
-}
-
 /// Ломаная в поле проекций: видимые участки — сплошной, закрытые непрозрачными
 /// объектами — штриховой тонкой линией (ГОСТ 2.303).
 fn vis_line(shapes: &mut Vec<Shape>, occ: Option<&Occluders>, own: Id, pts: &[V3], map: &dyn Fn(V3) -> Pos2, stroke: Stroke) {
@@ -1743,7 +1819,7 @@ fn vis_line(shapes: &mut Vec<Shape>, occ: Option<&Occluders>, own: Id, pts: &[V3
         if vis {
             shapes.push(Shape::line(q, stroke));
         } else {
-            shapes.extend(Shape::dashed_line(&q, thin, 6.0, 3.5));
+            shapes.push(tagged(Ln::Hidden, q, thin));
         }
     }
 }

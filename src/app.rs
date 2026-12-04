@@ -986,6 +986,12 @@ pub struct DgApp {
     /// плоскость, 1 — вторая).
     #[serde(skip)]
     plane_menu: Option<(usize, usize)>,
+    /// Окно параметров листа.
+    #[serde(skip)]
+    sheet_win: bool,
+    /// Формат запрошенного экспорта: "dxf", "svg" или "pdf".
+    #[serde(skip)]
+    export_kind: &'static str,
 }
 
 impl Default for DgApp {
@@ -1008,6 +1014,8 @@ impl Default for DgApp {
             dirty: true,
             lock: None,
             history: None,
+            sheet_win: false,
+            export_kind: "dxf",
             plane_menu: None,
         }
     }
@@ -2774,17 +2782,40 @@ impl DgApp {
                 if ui.button("Новый (очистить)").clicked() {
                     self.load_scene(Scene::default());
                 }
+                ui.separator();
+                let what = if self.settings.sheet_mode { "листа" } else { "эпюра" };
                 if ui
-                    .button("Экспорт эпюра в DXF…")
-                    .on_hover_text(
-                        "Чертёж эпюра (линии, точки, подписи) в формате DXF (AutoCAD R12), в мм. \
-                         DWG — закрытый формат: откройте DXF в AutoCAD, nanoCAD или КОМПАС и сохраните как DWG.",
-                    )
+                    .button(format!("Экспорт {what} в PDF…"))
+                    .on_hover_text("Векторный PDF для печати: линии по ГОСТ 2.303, подписи чертёжным шрифтом. Печатайте в масштабе 100 %.")
                     .clicked()
                 {
+                    self.export_kind = "pdf";
                     self.view2d.capture = true;
                     ui.close();
                 }
+                if ui.button(format!("Экспорт {what} в SVG…")).on_hover_text("Векторный рисунок в мм: для печати, Inkscape, отчётов").clicked() {
+                    self.export_kind = "svg";
+                    self.view2d.capture = true;
+                    ui.close();
+                }
+                if ui
+                    .button(format!("Экспорт {what} в DXF…"))
+                    .on_hover_text(
+                        "Чертёж в формате DXF (AutoCAD R12), в мм; линии разложены по слоям по типам линий \
+                         (MAIN, THIN, HIDDEN, CENTER, PHANTOM…). DWG — закрытый формат: откройте DXF в AutoCAD, \
+                         nanoCAD или КОМПАС и сохраните как DWG.",
+                    )
+                    .clicked()
+                {
+                    self.export_kind = "dxf";
+                    self.view2d.capture = true;
+                    ui.close();
+                }
+                if ui.button("Лист и основная надпись…").clicked() {
+                    self.sheet_win = true;
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Экспорт / импорт JSON…").clicked() {
                     let s = serde_json::to_string_pretty(&self.scene).unwrap_or_default();
                     self.json = Some((s, None));
@@ -2804,6 +2835,12 @@ impl DgApp {
                 if ui.checkbox(&mut s.dark, "Тёмная тема").changed() {
                     set_dark(s.dark);
                     ui.ctx().set_visuals(if s.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+                }
+                ui.checkbox(&mut s.sheet_mode, "Режим листа (ГОСТ)")
+                    .on_hover_text("Чертёж на формате с рамкой и основной надписью: линии по ГОСТ 2.303, шрифт по ГОСТ 2.304, в масштабе листа");
+                if ui.button("Лист и основная надпись…").clicked() {
+                    self.sheet_win = true;
+                    ui.close();
                 }
                 ui.separator();
                 ui.checkbox(&mut s.show_p3, "Профильная плоскость π₃");
@@ -4399,6 +4436,99 @@ impl DgApp {
         }
     }
 
+    /// Параметры листа: формат, масштаб, положение и графы основной надписи.
+    fn sheet_window(&mut self, ctx: &egui::Context) {
+        if !self.sheet_win {
+            return;
+        }
+        let mut open = true;
+        let mut place = false;
+        let mut export = None;
+        egui::Window::new("Лист и основная надпись")
+            .open(&mut open)
+            .default_width(330.0)
+            .show(ctx, |ui| {
+                ui.checkbox(&mut self.settings.sheet_mode, "Показывать эпюр на листе");
+                let d = &mut self.scene.sheet;
+                egui::Grid::new("sheet_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    ui.label("Формат");
+                    egui::ComboBox::from_id_salt("sheet_fmt").selected_text(d.format.label()).show_ui(ui, |ui| {
+                        for f in crate::gost::Format::ALL {
+                            ui.selectable_value(&mut d.format, f, f.label());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Масштаб");
+                    egui::ComboBox::from_id_salt("sheet_scale").selected_text(crate::gost::scale_label(d.scale)).show_ui(ui, |ui| {
+                        for sc in crate::gost::SCALES {
+                            ui.selectable_value(&mut d.scale, sc, crate::gost::scale_label(sc));
+                        }
+                    });
+                    ui.end_row();
+                    let field = |ui: &mut egui::Ui, label: &str, v: &mut String| {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(v).desired_width(200.0));
+                        ui.end_row();
+                    };
+                    field(ui, "Наименование", &mut d.title);
+                    field(ui, "Обозначение", &mut d.code);
+                    field(ui, "Разработал", &mut d.author);
+                    field(ui, "Проверил", &mut d.checker);
+                    field(ui, "Утвердил", &mut d.approver);
+                    field(ui, "Дата", &mut d.date);
+                    field(ui, "Материал / группа", &mut d.material);
+                    field(ui, "Организация", &mut d.org);
+                    ui.label("Лист / листов");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut d.sheet_no).range(1..=99));
+                        ui.add(egui::DragValue::new(&mut d.sheets).range(1..=99));
+                    });
+                    ui.end_row();
+                });
+                if let Some(pos) = &mut d.pos {
+                    ui.horizontal(|ui| {
+                        ui.label("Положение листа:");
+                        ui.add(egui::DragValue::new(&mut pos.0).speed(1.0).prefix("x "));
+                        ui.add(egui::DragValue::new(&mut pos.1).speed(1.0).prefix("y "));
+                    });
+                }
+                if ui
+                    .button("Подобрать масштаб и разместить по центру")
+                    .on_hover_text("Наибольший масштаб по ГОСТ 2.302 (не крупнее 1:1, если чертёж помещается), чертёж — в середине поля над основной надписью")
+                    .clicked()
+                {
+                    place = true;
+                }
+                ui.checkbox(&mut self.settings.sheet_color, "Цветные линии (иначе — чёрные, как при печати)");
+                ui.horizontal(|ui| {
+                    if ui.button("Сохранить PDF").clicked() {
+                        export = Some("pdf");
+                    }
+                    if ui.button("Сохранить SVG").clicked() {
+                        export = Some("svg");
+                    }
+                    if ui.button("Сохранить DXF").clicked() {
+                        export = Some("dxf");
+                    }
+                });
+                ui.small("PDF печатайте в масштабе 100 % («Фактический размер»).");
+            });
+        if place {
+            // положение пересчитает вид при следующей отрисовке
+            self.scene.sheet.pos = None;
+            self.settings.sheet_mode = true;
+            self.view2d.reset();
+        }
+        if let Some(k) = export {
+            self.settings.sheet_mode = true;
+            self.export_kind = k;
+            self.view2d.capture = true;
+        }
+        if !open {
+            self.sheet_win = false;
+        }
+    }
+
     fn json_window(&mut self, ctx: &egui::Context) {
         let Some((text, err)) = &mut self.json else { return };
         let mut open = true;
@@ -4763,10 +4893,14 @@ impl eframe::App for DgApp {
 
         // экспорт: снимок эпюра сделан при отрисовке
         if let Some(cap) = self.view2d.captured.take() {
-            let text = crate::dxf::to_dxf(&cap);
-            self.form.message = Some(match save_text_file("epure.dxf", "application/dxf", &text) {
+            let (text, name, mime) = match self.export_kind {
+                "svg" => (crate::export::to_svg(&cap), "epure.svg", "image/svg+xml"),
+                "pdf" => (crate::export::to_pdf(&cap), "epure.pdf", "application/pdf"),
+                _ => (crate::dxf::to_dxf(&cap), "epure.dxf", "application/dxf"),
+            };
+            self.form.message = Some(match save_text_file(name, mime, &text) {
                 Ok(m) => (true, m),
-                Err(e) => (false, format!("Не удалось сохранить DXF: {e}")),
+                Err(e) => (false, format!("Не удалось сохранить {}: {e}", self.export_kind.to_uppercase())),
             });
         }
 
@@ -4779,6 +4913,7 @@ impl eframe::App for DgApp {
         }
         self.rename_window(&ctx);
         self.json_window(&ctx);
+        self.sheet_window(&ctx);
     }
 }
 

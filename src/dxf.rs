@@ -5,22 +5,28 @@
 //! чертежа направлена вверх. Формат DWG закрыт, поэтому сохраняется DXF — его
 //! открывают AutoCAD, nanoCAD, КОМПАС, LibreCAD и др. и могут сохранить в DWG.
 
-use egui::{Color32, Pos2, Rect, Shape};
+use crate::gost::CapText;
+use egui::{Color32, Pos2, Shape};
 use std::fmt::Write;
 
-/// Снимок нарисованного эпюра.
+/// Снимок нарисованного эпюра (или листа).
 #[derive(Clone, Debug, Default)]
 pub struct Capture {
-    /// Начало координат O на экране и масштаб (пикселей на единицу).
+    /// Начало координат вывода на экране и масштаб (пикселей на мм вывода):
+    /// для эпюра — точка O и единица модели, для листа — левый нижний угол листа и мм бумаги.
     pub o: Pos2,
     pub s: f32,
+    /// Размер листа, мм (для эпюра без листа — None: страница по габариту).
+    pub page: Option<(f64, f64)>,
+    /// Сохранять цвета объектов в SVG/PDF.
+    pub color: bool,
     pub shapes: Vec<Shape>,
-    /// Подписи: прямоугольник на экране, текст, цвет, размер шрифта (px).
-    pub texts: Vec<(Rect, String, Color32, f32)>,
+    /// Подписи чертёжным шрифтом.
+    pub texts: Vec<CapText>,
 }
 
 impl Capture {
-    fn pt(&self, p: Pos2) -> (f64, f64) {
+    pub fn pt(&self, p: Pos2) -> (f64, f64) {
         (((p.x - self.o.x) / self.s) as f64, (-(p.y - self.o.y) / self.s) as f64)
     }
 }
@@ -73,10 +79,6 @@ fn dxf_text(s: &str) -> String {
     out
 }
 
-fn visible(c: Color32) -> bool {
-    c.a() >= 200
-}
-
 struct Writer {
     out: String,
 }
@@ -93,95 +95,121 @@ impl Writer {
         self.pair(8, layer);
         self.pair(62, aci(color));
     }
-    fn line(&mut self, a: (f64, f64), b: (f64, f64), color: Color32) {
-        self.head("LINE", "EPURE", color);
+    fn line(&mut self, a: (f64, f64), b: (f64, f64), layer: &str, color: Color32) {
+        self.head("LINE", layer, color);
         self.num(10, a.0);
         self.num(20, a.1);
         self.num(11, b.0);
         self.num(21, b.1);
     }
-    fn polyline(&mut self, pts: &[(f64, f64)], closed: bool, color: Color32) {
-        self.head("POLYLINE", "EPURE", color);
+    fn polyline(&mut self, pts: &[(f64, f64)], layer: &str, color: Color32) {
+        self.head("POLYLINE", layer, color);
         self.pair(66, 1);
         self.num(10, 0.0);
         self.num(20, 0.0);
-        self.pair(70, if closed { 1 } else { 0 });
+        self.pair(70, 0);
         for p in pts {
             self.pair(0, "VERTEX");
-            self.pair(8, "EPURE");
+            self.pair(8, layer);
             self.num(10, p.0);
             self.num(20, p.1);
         }
         self.pair(0, "SEQEND");
-        self.pair(8, "EPURE");
+        self.pair(8, layer);
+    }
+    /// Таблицы типов линий (ГОСТ 2.303) и слоёв.
+    fn tables(&mut self) {
+        self.pair(0, "SECTION");
+        self.pair(2, "TABLES");
+        let ltypes: [(&str, &str, &[f64]); 4] = [
+            ("CONTINUOUS", "Solid line", &[]),
+            ("DASHED", "__ __ __", &[4.0, -1.5]),
+            ("CENTER", "____ . ____ .", &[12.0, -2.0, 0.0, -2.0]),
+            ("PHANTOM", "____ . . ____", &[12.0, -2.0, 0.0, -1.5, 0.0, -2.0]),
+        ];
+        self.pair(0, "TABLE");
+        self.pair(2, "LTYPE");
+        self.pair(70, ltypes.len());
+        for (name, descr, pat) in ltypes {
+            self.pair(0, "LTYPE");
+            self.pair(2, name);
+            self.pair(70, 0);
+            self.pair(3, descr);
+            self.pair(72, 65);
+            self.pair(73, pat.len());
+            self.num(40, pat.iter().map(|x| x.abs()).sum::<f64>() + 0.0);
+            for x in pat {
+                self.num(49, *x);
+            }
+        }
+        self.pair(0, "ENDTAB");
+        let layers = [
+            ("MAIN", "CONTINUOUS"),
+            ("THIN", "CONTINUOUS"),
+            ("HIDDEN", "DASHED"),
+            ("LINKS", "CONTINUOUS"),
+            ("BUILD", "CONTINUOUS"),
+            ("CENTER", "CENTER"),
+            ("PHANTOM", "PHANTOM"),
+            ("POINTS", "CONTINUOUS"),
+            ("TEXT", "CONTINUOUS"),
+        ];
+        self.pair(0, "TABLE");
+        self.pair(2, "LAYER");
+        self.pair(70, layers.len());
+        for (name, lt) in layers {
+            self.pair(0, "LAYER");
+            self.pair(2, name);
+            self.pair(70, 0);
+            self.pair(62, 7);
+            self.pair(6, lt);
+        }
+        self.pair(0, "ENDTAB");
+        self.pair(0, "ENDSEC");
     }
 }
 
-fn shape(w: &mut Writer, c: &Capture, sh: &Shape) {
-    match sh {
-        Shape::Vec(v) => {
-            for s in v {
-                shape(w, c, s);
-            }
-        }
-        Shape::LineSegment { points, stroke } if visible(stroke.color) => {
-            w.line(c.pt(points[0]), c.pt(points[1]), stroke.color);
-        }
-        Shape::Path(p) => {
-            let col = match p.stroke.color {
-                egui::epaint::ColorMode::Solid(col) => col,
-                _ => return,
-            };
-            if !visible(col) || p.stroke.width <= 0.0 || p.points.len() < 2 {
-                return;
-            }
-            let pts: Vec<(f64, f64)> = p.points.iter().map(|q| c.pt(*q)).collect();
-            if pts.len() == 2 {
-                w.line(pts[0], pts[1], col);
-            } else {
-                w.polyline(&pts, p.closed, col);
-            }
-        }
-        Shape::Circle(cs) => {
-            let col = if visible(cs.fill) {
-                cs.fill
-            } else if visible(cs.stroke.color) && cs.stroke.width > 0.0 {
-                cs.stroke.color
-            } else {
-                return;
-            };
-            let p = c.pt(cs.center);
-            w.head("CIRCLE", "POINTS", col);
-            w.num(10, p.0);
-            w.num(20, p.1);
-            w.num(40, (cs.radius / c.s) as f64);
-        }
-        _ => {}
-    }
-}
-
-/// Текст файла DXF.
+/// Текст файла DXF: линии разложены по слоям по типам линий ГОСТ 2.303
+/// (MAIN — основные, THIN — тонкие, HIDDEN — штриховые, CENTER — осевые,
+/// PHANTOM — линии сгиба, LINKS — линии связи, BUILD — построения).
 pub fn to_dxf(c: &Capture) -> String {
+    use crate::export::Prim;
     let mut w = Writer { out: String::new() };
     w.pair(0, "SECTION");
     w.pair(2, "HEADER");
     w.pair(9, "$ACADVER");
     w.pair(1, "AC1009");
+    w.pair(9, "$LTSCALE");
+    w.num(40, 1.0);
     w.pair(0, "ENDSEC");
+    w.tables();
     w.pair(0, "SECTION");
     w.pair(2, "ENTITIES");
-    for sh in &c.shapes {
-        shape(&mut w, c, sh);
-    }
-    for (r, t, col, size) in &c.texts {
-        // базовая линия — немного выше нижнего края прямоугольника подписи
-        let h = (size * 0.68 / c.s) as f64;
-        let p = c.pt(Pos2::new(r.min.x + 2.0, r.max.y - size * 0.22));
-        w.head("TEXT", "LABELS", *col);
-        w.num(10, p.0);
-        w.num(20, p.1);
-        w.num(40, h);
-        w.pair(1, dxf_text(t));
+    for p in crate::export::prims(c) {
+        match p {
+            Prim::Line { pts, ln, color } => {
+                if pts.len() == 2 {
+                    w.line(pts[0], pts[1], ln.layer(), color);
+                } else if pts.len() > 2 {
+                    w.polyline(&pts, ln.layer(), color);
+                }
+            }
+            Prim::Dot { c: q, r, color, .. } => {
+                w.head("CIRCLE", "POINTS", color);
+                w.num(10, q.0);
+                w.num(20, q.1);
+                w.num(40, r);
+            }
+            Prim::Text { pos, h, text, color } => {
+                w.head("TEXT", "TEXT", color);
+                w.num(10, pos.0);
+                w.num(20, pos.1);
+                w.num(40, h);
+                w.pair(1, dxf_text(&text));
+                // наклон букв 15° (ГОСТ 2.304)
+                w.num(51, 15.0);
+            }
+        }
     }
     w.pair(0, "ENDSEC");
     w.pair(0, "EOF");
@@ -191,24 +219,29 @@ pub fn to_dxf(c: &Capture) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Stroke, Vec2};
+    use egui::Stroke;
 
     #[test]
     fn dxf_entities() {
         let cap = Capture {
             o: Pos2::new(100.0, 100.0),
             s: 2.0,
+            page: None,
+            color: true,
             shapes: vec![
                 Shape::line_segment([Pos2::new(100.0, 100.0), Pos2::new(120.0, 80.0)], Stroke::new(1.0, Color32::RED)),
                 Shape::circle_filled(Pos2::new(110.0, 100.0), 4.0, Color32::from_rgb(30, 120, 220)),
                 // полупрозрачная подсветка не экспортируется
                 Shape::circle_filled(Pos2::new(0.0, 0.0), 7.0, Color32::from_rgba_unmultiplied(255, 170, 0, 100)),
                 Shape::line(vec![Pos2::new(0.0, 0.0), Pos2::new(2.0, 0.0), Pos2::new(2.0, 2.0)], Stroke::new(1.0, Color32::BLACK)),
+                crate::gost::tagged(crate::gost::Ln::Hidden, vec![Pos2::new(0.0, 0.0), Pos2::new(4.0, 0.0)], Stroke::new(1.0, Color32::BLACK)),
             ],
-            texts: vec![(Rect::from_min_size(Pos2::new(100.0, 90.0), Vec2::new(20.0, 16.0)), "A′ π₁".into(), Color32::BLACK, 14.0)],
+            texts: vec![crate::gost::CapText { pos: Pos2::new(102.0, 96.0), h: 9.0, text: "A′ π₁".into(), color: Color32::BLACK }],
         };
         let d = to_dxf(&cap);
-        assert_eq!(d.matches("\nLINE\n").count(), 1);
+        assert_eq!(d.matches("\nLINE\n").count(), 2);
+        assert!(d.contains("LINE\n8\nHIDDEN\n"), "невидимая линия — в слое HIDDEN");
+        assert!(d.contains("2\nDASHED\n"));
         assert_eq!(d.matches("\nCIRCLE\n").count(), 1);
         assert_eq!(d.matches("\nPOLYLINE\n").count(), 1);
         assert!(d.contains("11\n10.0000\n21\n10.0000\n"), "конец линии (20 px → 10 мм, ось Y вверх)");
