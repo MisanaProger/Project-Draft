@@ -240,6 +240,9 @@ impl View2D {
             }
         }
 
+        // линии сетки не мешают подписям
+        let grid_n = shapes.len();
+
         // --- оси: длина — габарит проекций фигуры плюс 10 % с каждой стороны
         let ax = Stroke::new(1.3, axis_color());
         let mut scr: Vec<Pos2> = Vec::new();
@@ -260,9 +263,14 @@ impl View2D {
         let (yt, yb) = span(&mut scr.iter().map(|q| q.y).chain([m.o.y])).unwrap_or((m.o.y - 100.0, m.o.y + 100.0));
         let pad_x = ((xr - xl) * 0.1).max(12.0);
         let pad_y = ((yb - yt) * 0.1).max(12.0);
-        let x_left = xl - pad_x;
-        let x_right = if st.show_p3 || xr > m.o.x + 0.5 { xr + pad_x } else { m.o.x };
-        let (y_top, y_bot) = (yt - pad_y, yb + pad_y);
+        // пока нет точек вне осей — оси бесконечные (на всё поле)
+        let infinite = !pts3.iter().any(|p| off_axes(*p));
+        let (x_left, x_right, y_top, y_bot) = if infinite {
+            (rect.left() + 4.0, rect.right() - 4.0, rect.top() + 4.0, rect.bottom() - 4.0)
+        } else {
+            let x_right = if st.show_p3 || xr > m.o.x + 0.5 { xr + pad_x } else { m.o.x };
+            (xl - pad_x, x_right, yt - pad_y, yb + pad_y)
+        };
         shapes.push(Shape::line_segment([Pos2::new(x_left, m.o.y), Pos2::new(x_right, m.o.y)], ax));
         shapes.push(Shape::line_segment([Pos2::new(m.o.x, y_top), Pos2::new(m.o.x, y_bot)], ax));
         // нарисованные оси — для подсветки оси перехода той же длины
@@ -272,13 +280,15 @@ impl View2D {
         ];
         let afont = FontId::proportional(16.0);
         let axis_labels: Vec<(Pos2, Vec2, &str)> = {
+            // у бесконечных осей подписи — с отступом от края поля, чтобы не обрезались
+            let inset = if infinite { 26.0 } else { 0.0 };
             let mut v = vec![
-                (Pos2::new(x_left, m.o.y), Vec2::new(0.0, -1.0), "X"),
-                (Pos2::new(m.o.x, y_top), Vec2::new(1.0, 0.0), "Z"),
-                (Pos2::new(m.o.x, y_bot), Vec2::new(1.0, 0.0), "Y"),
+                (Pos2::new(x_left + inset * 0.5, m.o.y), Vec2::new(0.0, -1.0), "X"),
+                (Pos2::new(m.o.x, y_top + inset), Vec2::new(1.0, 0.0), "Z"),
+                (Pos2::new(m.o.x, y_bot - inset), Vec2::new(1.0, 0.0), "Y"),
                 (m.o, Vec2::new(1.0, 1.0), "O"),
             ];
-            if st.show_p3 {
+            if st.show_p3 && !infinite {
                 v.push((Pos2::new(x_right, m.o.y), Vec2::new(0.0, 1.0), "Y"));
             }
             v
@@ -612,7 +622,7 @@ impl View2D {
         }
 
         // препятствия для подписей — всё нарисованное
-        let obstacles = Obstacles::new(shapes.iter().chain(top.iter()), rect);
+        let obstacles = Obstacles::new(shapes[grid_n..].iter().chain(top.iter()), rect);
         painter.extend(shapes);
         let mut fixed: Vec<Lbl> = Vec::new();
         for (p, d, t) in axis_labels {
@@ -1084,11 +1094,20 @@ fn place_labels(painter: &egui::Painter, labels: Vec<Lbl>, obst: &Obstacles) -> 
             }
         }
         let Some((_, r)) = best else { continue };
-        painter.rect_filled(r, 3.0, bg);
+        // подложка — только если подпись всё же пересекает линию: на заливке
+        // плоскости или фоне лишняя плашка заметна (особенно в тёмной теме)
+        if obst.hits(r.shrink(1.0)) > 0 {
+            painter.rect_filled(r, 3.0, bg);
+        }
         painter.galley(r.min + Vec2::new(2.0, 0.0), galley, l.color);
         placed.push(r);
     }
     placed
+}
+
+/// Точка не лежит ни на одной из координатных осей (хотя бы две координаты ненулевые).
+fn off_axes(p: V3) -> bool {
+    [p.x, p.y, p.z].iter().filter(|c| c.abs() > 1e-6).count() >= 2
 }
 
 /// Характерные точки фигуры (для длины осей).
