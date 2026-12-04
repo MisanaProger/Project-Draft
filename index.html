@@ -6,7 +6,7 @@
     <title>Начертательная геометрия — визуализатор</title>
     <meta name="description" content="Эпюр Монжа и 3D-визуализация: точки, прямые, отрезки, плоскости." />
 
-    <link data-trunk rel="rust" data-wasm-opt="2" />
+    <link data-trunk rel="rust" data-wasm-opt="z" />
     <link data-trunk rel="icon" href="assets/favicon.svg" />
 
     <style>
@@ -27,5 +27,19 @@
         <p style="font-size:16px">Загрузка…</p>
         <div class="lds-dual-ring"></div>
     </div>
+    <script>
+        // Если приложение так и не запустилось — подсказать причину.
+        // (Без сборки trunk в странице нет wasm: так бывает, когда GitHub Pages
+        // публикует исходники ветки вместо результата workflow.)
+        setTimeout(function () {
+            var el = document.getElementById("loading_text");
+            if (!el) return;
+            var built = document.querySelector('script[type="module"], link[rel="modulepreload"], link[rel="preload"][as="fetch"]');
+            el.innerHTML = built
+                ? '<p style="font-size:16px">Загрузка занимает больше обычного…<br>Медленное соединение или браузер без WebGL.</p><div class="lds-dual-ring"></div>'
+                : '<p style="font-size:16px">Это исходный шаблон страницы, а не собранное приложение.<br>' +
+                  'В настройках репозитория выберите <b>Settings → Pages → Source: GitHub Actions</b>.</p>';
+        }, 15000);
+    </script>
 </body>
 </html>

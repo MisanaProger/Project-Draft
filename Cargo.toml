@@ -21,9 +21,11 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement"] }
 
 [profile.release]
-opt-level = 2
+# Для веба важнее размер wasm (скорость загрузки), чем последние проценты скорости.
+opt-level = "s"
 lto = true
 codegen-units = 1
+panic = "abort"
 
 [profile.dev.package."*"]
 opt-level = 2
