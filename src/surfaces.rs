@@ -63,6 +63,32 @@ pub fn circle_3p(a: V3, b: V3, c: V3, count: usize) -> Option<Vec<V3>> {
     )
 }
 
+/// Угол (0..2π) поворота от направления o→a к o→b вокруг нормали `n` (против часовой).
+pub fn angle_around(o: V3, a: V3, b: V3, n: V3) -> f64 {
+    let n = n.normalized();
+    let u = (a - o).normalized();
+    let v = n.cross(u);
+    let d = b - o;
+    d.dot(v).atan2(d.dot(u)).rem_euclid(std::f64::consts::TAU)
+}
+
+/// Дуга окружности с центром `o` от точки `a` на угол `ang` (против часовой вокруг `n`).
+/// `closed` — полная окружность без повтора начальной точки.
+pub fn arc(o: V3, a: V3, n: V3, ang: f64, count: usize, closed: bool) -> Vec<V3> {
+    let n = n.normalized();
+    let r = (a - o).len();
+    let u = (a - o).normalized();
+    let v = n.cross(u);
+    let steps = if closed { count } else { count.max(2) };
+    let denom = if closed { count as f64 } else { (steps - 1) as f64 };
+    (0..steps)
+        .map(|k| {
+            let t = ang * k as f64 / denom;
+            o + u * (r * t.cos()) + v * (r * t.sin())
+        })
+        .collect()
+}
+
 /// Сплайн Кэтмелла–Рома через точки.
 /// Кривая Безье по опорным точкам (алгоритм де Кастельжо), `n` отрезков.
 pub fn bezier(ctrl: &[V3], n: usize) -> Vec<V3> {
@@ -224,6 +250,126 @@ pub fn sphere(c: V3, r: f64) -> SurfGeo {
         })
         .collect();
     SurfGeo { grid, ruled: false, closed_u: true }
+}
+
+pub fn ellipsoid(c: V3, r: V3) -> SurfGeo {
+    let mut sg = sphere(V3::ZERO, 1.0);
+    for p in sg.grid.iter_mut().flatten() {
+        *p = c + V3::new(p.x * r.x, p.y * r.y, p.z * r.z);
+    }
+    sg
+}
+
+/// Сдвиг замкнутого контура: начало и направление обхода, ближайшие к `prev`.
+fn align_closed(prev: &[V3], cur: &[V3]) -> Vec<V3> {
+    let n = cur.len();
+    let mut best = (f64::INFINITY, cur.to_vec());
+    for rev in [false, true] {
+        let base: Vec<V3> = if rev { cur.iter().rev().copied().collect() } else { cur.to_vec() };
+        for sh in 0..n {
+            let d: f64 = (0..n).map(|i| (base[(i + sh) % n] - prev[i]).len()).sum();
+            if d < best.0 {
+                best = (d, (0..n).map(|i| base[(i + sh) % n]).collect());
+            }
+        }
+    }
+    best.1
+}
+
+/// Поверхность по сечениям: линии разбиваются на одинаковое число точек, соответственные
+/// точки соединяются сплайном (два сечения — прямыми).
+pub fn loft(sects: &[(Vec<V3>, bool)]) -> Result<SurfGeo, String> {
+    let closed = sects[0].1;
+    if sects.iter().any(|s| s.1 != closed) {
+        return Err("сечения должны быть все замкнутые или все незамкнутые".into());
+    }
+    let mut rows: Vec<Vec<V3>> = Vec::new();
+    for (p, _) in sects {
+        let mut r = resample(p, closed, NU);
+        if let Some(prev) = rows.last() {
+            if closed {
+                r = align_closed(prev, &r);
+            } else {
+                // направление — ближе к предыдущему сечению
+                let d = |q: &[V3]| (q[0] - prev[0]).len() + (q[NU - 1] - prev[NU - 1]).len();
+                let rr: Vec<V3> = r.iter().rev().copied().collect();
+                if d(&rr) < d(&r) {
+                    r = rr;
+                }
+            }
+        }
+        rows.push(r);
+    }
+    let n = rows.len();
+    let per = ((NV * 2) / (n - 1)).max(2);
+    let grid: Vec<Vec<V3>> = (0..NU)
+        .map(|i| {
+            let col: Vec<V3> = rows.iter().map(|r| r[i]).collect();
+            if n == 2 {
+                lin(NV).map(|t| col[0] + (col[1] - col[0]) * t).collect()
+            } else {
+                let mut c = spline(&col, false, per);
+                if (c[c.len() - 1] - col[n - 1]).len() > 1e-9 {
+                    c.push(col[n - 1]);
+                }
+                c
+            }
+        })
+        .collect();
+    Ok(SurfGeo { grid, ruled: n == 2, closed_u: closed })
+}
+
+/// Кинематическая поверхность: сечение движется вдоль направляющих. Смещение каждой
+/// точки сечения — смещение по направляющей, начало которой ближе всего к этой точке
+/// сечения; между такими «опорными» точками смещения интерполируются линейно.
+pub fn sweep(sect: &(Vec<V3>, bool), guides: &[(Vec<V3>, bool)]) -> SurfGeo {
+    let closed = sect.1;
+    let s = resample(&sect.0, closed, NU);
+    let nv = NV * 2;
+    // направляющие: начало — ближе к сечению
+    let mut anchors: Vec<(usize, Vec<V3>)> = Vec::new();
+    for (g, gc) in guides {
+        let mut gp = g.clone();
+        if *gc {
+            gp.push(g[0]);
+        }
+        let dist = |p: V3| s.iter().map(|q| (*q - p).len()).fold(f64::INFINITY, f64::min);
+        if dist(gp[gp.len() - 1]) < dist(gp[0]) {
+            gp.reverse();
+        }
+        let gr = resample(&gp, false, nv);
+        let start = gr[0];
+        let k = (0..NU).min_by(|a, b| (s[*a] - start).len().total_cmp(&(s[*b] - start).len())).unwrap();
+        anchors.push((k, gr.iter().map(|p| *p - start).collect()));
+    }
+    anchors.sort_by_key(|a| a.0);
+    anchors.dedup_by_key(|a| a.0);
+    let m = anchors.len();
+    let disp = |i: usize, j: usize| -> V3 {
+        if m == 1 {
+            return anchors[0].1[j];
+        }
+        // соседние опорные точки по обходу сечения
+        let pos = anchors.iter().position(|a| a.0 >= i);
+        let (lo, hi) = match pos {
+            Some(0) if anchors[0].0 == i => (0, 0),
+            Some(p) if anchors[p].0 == i => (p, p),
+            Some(0) | None if closed => (m - 1, 0),
+            Some(0) => (0, 0),
+            None => (m - 1, m - 1),
+            Some(p) => (p - 1, p),
+        };
+        if lo == hi {
+            return anchors[lo].1[j];
+        }
+        let (a, b) = (anchors[lo].0, anchors[hi].0);
+        let span = (b + NU - a) % NU;
+        let off = (i + NU - a) % NU;
+        let t = if span == 0 { 0.0 } else { off as f64 / span as f64 };
+        anchors[lo].1[j] * (1.0 - t) + anchors[hi].1[j] * t
+    };
+    let grid = (0..NU).map(|i| (0..nv).map(|j| s[i] + disp(i, j)).collect()).collect();
+    SurfGeo { grid, ruled: false, closed_u: closed }
 }
 
 pub fn torus(c: V3, n: V3, big: f64, small: f64) -> SurfGeo {
