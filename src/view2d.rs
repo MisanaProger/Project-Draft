@@ -20,6 +20,9 @@ pub struct View2D {
     pub scale: f32,
     #[serde(skip)]
     drag_point: Option<(Id, Proj)>,
+    /// Перетаскиваемая ось доп. плоскости.
+    #[serde(skip)]
+    drag_axis: Option<Id>,
     #[serde(skip)]
     needs_fit: bool,
     #[serde(skip)]
@@ -32,6 +35,7 @@ impl Default for View2D {
             offset: Vec2::new(150.0, 0.0),
             scale: 3.0,
             drag_point: None,
+            drag_axis: None,
             needs_fit: true,
             last_p3: None,
         }
@@ -43,7 +47,7 @@ impl Default for View2D {
 pub struct Click2D {
     /// Объект под курсором.
     pub obj: Option<Id>,
-    /// Проекция объекта, по которой щёлкнули (П₁, П₂ или П₃).
+    /// Проекция объекта, по которой щёлкнули (π₁, π₂ или π₃).
     pub obj_proj: Option<Proj>,
     /// Поле чертежа, в котором щёлкнули.
     pub proj: Proj,
@@ -65,6 +69,8 @@ pub struct Out2D {
     /// Щелчок / двойной щелчок по подписи ограничения.
     pub note_click: Option<Id>,
     pub note_double: Option<Id>,
+    /// Сдвинута ось доп. плоскости.
+    pub axis_moved: bool,
 }
 
 /// Какое поле эпюра под экранной точкой.
@@ -209,6 +215,10 @@ impl View2D {
         let font = FontId::proportional(14.0);
         // подписи проекций точек: совпавшие проекции подписываются вместе «A′ ≡ B′»
         let mut point_labels: Vec<(Pos2, String, Color32)> = Vec::new();
+        // остальные подписи — размещаются в конце так, чтобы ничем не перекрываться
+        let mut labels: Vec<Lbl> = Vec::new();
+        // точки фигуры: по их проекциям считается длина осей
+        let pts3 = figure_points(geo);
 
         // --- сетка
         if st.show_grid {
@@ -236,33 +246,62 @@ impl View2D {
             }
         }
 
-        // --- оси
+        // линии сетки не мешают подписям
+        let grid_n = shapes.len();
+
+        // --- оси: длина — габарит проекций фигуры плюс 10 % с каждой стороны
         let ax = Stroke::new(1.3, axis_color());
-        let right_end = if st.show_p3 { rect.right() } else { m.o.x };
-        shapes.push(Shape::line_segment(
-            [Pos2::new(rect.left(), m.o.y), Pos2::new(right_end, m.o.y)],
-            ax,
-        ));
-        shapes.push(Shape::line_segment(
-            [Pos2::new(m.o.x, rect.top()), Pos2::new(m.o.x, rect.bottom())],
-            ax,
-        ));
+        let mut scr: Vec<Pos2> = Vec::new();
+        for p in &pts3 {
+            for pr in projs {
+                scr.push(m.map(*pr, *p));
+            }
+        }
+        let span = |v: &mut dyn Iterator<Item = f32>| -> Option<(f32, f32)> {
+            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+            for x in v {
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+            (lo <= hi).then_some((lo, hi))
+        };
+        let (xl, xr) = span(&mut scr.iter().map(|q| q.x).chain([m.o.x])).unwrap_or((m.o.x - 100.0, m.o.x));
+        let (yt, yb) = span(&mut scr.iter().map(|q| q.y).chain([m.o.y])).unwrap_or((m.o.y - 100.0, m.o.y + 100.0));
+        let pad_x = ((xr - xl) * 0.1).max(12.0);
+        let pad_y = ((yb - yt) * 0.1).max(12.0);
+        // пока нет точек вне осей — оси бесконечные (на всё поле)
+        let infinite = !pts3.iter().any(|p| off_axes(*p));
+        let (x_left, x_right, y_top, y_bot) = if infinite {
+            (rect.left() + 4.0, rect.right() - 4.0, rect.top() + 4.0, rect.bottom() - 4.0)
+        } else {
+            let x_right = if st.show_p3 || xr > m.o.x + 0.5 { xr + pad_x } else { m.o.x };
+            (xl - pad_x, x_right, yt - pad_y, yb + pad_y)
+        };
+        shapes.push(Shape::line_segment([Pos2::new(x_left, m.o.y), Pos2::new(x_right, m.o.y)], ax));
+        shapes.push(Shape::line_segment([Pos2::new(m.o.x, y_top), Pos2::new(m.o.x, y_bot)], ax));
+        // нарисованные оси — для подсветки оси перехода той же длины
+        let mut axis_segs: Vec<(Pos2, Pos2)> = vec![
+            (Pos2::new(x_left, m.o.y), Pos2::new(x_right, m.o.y)),
+            (Pos2::new(m.o.x, y_top), Pos2::new(m.o.x, y_bot)),
+        ];
         let afont = FontId::proportional(16.0);
-        let axis_labels: Vec<(Pos2, Align2, &str)> = {
+        let axis_labels: Vec<(Pos2, Vec2, &str)> = {
+            // у бесконечных осей подписи — с отступом от края поля, чтобы не обрезались
+            let inset = if infinite { 26.0 } else { 0.0 };
             let mut v = vec![
-                (Pos2::new(rect.left() + 8.0, m.o.y - 4.0), Align2::LEFT_BOTTOM, "X"),
-                (Pos2::new(m.o.x + 6.0, rect.top() + 6.0), Align2::LEFT_TOP, "Z"),
-                (Pos2::new(m.o.x + 6.0, rect.bottom() - 6.0), Align2::LEFT_BOTTOM, "Y"),
-                (Pos2::new(m.o.x + 5.0, m.o.y + 3.0), Align2::LEFT_TOP, "O"),
+                (Pos2::new(x_left + inset * 0.5, m.o.y), Vec2::new(0.0, -1.0), "X"),
+                (Pos2::new(m.o.x, y_top + inset), Vec2::new(1.0, 0.0), "Z"),
+                (Pos2::new(m.o.x, y_bot - inset), Vec2::new(1.0, 0.0), "Y"),
+                (m.o, Vec2::new(1.0, 1.0), "O"),
             ];
-            if st.show_p3 {
-                v.push((Pos2::new(rect.right() - 8.0, m.o.y + 4.0), Align2::RIGHT_TOP, "Y"));
+            if st.show_p3 && !infinite {
+                v.push((Pos2::new(x_right, m.o.y), Vec2::new(0.0, 1.0), "Y"));
             }
             v
         };
         if st.show_p3 {
             // постоянная прямая эпюра (биссектриса)
-            let len = (rect.right() - m.o.x).max(rect.bottom() - m.o.y).max(0.0);
+            let len = (x_right - m.o.x).max(y_bot - m.o.y).max(0.0);
             shapes.push(Shape::line_segment(
                 [m.o, m.o + Vec2::new(len, len)],
                 Stroke::new(1.0, gray(150)),
@@ -272,8 +311,8 @@ impl View2D {
         let field_font = FontId::proportional(13.0);
         let fc = gray(160);
         let field_labels = [
-            (m.o + Vec2::new(-10.0, -10.0), Align2::RIGHT_BOTTOM, "П₂"),
-            (m.o + Vec2::new(-10.0, 10.0), Align2::RIGHT_TOP, "П₁"),
+            (m.o + Vec2::new(-14.0, -12.0), Vec2::new(-1.0, -1.0), "π₂"),
+            (m.o + Vec2::new(-14.0, 12.0), Vec2::new(-1.0, 1.0), "π₁"),
         ];
 
         // --- объекты
@@ -341,16 +380,8 @@ impl View2D {
                         // вырожденный отрезок подписан совпавшими проекциями концов (A ≡ B)
                         if st.show_labels && !(is_seg && (qa - qb).length() < 0.8) {
                             // отрезок — у середины (у концов подписи точек), прямая — у конца
-                            let at = if is_seg { qa + (qb - qa) * 0.5 } else { qb + (qb - qa).normalized() * -14.0 };
-                            let n = (qb - qa).normalized().rot90() * if is_seg { 10.0 } else { 8.0 };
-                            top.push(painter_text(
-                                ui,
-                                at + n,
-                                Align2::CENTER_CENTER,
-                                sub(&o.name, i as u8 + 1),
-                                font.clone(),
-                                col,
-                            ));
+                            let at = if is_seg { qa + (qb - qa) * 0.5 } else { qb + (qb - qa).normalized() * -24.0 };
+                            labels.push(Lbl::along(at, qb - qa, sub(&o.name, i as u8 + 1), font.clone(), col));
                         }
                     }
                 }
@@ -403,16 +434,8 @@ impl View2D {
                                 } else {
                                     (qb, qa)
                                 };
-                                let at = far.0 + (far.1 - far.0).normalized() * 16.0;
-                                let nrm = (far.1 - far.0).normalized().rot90() * 9.0;
-                                top.push(painter_text(
-                                    ui,
-                                    at + nrm,
-                                    Align2::CENTER_CENTER,
-                                    format!("{letter}₀{}", o.name),
-                                    font.clone(),
-                                    col,
-                                ));
+                                let at = far.0 + (far.1 - far.0).normalized() * 24.0;
+                                labels.push(Lbl::along(at, far.1 - far.0, format!("{letter}₀{}", o.name), font.clone(), col));
                             }
                         }
                     }
@@ -431,15 +454,8 @@ impl View2D {
                             hits.push(Hit::Seg(w[0], w[1], o.id, *pr));
                         }
                         if st.show_labels && q.len() > 4 {
-                            let at = q[q.len() / 5];
-                            top.push(painter_text(
-                                ui,
-                                at + Vec2::new(6.0, -6.0),
-                                Align2::LEFT_BOTTOM,
-                                sub(&o.name, i as u8 + 1),
-                                font.clone(),
-                                col,
-                            ));
+                            let k = q.len() / 5;
+                            labels.push(Lbl::along(q[k], q[k + 1] - q[k], sub(&o.name, i as u8 + 1), font.clone(), col));
                         }
                     }
                 }
@@ -492,14 +508,7 @@ impl View2D {
                         if st.show_labels
                             && let Some(at) = label_at
                         {
-                            top.push(painter_text(
-                                ui,
-                                at + Vec2::new(8.0, -8.0),
-                                Align2::LEFT_BOTTOM,
-                                sub(&o.name, i as u8 + 1),
-                                FontId::proportional(15.0),
-                                col,
-                            ));
+                            labels.push(Lbl::at(at, Vec2::new(1.0, -1.0), sub(&o.name, i as u8 + 1), FontId::proportional(15.0), col));
                         }
                     }
                 }
@@ -519,58 +528,37 @@ impl View2D {
             };
             let sel = selected.contains(&o.id);
             let col = color(o.color);
-            // новая ось x₁₄ (x₄₅…) — через весь вид
+            // новая ось x₁₄ (x₄₅…): габарит проекций фигуры на базовой и новой плоскости + 10 %
             let a = m.map2(f.o2);
             let b = m.map2((f.o2.0 + f.du.0, f.o2.1 + f.du.1));
             let dir = (b - a).normalized();
-            let len = rect.width() + rect.height();
-            let (qa, qb) = (a - dir * len * 2.0, a + dir * len * 2.0);
+            let ts = pts3
+                .iter()
+                .flat_map(|p| [m.map2(f.epure_of(*p)), m.map2(ag.base_frame.epure_of(*p))])
+                .map(|q| (q - a).dot(dir));
+            let (t0, t1) = span(&mut ts.into_iter()).unwrap_or((-100.0, 100.0));
+            let pad = ((t1 - t0) * 0.1).max(12.0).max((80.0 - (t1 - t0)) / 2.0);
+            let (qa, qb) = (a + dir * (t0 - pad), a + dir * (t1 + pad));
             if sel {
                 shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
             }
             shapes.push(Shape::line_segment([qa, qb], Stroke::new(1.3, axis_color())));
-            // видимая часть оси — для выбора щелчком
+            axis_segs.push((qa, qb));
             if let Some((ca, cb)) = clip_to_rect(qa, qb, rect) {
                 hits.push(Hit::Seg(ca, cb, o.id, ag.base));
-                // подписи: x₁₄ и названия плоскостей по сторонам от оси
-                // подпись — у конца оси, дальнего от начала координат
-                let end = if (cb - m.o).length() > (ca - m.o).length() { cb } else { ca };
-                let along = (end - if end == cb { ca } else { cb }).normalized();
-                let aligned = matches!(&o.def, Def::AuxProj { align: Some(_), .. });
-                let at = end - along * if aligned { 75.0 } else { 40.0 };
-                let tip = m.map2((f.o2.0 + f.dv.0, f.o2.1 + f.dv.1));
-                let new_side = (tip - a).normalized();
-                top.push(painter_text(
-                    ui,
-                    at - new_side * 12.0,
-                    Align2::CENTER_CENTER,
-                    {
-                        let mut t = format!("x{}{}", subscript(bi), subscript(n));
-                        if let Def::AuxProj { align: Some(al), .. } = &o.def {
-                            t += &format!(" {} {}", if al.perp { "⊥" } else { "∥" }, crate::scene::align_name(scene, al, Some(bi)));
-                        }
-                        t
-                    },
-                    FontId::proportional(15.0),
-                    axis_color(),
-                ));
-                top.push(painter_text(
-                    ui,
-                    at - along * 30.0 + new_side * 12.0,
-                    Align2::CENTER_CENTER,
-                    o.name.clone(),
-                    field_font.clone(),
-                    col,
-                ));
-                top.push(painter_text(
-                    ui,
-                    at - along * 30.0 - new_side * 12.0,
-                    Align2::CENTER_CENTER,
-                    bname,
-                    field_font.clone(),
-                    fc,
-                ));
             }
+            // подписи: x₁₄ — у конца оси, дальнего от начала координат; названия плоскостей — по сторонам
+            let (end, other_end) = if (qb - m.o).length() > (qa - m.o).length() { (qb, qa) } else { (qa, qb) };
+            let along = (end - other_end).normalized();
+            let tip = m.map2((f.o2.0 + f.dv.0, f.o2.1 + f.dv.1));
+            let new_side = (tip - a).normalized();
+            let mut t = format!("x{}{}", subscript(bi), subscript(n));
+            if let Def::AuxProj { align: Some(al), .. } = &o.def {
+                t += &format!(" {} {}", if al.perp { "⊥" } else { "∥" }, crate::scene::align_name(scene, al, Some(bi)));
+            }
+            labels.push(Lbl::at(end, -new_side, t, FontId::proportional(15.0), axis_color()));
+            labels.push(Lbl::at(end - along * 24.0, new_side, o.name.clone(), field_font.clone(), col));
+            labels.push(Lbl::at(end - along * 24.0, -new_side + along * 0.0, bname, field_font.clone(), fc));
             let pnt = |v: V3| m.map2(f.epure_of(v));
             // проекции объектов на новую плоскость
             for other in scene.objects.iter().filter(|x| x.visible && x.id != o.id) {
@@ -606,16 +594,8 @@ impl View2D {
                         // вырожденный отрезок подписан совпавшими проекциями концов (A ≡ B)
                         if st.show_labels && !(is_seg && (qa - qb).length() < 0.8) {
                             // отрезок — у середины (у концов подписи точек), прямая — у конца
-                            let at = if is_seg { qa + (qb - qa) * 0.5 } else { qb + (qb - qa).normalized() * -14.0 };
-                            let nn = (qb - qa).normalized().rot90() * if is_seg { 10.0 } else { 8.0 };
-                            top.push(painter_text(
-                                ui,
-                                at + nn,
-                                Align2::CENTER_CENTER,
-                                sub(&other.name, n),
-                                font.clone(),
-                                oc,
-                            ));
+                            let at = if is_seg { qa + (qb - qa) * 0.5 } else { qb + (qb - qa).normalized() * -24.0 };
+                            labels.push(Lbl::along(at, qb - qa, sub(&other.name, n), font.clone(), oc));
                         }
                     }
                     Geo::Plane(_, pts) if pts.len() >= 3 => {
@@ -647,21 +627,25 @@ impl View2D {
             }
         }
 
-        painter.extend(shapes);
-        for (p, a, t) in axis_labels {
-            painter.text(p, a, t, afont.clone(), axis_color());
+        // препятствия для подписей — всё нарисованное
+        let obstacles = Obstacles::new(shapes[grid_n..].iter().chain(top.iter()), rect);
+        // подсветка проекций на выбранные плоскости (меню замены плоскостей) — под чертежом
+        for (hp, strong) in &overlay.hl_planes {
+            if matches!(hp, HlPlane::Main(Proj::W)) && !st.show_p3 {
+                continue;
+            }
+            painter.extend(plane_highlight(&m, scene, geo, *hp, *strong, rect));
         }
-        for (p, a, t) in field_labels {
-            painter.text(p, a, t, field_font.clone(), fc);
+        painter.extend(shapes);
+        let mut fixed: Vec<Lbl> = Vec::new();
+        for (p, d, t) in axis_labels {
+            fixed.push(Lbl::at(p, d, t.to_string(), afont.clone(), axis_color()));
+        }
+        for (p, d, t) in field_labels {
+            fixed.push(Lbl::at(p, d, t.to_string(), field_font.clone(), fc));
         }
         if st.show_p3 {
-            painter.text(
-                m.o + Vec2::new(10.0, -10.0),
-                Align2::LEFT_BOTTOM,
-                "П₃",
-                field_font.clone(),
-                fc,
-            );
+            fixed.push(Lbl::at(m.o + Vec2::new(14.0, -12.0), Vec2::new(1.0, -1.0), "π₃".into(), field_font.clone(), fc));
         }
         painter.extend(top);
 
@@ -697,10 +681,13 @@ impl View2D {
             let b = m.map2((o.0 + d.0, o.1 + d.1));
             let dir = (b - a).normalized();
             let len = rect.width() + rect.height();
-            painter.line_segment(
-                [a - dir * len * 2.0, a + dir * len * 2.0],
-                Stroke::new(6.0, with_alpha(Color32::from_rgb(33, 150, 243), 90)),
-            );
+            let on_line = |q: Pos2| (q - a).dot(dir.rot90()).abs() < 1.0;
+            let seg = axis_segs
+                .iter()
+                .find(|(p, q)| on_line(*p) && on_line(*q))
+                .copied()
+                .unwrap_or((a - dir * len * 2.0, a + dir * len * 2.0));
+            painter.line_segment([seg.0, seg.1], Stroke::new(6.0, with_alpha(Color32::from_rgb(33, 150, 243), 90)));
         }
         if let Some((w, d)) = overlay.pending_link {
             let q = m.map2(w);
@@ -724,16 +711,13 @@ impl View2D {
                 None => groups.push((q, vec![t], c)),
             }
         }
+        // порядок размещения: оси, точки, линии и прочее
+        let mut all: Vec<Lbl> = fixed;
         for (q, names, c) in groups {
-            painter.add(painter_text(
-                ui,
-                q + Vec2::new(5.0, -4.0),
-                Align2::LEFT_BOTTOM,
-                names.join(" ≡ "),
-                font.clone(),
-                c,
-            ));
+            all.push(Lbl::at(q, Vec2::new(1.0, -1.0), names.join(" ≡ "), font.clone(), c));
         }
+        all.extend(labels);
+        let mut placed = place_labels(&painter, all, &obstacles);
 
         // --- первая точка новой оси дополнительной плоскости проекций
         if let Some(w) = overlay.aux_first {
@@ -757,8 +741,7 @@ impl View2D {
             painter.circle_stroke(q, 6.0, Stroke::new(1.5, SELECT_COLOR));
         }
 
-        // --- подписи ограничений — в поле своей проекции
-        let mut placed = Vec::new();
+        // --- подписи ограничений — в поле своей проекции (не поверх подписей объектов)
         for n in &overlay.notes {
             if n.proj == Proj::W && !st.show_p3 {
                 continue;
@@ -819,13 +802,41 @@ impl View2D {
         };
 
         // --- ввод
+        // ось доп. плоскости под курсором (её можно сдвинуть перетаскиванием)
+        let aux_axis_at = |pos: Pos2| -> Option<Id> {
+            if overlay.placing {
+                return None;
+            }
+            hits.iter()
+                .filter_map(|h| match h {
+                    Hit::Seg(a, b, id, _) if matches!(geo.get(id), Some(Geo::Aux(_))) => {
+                        Some((dist_to_seg(pos, *a, *b), *id))
+                    }
+                    _ => None,
+                })
+                .filter(|x| x.0 < 6.0)
+                .min_by(|x, y| x.0.total_cmp(&y.0))
+                .map(|x| x.1)
+        };
         if resp.drag_started() {
-            let origin = ui.input(|i| i.pointer.press_origin());
-            self.drag_point = origin
-                .or(resp.interact_pointer_pos())
-                .and_then(|p| pick(p, true));
+            let origin = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+            self.drag_point = origin.and_then(|p| pick(p, true));
+            self.drag_axis = if self.drag_point.is_none() { origin.and_then(aux_axis_at) } else { None };
         }
-        if resp.dragged() {
+        if resp.dragged()
+            && let Some(id) = self.drag_axis
+        {
+            if let Some(Geo::Aux(ag)) = geo.get(&id) {
+                // сдвиг только по нормали к оси
+                let dl = resp.drag_delta() / m.s;
+                let n = ag.frame.dv;
+                let k = dl.x as f64 * n.0 + dl.y as f64 * n.1;
+                let d = (n.0 * k, n.1 * k);
+                let bf = &ag.base_frame;
+                scene.shift_aux(id, (d.0 * bf.du.0 + d.1 * bf.du.1, d.0 * bf.dv.0 + d.1 * bf.dv.1));
+                out.axis_moved = true;
+            }
+        } else if resp.dragged() {
             match self.drag_point {
                 Some((id, pr)) => {
                     if let Some(pos) = resp.interact_pointer_pos() {
@@ -851,6 +862,7 @@ impl View2D {
         }
         if resp.drag_stopped() {
             self.drag_point = None;
+            self.drag_axis = None;
         }
         if let Some(hp) = hover {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -865,19 +877,21 @@ impl View2D {
             }
             if pick(hp, true).is_some() || self.drag_point.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            } else if self.drag_axis.is_some() || aux_axis_at(hp).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
             } else if overlay.placing {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
             // координаты под курсором
             let txt = if field_at(&m, hp, st.show_p3) == Proj::V {
                 let (x, z) = m.unmap(Proj::V, hp);
-                format!("П₂: x = {}, z = {}", fmt(x), fmt(z))
+                format!("π₂: x = {}, z = {}", fmt(x), fmt(z))
             } else if field_at(&m, hp, st.show_p3) == Proj::W {
                 let (y, z) = m.unmap(Proj::W, hp);
-                format!("П₃: y = {}, z = {}", fmt(y), fmt(z))
+                format!("π₃: y = {}, z = {}", fmt(y), fmt(z))
             } else {
                 let (x, y) = m.unmap(Proj::H, hp);
-                format!("П₁: x = {}, y = {}", fmt(x), fmt(y))
+                format!("π₁: x = {}, y = {}", fmt(x), fmt(y))
             };
             painter.text(
                 rect.left_bottom() + Vec2::new(8.0, -6.0),
@@ -945,6 +959,10 @@ impl View2D {
     pub fn dragging(&self) -> Option<(Id, Proj)> {
         self.drag_point
     }
+    /// Идёт перетаскивание точки или оси.
+    pub fn busy(&self) -> bool {
+        self.drag_point.is_some() || self.drag_axis.is_some()
+    }
 }
 
 use crate::scene::fmt;
@@ -980,13 +998,213 @@ fn clip_to_rect(a: Pos2, b: Pos2, r: Rect) -> Option<(Pos2, Pos2)> {
     (t0 < t1).then(|| (a + d * t0, a + d * t1))
 }
 
-fn painter_text(
-    ui: &egui::Ui,
-    pos: Pos2,
-    anchor: Align2,
+/// Подпись на чертеже: размещается рядом с `anchor`, не перекрывая другие
+/// подписи и по возможности линии; рисуется на подложке цвета фона.
+struct Lbl {
+    anchor: Pos2,
+    /// Предпочтительное направление смещения от `anchor`.
+    pref: Vec2,
+    /// Для подписей линий: направление линии (подпись можно сдвигать вдоль неё).
+    along: Option<Vec2>,
     text: String,
     font: FontId,
     color: Color32,
-) -> Shape {
-    ui.ctx().fonts_mut(|f| Shape::text(f, pos, anchor, text, font, color))
+}
+
+impl Lbl {
+    fn at(anchor: Pos2, pref: Vec2, text: String, font: FontId, color: Color32) -> Self {
+        Self { anchor, pref: pref.normalized(), along: None, text, font, color }
+    }
+    /// Подпись линии у точки `anchor` с направлением линии `dir`.
+    fn along(anchor: Pos2, dir: Vec2, text: String, font: FontId, color: Color32) -> Self {
+        let d = dir.normalized();
+        // сбоку от линии, по возможности сверху
+        let mut n = d.rot90();
+        if n.y > 0.0 {
+            n = -n;
+        }
+        Self { anchor, pref: n, along: Some(d), text, font, color }
+    }
+}
+
+/// Отрезки и кружки уже нарисованного — препятствия для подписей (с сеткой для скорости).
+struct Obstacles {
+    segs: Vec<(Pos2, Pos2)>,
+    dots: Vec<(Pos2, f32)>,
+    cell: f32,
+    grid: HashMap<(i32, i32), Vec<usize>>,
+}
+
+impl Obstacles {
+    fn new<'a>(shapes: impl Iterator<Item = &'a Shape>, view: Rect) -> Self {
+        let mut segs = Vec::new();
+        let mut dots = Vec::new();
+        for sh in shapes {
+            match sh {
+                Shape::LineSegment { points, .. } => segs.push((points[0], points[1])),
+                Shape::Path(p) => {
+                    for w in p.points.windows(2) {
+                        segs.push((w[0], w[1]));
+                    }
+                    if p.closed && p.points.len() > 2 {
+                        segs.push((p.points[p.points.len() - 1], p.points[0]));
+                    }
+                }
+                Shape::Circle(c) => dots.push((c.center, c.radius)),
+                _ => {}
+            }
+        }
+        let cell = 40.0;
+        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (i, (a, b)) in segs.iter().enumerate() {
+            let Some((a, b)) = clip_to_rect(*a, *b, view.expand(20.0)) else { continue };
+            let (x0, x1) = ((a.x.min(b.x) / cell).floor() as i32, (a.x.max(b.x) / cell).floor() as i32);
+            let (y0, y1) = ((a.y.min(b.y) / cell).floor() as i32, (a.y.max(b.y) / cell).floor() as i32);
+            if (x1 - x0 + 1) * (y1 - y0 + 1) > 4000 {
+                continue;
+            }
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    grid.entry((x, y)).or_default().push(i);
+                }
+            }
+        }
+        Self { segs, dots, cell, grid }
+    }
+
+    /// Сколько линий и точек задевает прямоугольник.
+    fn hits(&self, r: Rect) -> usize {
+        let c = self.cell;
+        let mut seen: Vec<usize> = Vec::new();
+        for x in (r.left() / c).floor() as i32..=(r.right() / c).floor() as i32 {
+            for y in (r.top() / c).floor() as i32..=(r.bottom() / c).floor() as i32 {
+                if let Some(v) = self.grid.get(&(x, y)) {
+                    for &i in v {
+                        if !seen.contains(&i) && clip_to_rect(self.segs[i].0, self.segs[i].1, r).is_some() {
+                            seen.push(i);
+                        }
+                    }
+                }
+            }
+        }
+        let dots = self.dots.iter().filter(|(p, rad)| r.expand(*rad).contains(*p)).count();
+        seen.len() + 3 * dots
+    }
+}
+
+/// Разместить подписи по очереди: каждая — в ближайшем к якорю месте, где она не
+/// перекрывает уже размещённые подписи и задевает меньше всего линий. Возвращает
+/// занятые прямоугольники (для подписей ограничений).
+fn place_labels(painter: &egui::Painter, labels: Vec<Lbl>, obst: &Obstacles) -> Vec<Rect> {
+    let mut placed: Vec<Rect> = Vec::new();
+    let bg = with_alpha(bg_color(), 215);
+    let dirs: Vec<Vec2> = (0..8)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            Vec2::new(a.cos(), a.sin())
+        })
+        .collect();
+    for l in labels {
+        let galley = painter.layout_no_wrap(l.text.clone(), l.font.clone(), l.color);
+        let size = galley.size() + Vec2::new(4.0, 0.0);
+        let mut cands: Vec<(Pos2, f32)> = Vec::new(); // (якорь, штраф за удалённость)
+        let slides: &[f32] = if l.along.is_some() { &[0.0, 18.0, -18.0, 36.0, -36.0, 60.0, -60.0] } else { &[0.0] };
+        for (si, sl) in slides.iter().enumerate() {
+            let base = l.anchor + l.along.unwrap_or(Vec2::ZERO) * *sl;
+            for (ri, gap) in [5.0f32, 14.0, 26.0].iter().enumerate() {
+                let mut ds = vec![l.pref];
+                if l.along.is_some() {
+                    ds.push(-l.pref);
+                } else {
+                    ds.extend(dirs.iter().copied());
+                }
+                for (di, d) in ds.iter().enumerate() {
+                    if *d == Vec2::ZERO {
+                        continue;
+                    }
+                    // ближайший к якорю край — на расстоянии gap
+                    let half = d.x.abs() * size.x / 2.0 + d.y.abs() * size.y / 2.0;
+                    let c = base + *d * (gap + half);
+                    cands.push((c, si as f32 * 1.5 + ri as f32 * 2.0 + if di == 0 { 0.0 } else { 0.8 }));
+                }
+            }
+        }
+        let mut best: Option<(f32, Rect)> = None;
+        for (c, pen) in cands {
+            let r = Rect::from_center_size(c, size);
+            let over = placed.iter().filter(|p| p.intersects(r)).count();
+            let score = over as f32 * 1000.0 + obst.hits(r.shrink(1.0)) as f32 * 6.0 + pen;
+            if best.is_none_or(|b| score < b.0) {
+                best = Some((score, r));
+            }
+            if score < 1.0 {
+                break;
+            }
+        }
+        let Some((_, r)) = best else { continue };
+        // подложка — только если подпись всё же пересекает линию: на заливке
+        // плоскости или фоне лишняя плашка заметна (особенно в тёмной теме)
+        if obst.hits(r.shrink(1.0)) > 0 {
+            painter.rect_filled(r, 3.0, bg);
+        }
+        painter.galley(r.min + Vec2::new(2.0, 0.0), galley, l.color);
+        placed.push(r);
+    }
+    placed
+}
+
+/// Проекции видимых объектов на плоскость `hp` — широкой полупрозрачной обводкой.
+fn plane_highlight(m: &Mapper, scene: &Scene, geo: &HashMap<Id, Geo>, hp: HlPlane, strong: bool, rect: Rect) -> Vec<Shape> {
+    let map = |p: V3| match hp {
+        HlPlane::Main(pr) => m.map(pr, p),
+        HlPlane::Aux(f) => m.map2(f.epure_of(p)),
+    };
+    let col = with_alpha(SELECT_COLOR, if strong { 120 } else { 55 });
+    let st = Stroke::new(if strong { 7.0 } else { 5.0 }, col);
+    let r = if strong { 8.0 } else { 6.5 };
+    let mut v = Vec::new();
+    for o in scene.objects.iter().filter(|o| o.visible) {
+        match geo.get(&o.id) {
+            Some(Geo::Point(p)) => v.push(Shape::circle_filled(map(*p), r, col)),
+            Some(Geo::Segment(a, b)) => v.push(Shape::line_segment([map(*a), map(*b)], st)),
+            Some(Geo::Line(l)) => {
+                let k = 1e4 / l.d.len().max(1e-9);
+                if let Some((a, b)) = clip_to_rect(map(l.p - l.d * k), map(l.p + l.d * k), rect) {
+                    v.push(Shape::line_segment([a, b], st));
+                }
+            }
+            Some(Geo::Plane(_, pts)) if pts.len() >= 2 => {
+                let q: Vec<Pos2> = pts.iter().map(|p| map(*p)).collect();
+                v.push(Shape::closed_line(q, st));
+            }
+            Some(Geo::Curve(pts, _)) => v.push(Shape::line(pts.iter().map(|p| map(*p)).collect(), st)),
+            _ => {}
+        }
+    }
+    v
+}
+
+/// Точка не лежит ни на одной из координатных осей (хотя бы две координаты ненулевые).
+fn off_axes(p: V3) -> bool {
+    [p.x, p.y, p.z].iter().filter(|c| c.abs() > 1e-6).count() >= 2
+}
+
+/// Характерные точки фигуры (для длины осей).
+fn figure_points(geo: &HashMap<Id, Geo>) -> Vec<V3> {
+    let mut v = Vec::new();
+    for g in geo.values() {
+        match g {
+            Geo::Point(p) => v.push(*p),
+            Geo::Segment(a, b) => v.extend([*a, *b]),
+            Geo::Line(l) => v.extend([l.p, l.p + l.d]),
+            Geo::Plane(_, pts) | Geo::Curve(pts, _) => v.extend(pts.iter().copied()),
+            Geo::Surface(sg) => {
+                for line in sg.boundaries() {
+                    v.extend(line);
+                }
+            }
+            _ => {}
+        }
+    }
+    v
 }

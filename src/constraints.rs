@@ -1,7 +1,7 @@
 //! Ограничения эпюра и численный решатель.
 //!
-//! Каждое ограничение относится к **конкретной проекции** (полю эпюра П₁, П₂
-//! или П₃) и связывает плоские проекции объектов: например, A₂B₂ ∥ C₂D₂,
+//! Каждое ограничение относится к **конкретной проекции** (полю эпюра π₁, π₂
+//! или π₃) и связывает плоские проекции объектов: например, A₂B₂ ∥ C₂D₂,
 //! |A₁B₁| = 40, K₂ ∈ a₂, A₂B₂ горизонтальна. Пространственные объекты при этом
 //! перестраиваются так, чтобы их проекции удовлетворяли ограничениям.
 //!
@@ -181,8 +181,11 @@ pub fn residuals(c: &Constraint, geo: &HashMap<Id, Geo>) -> Option<Vec<f64>> {
         }
         CKind::DirPts { line, p, q, perp } => {
             let (da, _) = proj_dir(g(line)?, pr)?;
-            let db = unit2(sub2(proj_point(g(q)?, pr)?, proj_point(g(p)?, pr)?))?;
-            vec![if perp { dot2(da, db) } else { cross2(da, db) } * L]
+            // направление p→q без нормировки на малых длинах: при совпавших проекциях
+            // точек невязка плавно уходит в 0, а не становится неопределённой
+            let v = sub2(proj_point(g(q)?, pr)?, proj_point(g(p)?, pr)?);
+            let k = len2(v).max(1.0);
+            vec![if perp { dot2(da, v) } else { cross2(da, v) } / k * L]
         }
         CKind::Perp { a, b } => {
             let (da, _) = proj_dir(g(a)?, pr)?;
@@ -213,6 +216,15 @@ pub fn residuals(c: &Constraint, geo: &HashMap<Id, Geo>) -> Option<Vec<f64>> {
     })
 }
 
+/// Число невязок ограничения (постоянно для решателя).
+fn residual_count(kind: &CKind, scene: &Scene) -> usize {
+    match *kind {
+        CKind::Fix { .. } => 0,
+        CKind::Coincident { b, .. } if scene.get(b).is_some_and(|o| o.def.kind() == Kind::Point) => 2,
+        _ => 1,
+    }
+}
+
 /// Максимальная невязка (для индикации «выполнено / нет»).
 pub fn error(c: &Constraint, geo: &HashMap<Id, Geo>) -> Option<f64> {
     residuals(c, geo).map(|r| r.iter().fold(0.0f64, |m, x| m.max(x.abs())))
@@ -234,6 +246,20 @@ pub fn max_error(scene: &Scene) -> f64 {
 /// Совместна ли система ограничений: решаем копию сцены.
 /// Возвращает решённую копию, если все ограничения удалось выполнить.
 pub fn try_solve(scene: &Scene) -> Option<Scene> {
+    try_solve_keeping(scene, &[])
+}
+
+/// То же, но объекты `keep` решатель старается не двигать (двигается остальное).
+pub fn try_solve_keeping(scene: &Scene, keep: &[(Id, [bool; 3])]) -> Option<Scene> {
+    let mut s = scene.clone();
+    solve_weighted(&mut s, keep, 1.0);
+    if max_error(&s) <= SATISFIED {
+        return Some(s);
+    }
+    if keep.is_empty() {
+        return None;
+    }
+    // удержание мешает — решаем без него
     let mut s = scene.clone();
     solve(&mut s, &[]);
     (max_error(&s) <= SATISFIED).then_some(s)
@@ -399,6 +425,11 @@ pub fn validate(kind: &CKind, scene: &Scene) -> Result<(), String> {
 /// или вводом): решатель старается оставить их как можно ближе к заданным,
 /// но выполнение ограничений важнее.
 pub fn solve(scene: &mut Scene, drags: &[(Id, [bool; 3])]) -> f64 {
+    solve_weighted(scene, drags, 0.05)
+}
+
+/// Решение с притяжением координат `drags` к текущим значениям с весом `w`.
+fn solve_weighted(scene: &mut Scene, drags: &[(Id, [bool; 3])], w: f64) -> f64 {
     let active: Vec<Constraint> = scene
         .constraints
         .iter()
@@ -449,7 +480,7 @@ pub fn solve(scene: &mut Scene, drags: &[(Id, [bool; 3])]) -> f64 {
     }
     if !pulls.is_empty() {
         // 1) ограничения + слабое притяжение к положению курсора
-        lm(scene, &vars, &active, &pulls, 0.05);
+        lm(scene, &vars, &active, &pulls, w);
     }
     // 2) только ограничения, с наименьшим смещением от найденного положения
     lm(scene, &vars, &active, &[], 0.0)
@@ -479,7 +510,12 @@ fn lm(
         let geo = s.evaluate();
         let mut r = Vec::new();
         for k in active {
-            r.extend(residuals(k, &geo)?);
+            // неопределённое ограничение (вырожденная проекция) не должно
+            // останавливать решение остальных
+            match residuals(k, &geo) {
+                Some(v) => r.extend(v),
+                None => r.extend(std::iter::repeat_n(0.0, residual_count(&k.kind, s))),
+            }
         }
         let nc = r.len();
         for &(k, t) in pulls {

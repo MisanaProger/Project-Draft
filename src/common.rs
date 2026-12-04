@@ -9,13 +9,13 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Показывать профильную плоскость проекций П3.
+    /// Показывать профильную плоскость проекций π3.
     pub show_p3: bool,
     /// Линии связи на эпюре.
     pub show_links: bool,
     /// Следы плоскостей.
     pub show_traces: bool,
-    /// Проекции объектов на плоскости П1/П2/П3 в 3D-виде.
+    /// Проекции объектов на плоскости π1/π2/π3 в 3D-виде.
     pub show_3d_projections: bool,
     /// Подписи.
     pub show_labels: bool,
@@ -32,6 +32,8 @@ pub struct Settings {
     /// Тёмная тема.
     #[serde(default)]
     pub dark: bool,
+    /// Доля эпюра в рабочей области (остальное — 3D); 0 — 3D на всё поле, 1 — эпюр.
+    pub split: f32,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Default for Settings {
             show_constraints: true,
             show_generators: true,
             dark: false,
+            split: 0.5,
         }
     }
 }
@@ -104,8 +107,8 @@ pub fn with_alpha(c: Color32, a: u8) -> Color32 {
 }
 
 /// Нижний индекс: "A" + 1 → "A₁".
-/// Штрихи проекции по номеру плоскости: П₁ → ′, П₂ → ″, П₃ → ‴,
-/// дополнительные П₄, П₅… → римские цифры (Aᴵⱽ, Aⱽ…).
+/// Штрихи проекции по номеру плоскости: π₁ → ′, π₂ → ″, π₃ → ‴,
+/// дополнительные π₄, π₅… → римские цифры (Aᴵⱽ, Aⱽ…).
 pub fn prime(idx: u8) -> &'static str {
     match idx {
         0 => "₀",
@@ -121,7 +124,7 @@ pub fn prime(idx: u8) -> &'static str {
     }
 }
 
-/// Обозначение проекции объекта: A → A′ (П₁), A″ (П₂), A‴ (П₃);
+/// Обозначение проекции объекта: A → A′ (π₁), A″ (π₂), A‴ (π₃);
 /// имя из нескольких заглавных букв — штрих у каждой: AB → A′B′.
 pub fn sub(name: &str, idx: u8) -> String {
     let s = prime(idx);
@@ -194,6 +197,15 @@ pub struct Overlay {
     pub placing: bool,
     /// Начальная точка строящегося отрезка/прямой: «резиновая нить» к курсору.
     pub rubber: Option<crate::geom::V3>,
+    /// Подсвеченные плоскости (меню замены плоскостей): плоскость и выбрана ли она.
+    pub hl_planes: Vec<(HlPlane, bool)>,
+}
+
+/// Плоскость проекций, проекции на которую подсвечиваются.
+#[derive(Clone, Copy, Debug)]
+pub enum HlPlane {
+    Main(crate::geom::Proj),
+    Aux(crate::scene::Frame),
 }
 
 /// Цвет измерений (анализ 3D).

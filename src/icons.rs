@@ -340,3 +340,37 @@ pub fn small(ui: &mut egui::Ui, icon: Icon) {
     );
 }
 
+/// Монохромный значок видимости («глаз»; скрытый — перечёркнутый). Возвращает отклик щелчка.
+pub fn eye(ui: &mut egui::Ui, visible: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), egui::Sense::click());
+    let base = ui.visuals().text_color();
+    let c = if resp.hovered() {
+        base
+    } else if visible {
+        base.gamma_multiply(0.75)
+    } else {
+        base.gamma_multiply(0.4)
+    };
+    let p = ui.painter();
+    let ctr = rect.center();
+    let (w, h) = (7.5f32, 4.6f32);
+    let st = Stroke::new(1.3, c);
+    // контур глаза — две дуги
+    let n = 14;
+    for sign in [-1.0f32, 1.0] {
+        let pts: Vec<Pos2> = (0..=n)
+            .map(|i| {
+                let t = -1.0 + 2.0 * i as f32 / n as f32;
+                Pos2::new(ctr.x + t * w, ctr.y + sign * h * (1.0 - t * t))
+            })
+            .collect();
+        p.add(Shape::line(pts, st));
+    }
+    if visible {
+        p.circle_filled(ctr, 2.2, c);
+    } else {
+        p.line_segment([ctr + vec2(-6.0, 5.0), ctr + vec2(6.0, -5.0)], st);
+    }
+    resp
+}
+

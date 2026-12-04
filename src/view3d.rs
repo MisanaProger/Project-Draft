@@ -209,11 +209,11 @@ impl View3D {
             V3::new(0.0, lo.y, hi.z),
         ];
         let mut base: Vec<(Vec<V3>, Color32, &str)> = vec![
-            (p1, Color32::from_rgba_unmultiplied(120, 160, 220, 50), "П₁"),
-            (p2, Color32::from_rgba_unmultiplied(120, 200, 140, 50), "П₂"),
+            (p1, Color32::from_rgba_unmultiplied(120, 160, 220, 50), "π₁"),
+            (p2, Color32::from_rgba_unmultiplied(120, 200, 140, 50), "π₂"),
         ];
         if st.show_p3 {
-            base.push((p3, Color32::from_rgba_unmultiplied(230, 200, 110, 50), "П₃"));
+            base.push((p3, Color32::from_rgba_unmultiplied(230, 200, 110, 50), "π₃"));
         }
         base.sort_by(|a, b| {
             let da = cam.depth(centroid(&a.0));
