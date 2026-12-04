@@ -5,6 +5,7 @@ mod app;
 mod common;
 mod constraints;
 mod dxf;
+mod expr;
 mod geom;
 mod history;
 mod icons;

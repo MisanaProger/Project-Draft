@@ -81,8 +81,21 @@ pub enum Def {
     Circle { c: Id, axis: Axis, r: f64 },
     /// Окружность через три точки.
     Circle3P { a: Id, b: Id, c: Id },
+    /// Окружность: центр `c`, точка `a` на окружности, точка `b` задаёт плоскость (c, a, b).
+    CircleCPP { c: Id, a: Id, b: Id },
+    /// Дуга через три точки: от `a` через `b` к `c`.
+    Arc3P { a: Id, b: Id, c: Id },
+    /// Дуга окружности с центром `c` от точки `a` до луча c→`b` (радиус |ca|);
+    /// `big` — большая дуга (дополнение до окружности).
+    ArcC { c: Id, a: Id, b: Id, big: bool },
     /// Кривая (сплайн) через точки.
     Spline { pts: Vec<Id>, closed: bool },
+    /// Кривая Безье по опорным (управляющим) точкам; степень = число точек − 1.
+    /// Проходит через первую и последнюю точки, касается сторон опорной ломаной.
+    Bezier { pts: Vec<Id> },
+    /// Параметрическая кривая, заданная уравнениями x(t), y(t), z(t), t ∈ [t0, t1];
+    /// если указано `origin` — координаты отсчитываются от этой точки.
+    CurveEq { x: String, y: String, z: String, t0: f64, t1: f64, origin: Option<Id> },
 
     // ----- линейчатые поверхности
     /// Цилиндрическая: направляющая, образующая (отрезок задаёт направление и длину),
@@ -99,6 +112,16 @@ pub enum Def {
     SurfRev { axis: Id, genr: Id },
     /// Сфера.
     Sphere { c: Id, r: f64 },
+    /// Сфера с центром `c` через точку `p`.
+    SphereCP { c: Id, p: Id },
+    /// Эллипсоид: центр, полуоси вдоль x, y, z.
+    Ellipsoid { c: Id, rx: f64, ry: f64, rz: f64 },
+    /// Поверхность по сечениям: гладко проходит через линии `sects` по порядку.
+    SurfLoft { sects: Vec<Id> },
+    /// Кинематическая поверхность: сечение `sect` движется вдоль направляющих `guides`
+    /// (с одной — параллельный перенос, с несколькими — сечение деформируется так,
+    /// что его точки у начал направляющих скользят по ним).
+    SurfSweep { sect: Id, guides: Vec<Id> },
     /// Тор: центр, ось ⊥ плоскости уровня, радиусы R (до центра образующей) и r.
     Torus { c: Id, axis: Axis, big: f64, small: f64 },
 
@@ -221,12 +244,23 @@ impl Def {
         match self {
             Def::Point { .. } | Def::PointLL { .. } | Def::PointLP { .. } | Def::PointRot { .. } => Kind::Point,
             Def::Segment { .. } | Def::Line { .. } | Def::LinePP { .. } => Kind::Linear,
-            Def::Circle { .. } | Def::Circle3P { .. } | Def::Spline { .. } => Kind::Curve,
+            Def::Circle { .. }
+            | Def::Circle3P { .. }
+            | Def::Spline { .. }
+            | Def::Bezier { .. }
+            | Def::CurveEq { .. }
+            | Def::CircleCPP { .. }
+            | Def::Arc3P { .. }
+            | Def::ArcC { .. } => Kind::Curve,
             Def::SurfCyl { .. }
             | Def::SurfCone { .. }
             | Def::SurfRuled { .. }
             | Def::SurfRev { .. }
             | Def::Sphere { .. }
+            | Def::SphereCP { .. }
+            | Def::Ellipsoid { .. }
+            | Def::SurfLoft { .. }
+            | Def::SurfSweep { .. }
             | Def::Torus { .. } => Kind::Surface,
             Def::AuxProj { .. } => Kind::Aux,
             _ => Kind::Plane,
@@ -236,8 +270,14 @@ impl Def {
     pub fn deps(&self) -> Vec<Id> {
         match *self {
             Def::Circle { c, .. } | Def::Sphere { c, .. } | Def::Torus { c, .. } => vec![c],
-            Def::Circle3P { a, b, c } => vec![a, b, c],
-            Def::Spline { ref pts, .. } => pts.clone(),
+            Def::Circle3P { a, b, c } | Def::Arc3P { a, b, c } => vec![a, b, c],
+            Def::CircleCPP { c, a, b } | Def::ArcC { c, a, b, .. } => vec![c, a, b],
+            Def::SphereCP { c, p } => vec![c, p],
+            Def::Ellipsoid { c, .. } => vec![c],
+            Def::SurfLoft { ref sects } => sects.clone(),
+            Def::SurfSweep { sect, ref guides } => std::iter::once(sect).chain(guides.iter().copied()).collect(),
+            Def::Spline { ref pts, .. } | Def::Bezier { ref pts } => pts.clone(),
+            Def::CurveEq { origin, .. } => origin.into_iter().collect(),
             Def::SurfCyl { dir, genr, bound } => std::iter::once(dir).chain([genr]).chain(bound).collect(),
             Def::SurfCone { dir, apex } => vec![dir, apex],
             Def::SurfRuled { a, b } => vec![a, b],
@@ -684,10 +724,38 @@ impl Scene {
                 format!("окружность ({}, R = {}) {lvl}", n(c), fmt(r))
             }
             Def::Circle3P { a, b, c } => format!("окружность ({}, {}, {})", n(a), n(b), n(c)),
+            Def::CircleCPP { c, a, b } => format!("окружность: центр {}, через {}, в плоскости {}{}{}", n(c), n(a), n(c), n(a), n(b)),
+            Def::Arc3P { a, b, c } => format!("дуга {} – {} – {}", n(a), n(b), n(c)),
+            Def::ArcC { c, a, b, big } => {
+                format!("дуга{}: центр {}, от {} до луча {}{}", if big { " (большая)" } else { "" }, n(c), n(a), n(c), n(b))
+            }
+            Def::SphereCP { c, p } => format!("сфера: центр {}, через {}", n(c), n(p)),
+            Def::Ellipsoid { c, rx, ry, rz } => {
+                format!("эллипсоид ({}, полуоси {} × {} × {})", n(c), fmt(rx), fmt(ry), fmt(rz))
+            }
+            Def::SurfLoft { ref sects } => {
+                format!("по сечениям: {}", sects.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "))
+            }
+            Def::SurfSweep { sect, ref guides } => format!(
+                "кинематическая: сечение {}, направляющие {}",
+                n(sect),
+                guides.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", ")
+            ),
             Def::Spline { ref pts, closed } => format!(
                 "кривая ({}){}",
                 pts.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "),
                 if closed { ", замкнутая" } else { "" }
+            ),
+            Def::Bezier { ref pts } => format!(
+                "кривая Безье {}-й степени ({})",
+                pts.len().saturating_sub(1),
+                pts.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", ")
+            ),
+            Def::CurveEq { ref x, ref y, ref z, t0, t1, origin } => format!(
+                "x = {x}, y = {y}, z = {z}; t ∈ [{}; {}]{}",
+                fmt(t0),
+                fmt(t1),
+                origin.map(|o| format!(", от точки {}", n(o))).unwrap_or_default()
             ),
             Def::SurfCyl { dir, genr, bound } => match bound {
                 Some(b) => format!("цилиндрическая: {}, ∥ {}, до {}", n(dir), n(genr), n(b)),
@@ -766,6 +834,39 @@ impl Scene {
 }
 
 impl Scene {
+    /// Пример: поверхность по трём сечениям, кинематическая поверхность по двум
+    /// направляющим, эллипсоид и дуги.
+    pub fn demo_loft() -> Scene {
+        let mut s = Scene::default();
+        // по сечениям: окружность, эллипс (дугами не задать — окружность через 3 точки), окружность
+        let mut sects = Vec::new();
+        for (i, (x, z, r)) in [(130.0, 0.0, 16.0), (125.0, 25.0, 26.0), (132.0, 55.0, 12.0)].iter().enumerate() {
+            let c = s.add(format!("O{}", crate::view2d::subscript(i as u8 + 1)), Def::Point { p: V3::new(*x, 45.0, *z) });
+            sects.push(s.add(format!("k{}", crate::view2d::subscript(i as u8 + 1)), Def::Circle { c, axis: Axis::Z, r: *r }));
+        }
+        let lf = s.add("Φ".into(), Def::SurfLoft { sects });
+        // кинематическая: сечение — дуга ABC, направляющие из A и C
+        let a = s.add("A".into(), Def::Point { p: V3::new(85.0, 20.0, 5.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(70.0, 35.0, 5.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(55.0, 20.0, 5.0) });
+        let arc = s.add("m".into(), Def::Arc3P { a, b, c });
+        let a1 = s.add("D".into(), Def::Point { p: V3::new(90.0, 75.0, 45.0) });
+        let a2 = s.add("E".into(), Def::Point { p: V3::new(92.0, 45.0, 25.0) });
+        let ga = s.add("g".into(), Def::Bezier { pts: vec![a, a2, a1] });
+        let c1 = s.add("F".into(), Def::Point { p: V3::new(45.0, 70.0, 40.0) });
+        let gc = s.add("h".into(), Def::Segment { a: c, b: c1 });
+        let sw = s.add("Ψ".into(), Def::SurfSweep { sect: arc, guides: vec![ga, gc] });
+        // эллипсоид
+        let e = s.add("Q".into(), Def::Point { p: V3::new(25.0, 40.0, 35.0) });
+        let el = s.add("Λ".into(), Def::Ellipsoid { c: e, rx: 15.0, ry: 22.0, rz: 12.0 });
+        for (id, col) in [(lf, [70, 150, 220]), (sw, [220, 140, 60]), (el, [120, 180, 90])] {
+            if let Some(o) = s.get_mut(id) {
+                o.color = col;
+            }
+        }
+        s
+    }
+
     /// Пример с поверхностями: наклонный цилиндр, ограниченный плоскостью
     /// общего положения, конус и сфера.
     pub fn demo_surfaces() -> Scene {
@@ -975,6 +1076,38 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 }
                 Geo::Curve(sf::circle(point(c)?, axis_vec(axis), r, 96), true)
             }
+            Def::CircleCPP { c, a, b } => {
+                let (pc, pa, pb) = (point(c)?, point(a)?, point(b)?);
+                let (u, nrm) = ((pa - pc), (pa - pc).cross(pb - pc));
+                if u.len() < 1e-9 {
+                    return Err(Invalid("точка совпадает с центром".into()));
+                }
+                if nrm.len() < 1e-9 * u.len() * (pb - pc).len().max(1e-9) {
+                    return Err(Invalid("три точки на одной прямой — плоскость не задана".into()));
+                }
+                Geo::Curve(sf::arc(pc, pa, nrm, std::f64::consts::TAU, 96, true), true)
+            }
+            Def::Arc3P { a, b, c } => {
+                let (pa, pb, pc) = (point(a)?, point(b)?, point(c)?);
+                match sf::circumcircle(pa, pb, pc) {
+                    Some((o, nrm, _)) => {
+                        // угол от A до C против часовой стрелки вокруг нормали (A→B→C)
+                        let ang = sf::angle_around(o, pa, pc, nrm);
+                        Geo::Curve(sf::arc(o, pa, nrm, ang, 64, false), false)
+                    }
+                    None => Invalid("точки лежат на одной прямой".into()),
+                }
+            }
+            Def::ArcC { c, a, b, big } => {
+                let (pc, pa, pb) = (point(c)?, point(a)?, point(b)?);
+                let nrm = (pa - pc).cross(pb - pc);
+                if (pa - pc).len() < 1e-9 || nrm.len() < 1e-9 * (pa - pc).len() * (pb - pc).len().max(1e-9) {
+                    return Err(Invalid("центр и точки на одной прямой — плоскость дуги не задана".into()));
+                }
+                let ang = sf::angle_around(pc, pa, pb, nrm);
+                let ang = if big { ang - std::f64::consts::TAU } else { ang };
+                Geo::Curve(sf::arc(pc, pa, nrm, ang, 64, false), false)
+            }
             Def::Circle3P { a, b, c } => {
                 match sf::circle_3p(point(a)?, point(b)?, point(c)?, 96) {
                     Some(p) => Geo::Curve(p, true),
@@ -987,6 +1120,23 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                     return Err(Invalid("мало точек".into()));
                 }
                 Geo::Curve(sf::spline(&p, closed, 16), closed)
+            }
+            Def::Bezier { ref pts } => {
+                let p: Vec<V3> = pts.iter().map(|id| point(*id)).collect::<Result<_, _>>()?;
+                if p.len() < 2 {
+                    return Err(Invalid("мало точек".into()));
+                }
+                Geo::Curve(sf::bezier(&p, (24 * (p.len() - 1)).clamp(48, 400)), false)
+            }
+            Def::CurveEq { ref x, ref y, ref z, t0, t1, origin } => {
+                let o = match origin {
+                    Some(o) => point(o)?,
+                    None => V3::ZERO,
+                };
+                match eval_curve_eq([x, y, z], t0, t1, CURVE_EQ_SAMPLES) {
+                    Ok((pts, closed)) => Geo::Curve(pts.into_iter().map(|p| p + o).collect(), closed),
+                    Err(e) => Invalid(e),
+                }
             }
             Def::SurfCyl { dir, genr, bound } => {
                 let (d, closed) = path(dir)?;
@@ -1033,6 +1183,38 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 }
                 Geo::Surface(Box::new(sf::sphere(point(c)?, r)))
             }
+            Def::SphereCP { c, p } => {
+                let (pc, pp) = (point(c)?, point(p)?);
+                let r = (pp - pc).len();
+                if r < 1e-9 {
+                    return Err(Invalid("точка совпадает с центром".into()));
+                }
+                Geo::Surface(Box::new(sf::sphere(pc, r)))
+            }
+            Def::Ellipsoid { c, rx, ry, rz } => {
+                if rx <= 0.0 || ry <= 0.0 || rz <= 0.0 {
+                    return Err(Invalid("полуоси должны быть положительными".into()));
+                }
+                Geo::Surface(Box::new(sf::ellipsoid(point(c)?, V3::new(rx, ry, rz))))
+            }
+            Def::SurfLoft { ref sects } => {
+                if sects.len() < 2 {
+                    return Err(Invalid("нужно хотя бы два сечения".into()));
+                }
+                let ps: Vec<(Vec<V3>, bool)> = sects.iter().map(|id| path(*id)).collect::<Result<_, _>>()?;
+                match sf::loft(&ps) {
+                    Ok(sg) => Geo::Surface(Box::new(sg)),
+                    Err(e) => Invalid(e),
+                }
+            }
+            Def::SurfSweep { sect, ref guides } => {
+                if guides.is_empty() {
+                    return Err(Invalid("нужна хотя бы одна направляющая".into()));
+                }
+                let s0 = path(sect)?;
+                let gs: Vec<(Vec<V3>, bool)> = guides.iter().map(|id| path(*id)).collect::<Result<_, _>>()?;
+                Geo::Surface(Box::new(sf::sweep(&s0, &gs)))
+            }
             Def::Torus { c, axis, big, small } => {
                 if big <= 0.0 || small <= 0.0 {
                     return Err(Invalid("радиусы должны быть положительными".into()));
@@ -1077,6 +1259,36 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
     match r {
         Ok(g) | Err(g) => g,
     }
+}
+
+/// Число отрезков ломаной параметрической кривой.
+pub const CURVE_EQ_SAMPLES: usize = 360;
+
+/// Точки параметрической кривой x(t), y(t), z(t) на [t0, t1] (n отрезков) и признак
+/// замкнутости (начало совпало с концом).
+pub fn eval_curve_eq(f: [&str; 3], t0: f64, t1: f64, n: usize) -> Result<(Vec<V3>, bool), String> {
+    let mut e = Vec::new();
+    for (name, s) in ["x", "y", "z"].iter().zip(f) {
+        e.push(crate::expr::parse(s).map_err(|err| format!("{name}(t): {err}"))?);
+    }
+    if !(t0.is_finite() && t1.is_finite()) || (t1 - t0).abs() < 1e-12 {
+        return Err("пустой интервал t".into());
+    }
+    let mut pts = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let t = t0 + (t1 - t0) * k as f64 / n as f64;
+        let p = V3::new(e[0].eval(t), e[1].eval(t), e[2].eval(t));
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(format!("значение не определено при t = {}", fmt(t)));
+        }
+        pts.push(p);
+    }
+    let size = pts.iter().fold(0.0f64, |m, p| m.max((*p - pts[0]).len()));
+    let closed = pts.len() > 3 && (pts[n] - pts[0]).len() <= 1e-9 * size.max(1.0);
+    if closed {
+        pts.pop();
+    }
+    Ok((pts, closed))
 }
 
 #[cfg(test)]
@@ -1261,10 +1473,16 @@ mod tests {
 
     #[test]
     fn demo_surfaces_valid() {
-        let s = Scene::demo_surfaces();
-        let g = s.evaluate();
-        for o in &s.objects {
-            assert!(!matches!(g.get(&o.id), Some(Geo::Invalid(_))), "{} invalid: {:?}", o.name, g.get(&o.id).map(|g| matches!(g, Geo::Invalid(_))));
+        for s in [Scene::demo_surfaces(), Scene::demo_loft()] {
+            let g = s.evaluate();
+            for o in &s.objects {
+                assert!(
+                    matches!(g.get(&o.id), Some(x) if !matches!(x, Geo::Invalid(_))),
+                    "{} не вычислен: {:?}",
+                    o.name,
+                    g.get(&o.id).map(|g| match g { Geo::Invalid(e) => e.clone(), _ => String::new() })
+                );
+            }
         }
     }
 

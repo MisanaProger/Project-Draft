@@ -24,6 +24,11 @@ pub enum Icon {
     Plane3,
     Circle,
     Spline,
+    Bezier,
+    CurveEq,
+    Arc,
+    Loft,
+    Sweep,
     Ruled,
     NonRuled,
     AuxPlane,
@@ -177,6 +182,94 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             p.add(Shape::line(pts, st));
             dot(at(3.0, 12.0), 2.2, acc);
             dot(at(21.0, 12.0 - 7.0 * (std::f32::consts::TAU * 0.9).sin()), 2.2, acc);
+        }
+        Icon::Arc => {
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|k| {
+                    let a = (200.0 + 140.0 * k as f32 / 20.0).to_radians();
+                    at(12.0 + 9.0 * a.cos(), 15.0 + 9.0 * a.sin())
+                })
+                .collect();
+            let (a0, a1) = (pts[0], pts[20]);
+            p.add(Shape::line(pts, st));
+            line(at(12.0, 15.0), a0, thin);
+            line(at(12.0, 15.0), a1, thin);
+            dot(at(12.0, 15.0), 1.8, acc);
+            dot(a0, 2.0, acc);
+            dot(a1, 2.0, acc);
+        }
+        Icon::Loft => {
+            // три сечения-эллипса и образующие между ними
+            let ell = |cy: f32, rx: f32| -> Vec<Pos2> {
+                (0..=24)
+                    .map(|k| {
+                        let a = k as f32 / 24.0 * std::f32::consts::TAU;
+                        at(12.0 + rx * a.cos(), cy + 1.8 * a.sin())
+                    })
+                    .collect()
+            };
+            p.add(Shape::line(ell(5.0, 5.0), Stroke::new(1.3 * s, acc)));
+            p.add(Shape::line(ell(12.0, 8.5), Stroke::new(1.3 * s, acc)));
+            p.add(Shape::line(ell(19.0, 6.0), Stroke::new(1.3 * s, acc)));
+            for sx in [-1.0f32, 1.0] {
+                let side: Vec<Pos2> = [(5.0, 5.0), (12.0, 8.5), (19.0, 6.0)]
+                    .iter()
+                    .map(|(y, r)| at(12.0 + sx * r, *y))
+                    .collect();
+                p.add(Shape::line(side, st));
+            }
+        }
+        Icon::Sweep => {
+            // сечение-окружность и две направляющие
+            p.circle_stroke(at(6.0, 17.0), 3.5 * s, Stroke::new(1.4 * s, acc));
+            let g = |dy: f32| -> Vec<Pos2> {
+                (0..=12)
+                    .map(|k| {
+                        let t = k as f32 / 12.0;
+                        at(6.0 + 15.0 * t, 17.0 + dy - 12.0 * t * t)
+                    })
+                    .collect()
+            };
+            p.add(Shape::line(g(-3.5), st));
+            p.add(Shape::line(g(3.5), st));
+        }
+        Icon::Bezier => {
+            // опорная ломаная (штрих) и кривая Безье
+            let (a, b, cc, d) = (at(3.0, 19.0), at(7.0, 4.0), at(17.0, 4.0), at(21.0, 19.0));
+            for (u, v) in [(a, b), (b, cc), (cc, d)] {
+                p.extend(Shape::dashed_line(&[u, v], Stroke::new(1.0 * s, c.gamma_multiply(0.6)), 2.0 * s, 1.5 * s));
+            }
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|k| {
+                    let t = k as f32 / 20.0;
+                    let m = 1.0 - t;
+                    let w = [m * m * m, 3.0 * m * m * t, 3.0 * m * t * t, t * t * t];
+                    let x = w[0] * a.x + w[1] * b.x + w[2] * cc.x + w[3] * d.x;
+                    let y = w[0] * a.y + w[1] * b.y + w[2] * cc.y + w[3] * d.y;
+                    Pos2::new(x, y)
+                })
+                .collect();
+            p.add(Shape::line(pts, st));
+            for q in [a, b, cc, d] {
+                dot(q, 1.9, acc);
+            }
+        }
+        Icon::CurveEq => {
+            // f(t) и виток винтовой линии
+            let pts: Vec<Pos2> = (0..=24)
+                .map(|k| {
+                    let t = k as f32 / 24.0 * std::f32::consts::TAU * 1.5;
+                    at(15.0 + 5.5 * t.cos(), 20.0 - 1.6 * t - 2.0 * t.sin())
+                })
+                .collect();
+            p.add(Shape::line(pts, st));
+            p.text(
+                at(6.0, 9.0),
+                egui::Align2::CENTER_CENTER,
+                "ƒ",
+                egui::FontId::proportional(13.0 * s),
+                acc,
+            );
         }
         Icon::Ruled => {
             // две направляющие и образующие между ними
