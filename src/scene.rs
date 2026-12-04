@@ -22,11 +22,11 @@ pub enum Axis {
 /// Вид проецирующей плоскости.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjKind {
-    /// Горизонтально-проецирующая (⊥ П1).
+    /// Горизонтально-проецирующая (⊥ π1).
     Horizontal,
-    /// Фронтально-проецирующая (⊥ П2).
+    /// Фронтально-проецирующая (⊥ π2).
     Frontal,
-    /// Профильно-проецирующая (⊥ П3).
+    /// Профильно-проецирующая (⊥ π3).
     Profile,
 }
 
@@ -103,11 +103,11 @@ pub enum Def {
     Torus { c: Id, axis: Axis, big: f64, small: f64 },
 
     // ----- дополнительные плоскости проекций (способ замены плоскостей)
-    /// Дополнительная плоскость проекций П₄ (П₅…), перпендикулярная базовой:
-    /// основной плоскости `base` (П₁, П₂, П₃) или, если задан `parent`, другой
-    /// дополнительной плоскости (П₅ ⊥ П₄ и т. д.). Новая ось проекций задана двумя
-    /// точками `p`, `q` в координатах поля базовой плоскости (для П₁ — (x, y),
-    /// для П₂ — (x, z), для дополнительной — (вдоль её оси, высота)).
+    /// Дополнительная плоскость проекций π₄ (π₅…), перпендикулярная базовой:
+    /// основной плоскости `base` (π₁, π₂, π₃) или, если задан `parent`, другой
+    /// дополнительной плоскости (π₅ ⊥ π₄ и т. д.). Новая ось проекций задана двумя
+    /// точками `p`, `q` в координатах поля базовой плоскости (для π₁ — (x, y),
+    /// для π₂ — (x, z), для дополнительной — (вдоль её оси, высота)).
     /// `side` (±1) — по какую сторону от новой оси откладываются новые проекции.
     AuxProj {
         base: Proj,
@@ -246,7 +246,7 @@ fn dot2(a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 impl Frame {
-    /// Основные плоскости проекций: П₁ (x, y), П₂ (x, z), П₃ (y, z).
+    /// Основные плоскости проекций: π₁ (x, y), π₂ (x, z), π₃ (y, z).
     pub fn main(pr: Proj) -> Frame {
         match pr {
             Proj::H => Frame { o3: V3::ZERO, eu: V3::X, ev: V3::Y, n: V3::Z, o2: (0.0, 0.0), du: (-1.0, 0.0), dv: (0.0, 1.0) },
@@ -434,6 +434,28 @@ impl Scene {
     }
 
     /// Свободное имя для нового объекта данного вида.
+    /// Старые сцены: доп. плоскости назывались «П₄», теперь — «π₄».
+    pub fn migrate_plane_names(&mut self) {
+        for o in self.objects.iter_mut().filter(|o| o.def.kind() == Kind::Aux) {
+            if let Some(rest) = o.name.strip_prefix('П')
+                && rest.chars().next().is_some_and(|c| ('₀'..='₉').contains(&c))
+            {
+                o.name = format!("π{rest}");
+            }
+        }
+    }
+
+    /// Сдвинуть ось доп. плоскости `id` на вектор `d` в координатах поля базовой
+    /// плоскости. Плоскости, построенные от неё, заданы в её поле и сдвигаются вместе с ней.
+    pub fn shift_aux(&mut self, id: Id, d: (f64, f64)) {
+        if let Some(Object { def: Def::AuxProj { p, q, .. }, .. }) = self.get_mut(id) {
+            for v in [p, q] {
+                v[0] += d.0;
+                v[1] += d.1;
+            }
+        }
+    }
+
     pub fn suggest_name(&self, k: Kind) -> String {
         let taken = |n: &str| self.objects.iter().any(|o| o.name == n);
         let candidates: Vec<String> = match k {
@@ -450,7 +472,7 @@ impl Scene {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
-            Kind::Aux => ["П₄", "П₅", "П₆", "П₇", "П₈"].iter().map(|s| s.to_string()).collect(),
+            Kind::Aux => ["π₄", "π₅", "π₆", "π₇", "π₈"].iter().map(|s| s.to_string()).collect(),
             Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"]
                 .iter()
                 .map(|s| s.to_string())
@@ -520,7 +542,7 @@ impl Scene {
         id
     }
 
-    /// Номер дополнительной плоскости проекций (П₄ → 4, П₅ → 5…).
+    /// Номер дополнительной плоскости проекций (π₄ → 4, π₅ → 5…).
     pub fn aux_index(&self, id: Id) -> u8 {
         let k = self
             .objects
@@ -581,9 +603,9 @@ impl Scene {
             Def::PlanePar { p, plane } => format!("∋ {}, ∥ {}", n(p), n(plane)),
             Def::Circle { c, axis, r } => {
                 let lvl = match axis {
-                    Axis::Z => "∥ П₁",
-                    Axis::Y => "∥ П₂",
-                    Axis::X => "∥ П₃",
+                    Axis::Z => "∥ π₁",
+                    Axis::Y => "∥ π₂",
+                    Axis::X => "∥ π₃",
                 };
                 format!("окружность ({}, R = {}) {lvl}", n(c), fmt(r))
             }
@@ -639,8 +661,8 @@ impl Scene {
 
 impl Scene {
     /// Пример с ограничениями на эпюре: горизонталь AB заданной натуральной
-    /// величины, параллельный ей отрезок CD (параллельность проекций в П₁ и П₂),
-    /// точка K ∈ AB и перпендикуляр KE (прямой угол проецируется на П₁
+    /// величины, параллельный ей отрезок CD (параллельность проекций в π₁ и π₂),
+    /// точка K ∈ AB и перпендикуляр KE (прямой угол проецируется на π₁
     /// без искажения, так как AB — горизонталь).
     pub fn demo_constraints() -> Scene {
         let mut s = Scene::default();
@@ -698,7 +720,7 @@ impl Scene {
 }
 
 impl Scene {
-    /// Пример способа замены плоскостей проекций: новая плоскость П₄ ⊥ П₁,
+    /// Пример способа замены плоскостей проекций: новая плоскость π₄ ⊥ π₁,
     /// параллельная отрезку AB, — на неё AB проецируется в натуральную величину.
     pub fn demo_aux() -> Scene {
         let mut s = Scene::default();
@@ -707,15 +729,15 @@ impl Scene {
         s.add("AB".into(), Def::Segment { a, b });
         let c = s.add("C".into(), Def::Point { p: V3::new(60.0, 50.0, 25.0) });
         let _ = c;
-        // ось x₁₄ ∥ A′B′ — на П₄ отрезок AB в натуральную величину
+        // ось x₁₄ ∥ A′B′ — на π₄ отрезок AB в натуральную величину
         let pts = [V3::new(80.0, 15.0, 10.0), V3::new(30.0, 45.0, 50.0), V3::new(60.0, 50.0, 25.0)];
         let (p, q) = ((84.0, 22.0), (34.0, 52.0));
         let side = Frame::main(Proj::H).auto_side(p, q, &pts);
         let p4 = s.add(
-            "П₄".into(),
+            "π₄".into(),
             Def::AuxProj { base: Proj::H, parent: None, p: [p.0, p.1], q: [q.0, q.1], side, align: None },
         );
-        // ось x₄₅ ⊥ AᴵⱽBᴵⱽ — на П₅ отрезок AB проецируется в точку
+        // ось x₄₅ ⊥ AᴵⱽBᴵⱽ — на π₅ отрезок AB проецируется в точку
         let g = s.evaluate();
         if let Some(Geo::Aux(ag)) = g.get(&p4) {
             let f = ag.frame;
@@ -727,7 +749,7 @@ impl Scene {
             let pts: Vec<V3> = g.values().filter_map(|x| x.as_point()).collect();
             let side = f.auto_side(p, q, &pts);
             s.add(
-                "П₅".into(),
+                "π₅".into(),
                 Def::AuxProj { base: Proj::H, parent: Some(p4), p: [p.0, p.1], q: [q.0, q.1], side, align: None },
             );
         }
@@ -992,7 +1014,7 @@ mod tests {
         }
         let check = |s: &Scene, perp: bool| {
             let g = s.evaluate();
-            let Some(Geo::Aux(ag)) = g.get(&a4) else { panic!("П4") };
+            let Some(Geo::Aux(ag)) = g.get(&a4) else { panic!("π4") };
             let Some(Geo::Segment(pa, pb)) = g.get(&seg) else { panic!("AB") };
             let d = ag.frame.epure_of(*pb);
             let c = ag.frame.epure_of(*pa);
@@ -1007,7 +1029,7 @@ mod tests {
         if let Some(Object { def: Def::AuxProj { align, .. }, .. }) = s.get_mut(a4) {
             *align = Some(AuxAlign { line: seg, to: None, perp: true, flip: false });
         }
-        // ось ⊥ A′B′ ⇒ П₄ ⊥ AB только если AB ∥ П₁; здесь проверяем лишь что ось повернулась
+        // ось ⊥ A′B′ ⇒ π₄ ⊥ AB только если AB ∥ π₁; здесь проверяем лишь что ось повернулась
         let g = s.evaluate();
         let Some(Geo::Aux(ag)) = g.get(&a4) else { panic!() };
         let Some(Geo::Segment(pa, pb)) = g.get(&seg) else { panic!() };
@@ -1029,7 +1051,7 @@ mod tests {
         }
         let eu = |s: &Scene| {
             let g = s.evaluate();
-            let Some(Geo::Aux(ag)) = g.get(&a4) else { panic!("П4") };
+            let Some(Geo::Aux(ag)) = g.get(&a4) else { panic!("π4") };
             let (pa, pb) = (g[&a].as_point().unwrap(), g[&b].as_point().unwrap());
             let f = ag.frame;
             let len = {
@@ -1057,6 +1079,35 @@ mod tests {
         }
     }
 
+    /// Сдвиг оси x₁₄ параллельно себе: расстояния проекций от оси не меняются,
+    /// плоскости, построенные от π₄, едут вместе с ней.
+    #[test]
+    fn shift_aux_axis() {
+        let mut s = Scene::demo_aux();
+        let aux: Vec<Id> = s.objects.iter().filter(|o| o.def.kind() == Kind::Aux).map(|o| o.id).collect();
+        let p = V3::new(37.0, 21.0, 14.0);
+        let before = s.evaluate();
+        let (Some(Geo::Aux(a4)), Some(Geo::Aux(a5))) = (before.get(&aux[0]), before.get(&aux[1])) else { panic!() };
+        let (f4, f5) = (a4.frame, a5.frame);
+        // сдвиг на 10 по нормали к оси (в поле π₁)
+        let d = 10.0;
+        let n = (f4.dv.0 * d, f4.dv.1 * d);
+        let bf = a4.base_frame;
+        s.shift_aux(aux[0], (n.0 * bf.du.0 + n.1 * bf.du.1, n.0 * bf.dv.0 + n.1 * bf.dv.1));
+        let after = s.evaluate();
+        let (Some(Geo::Aux(b4)), Some(Geo::Aux(b5))) = (after.get(&aux[0]), after.get(&aux[1])) else { panic!() };
+        let sub = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0, a.1 - b.1);
+        // ось сдвинулась на d по нормали, направление прежнее
+        let o = sub(b4.frame.o2, f4.o2);
+        assert!((o.0 * f4.dv.0 + o.1 * f4.dv.1 - d).abs() < 1e-9);
+        assert!((b4.frame.du.0 - f4.du.0).abs() + (b4.frame.du.1 - f4.du.1).abs() < 1e-9);
+        // расстояние Pᴵⱽ от оси x₁₄ (= z) не изменилось
+        assert!((b4.frame.st(p).1 - f4.st(p).1).abs() < 1e-9);
+        // π₅ сдвинулась на эпюре вместе с π₄
+        let o5 = sub(b5.frame.o2, f5.o2);
+        assert!((o5.0 - o.0).abs() + (o5.1 - o.1).abs() < 1e-9);
+    }
+
     #[test]
     fn point_from_aux_projections() {
         let s = Scene::demo_aux();
@@ -1079,8 +1130,8 @@ mod tests {
         let g = s.evaluate();
         let aux: Vec<&Object> = s.objects.iter().filter(|o| o.def.kind() == Kind::Aux).collect();
         assert_eq!(aux.len(), 2);
-        let Some(Geo::Aux(a4)) = g.get(&aux[0].id) else { panic!("П4") };
-        let Some(Geo::Aux(a5)) = g.get(&aux[1].id) else { panic!("П5") };
+        let Some(Geo::Aux(a4)) = g.get(&aux[0].id) else { panic!("π4") };
+        let Some(Geo::Aux(a5)) = g.get(&aux[1].id) else { panic!("π5") };
         let pa = V3::new(80.0, 15.0, 10.0);
         let pb = V3::new(30.0, 45.0, 50.0);
         let d2 = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
@@ -1094,11 +1145,11 @@ mod tests {
         let a1 = base.epure_of(pa);
         let side_a1 = (a1.0 - f4.o2.0) * f4.dv.0 + (a1.1 - f4.o2.1) * f4.dv.1;
         assert!(side_a1 < 0.0);
-        // П₅ ⊥ AB ⇒ A⁵ ≡ B⁵; расстояние A⁵ от x45 = расстояние A′ от x14
+        // π₅ ⊥ AB ⇒ A⁵ ≡ B⁵; расстояние A⁵ от x45 = расстояние A′ от x14
         let f5 = a5.frame;
         assert!(d2(f5.epure_of(pa), f5.epure_of(pb)) < 1e-9);
         assert!((f5.st(pa).1 - (-side_a1)).abs() < 1e-9);
-        // эпюр согласован с пространством: проекция на П₅ — основание перпендикуляра
+        // эпюр согласован с пространством: проекция на π₅ — основание перпендикуляра
         let foot = a5.foot(pa);
         assert!((f5.point3(f5.st(pa)) - foot).len() < 1e-9);
         assert_eq!(s.aux_index(aux[1].id), 5);

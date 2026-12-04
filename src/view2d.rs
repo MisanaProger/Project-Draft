@@ -20,6 +20,9 @@ pub struct View2D {
     pub scale: f32,
     #[serde(skip)]
     drag_point: Option<(Id, Proj)>,
+    /// Перетаскиваемая ось доп. плоскости.
+    #[serde(skip)]
+    drag_axis: Option<Id>,
     #[serde(skip)]
     needs_fit: bool,
     #[serde(skip)]
@@ -32,6 +35,7 @@ impl Default for View2D {
             offset: Vec2::new(150.0, 0.0),
             scale: 3.0,
             drag_point: None,
+            drag_axis: None,
             needs_fit: true,
             last_p3: None,
         }
@@ -43,7 +47,7 @@ impl Default for View2D {
 pub struct Click2D {
     /// Объект под курсором.
     pub obj: Option<Id>,
-    /// Проекция объекта, по которой щёлкнули (П₁, П₂ или П₃).
+    /// Проекция объекта, по которой щёлкнули (π₁, π₂ или π₃).
     pub obj_proj: Option<Proj>,
     /// Поле чертежа, в котором щёлкнули.
     pub proj: Proj,
@@ -65,6 +69,8 @@ pub struct Out2D {
     /// Щелчок / двойной щелчок по подписи ограничения.
     pub note_click: Option<Id>,
     pub note_double: Option<Id>,
+    /// Сдвинута ось доп. плоскости.
+    pub axis_moved: bool,
 }
 
 /// Какое поле эпюра под экранной точкой.
@@ -305,8 +311,8 @@ impl View2D {
         let field_font = FontId::proportional(13.0);
         let fc = gray(160);
         let field_labels = [
-            (m.o + Vec2::new(-14.0, -12.0), Vec2::new(-1.0, -1.0), "П₂"),
-            (m.o + Vec2::new(-14.0, 12.0), Vec2::new(-1.0, 1.0), "П₁"),
+            (m.o + Vec2::new(-14.0, -12.0), Vec2::new(-1.0, -1.0), "π₂"),
+            (m.o + Vec2::new(-14.0, 12.0), Vec2::new(-1.0, 1.0), "π₁"),
         ];
 
         // --- объекты
@@ -623,6 +629,13 @@ impl View2D {
 
         // препятствия для подписей — всё нарисованное
         let obstacles = Obstacles::new(shapes[grid_n..].iter().chain(top.iter()), rect);
+        // подсветка проекций на выбранные плоскости (меню замены плоскостей) — под чертежом
+        for (hp, strong) in &overlay.hl_planes {
+            if matches!(hp, HlPlane::Main(Proj::W)) && !st.show_p3 {
+                continue;
+            }
+            painter.extend(plane_highlight(&m, scene, geo, *hp, *strong, rect));
+        }
         painter.extend(shapes);
         let mut fixed: Vec<Lbl> = Vec::new();
         for (p, d, t) in axis_labels {
@@ -632,7 +645,7 @@ impl View2D {
             fixed.push(Lbl::at(p, d, t.to_string(), field_font.clone(), fc));
         }
         if st.show_p3 {
-            fixed.push(Lbl::at(m.o + Vec2::new(14.0, -12.0), Vec2::new(1.0, -1.0), "П₃".into(), field_font.clone(), fc));
+            fixed.push(Lbl::at(m.o + Vec2::new(14.0, -12.0), Vec2::new(1.0, -1.0), "π₃".into(), field_font.clone(), fc));
         }
         painter.extend(top);
 
@@ -789,13 +802,41 @@ impl View2D {
         };
 
         // --- ввод
+        // ось доп. плоскости под курсором (её можно сдвинуть перетаскиванием)
+        let aux_axis_at = |pos: Pos2| -> Option<Id> {
+            if overlay.placing {
+                return None;
+            }
+            hits.iter()
+                .filter_map(|h| match h {
+                    Hit::Seg(a, b, id, _) if matches!(geo.get(id), Some(Geo::Aux(_))) => {
+                        Some((dist_to_seg(pos, *a, *b), *id))
+                    }
+                    _ => None,
+                })
+                .filter(|x| x.0 < 6.0)
+                .min_by(|x, y| x.0.total_cmp(&y.0))
+                .map(|x| x.1)
+        };
         if resp.drag_started() {
-            let origin = ui.input(|i| i.pointer.press_origin());
-            self.drag_point = origin
-                .or(resp.interact_pointer_pos())
-                .and_then(|p| pick(p, true));
+            let origin = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+            self.drag_point = origin.and_then(|p| pick(p, true));
+            self.drag_axis = if self.drag_point.is_none() { origin.and_then(aux_axis_at) } else { None };
         }
-        if resp.dragged() {
+        if resp.dragged()
+            && let Some(id) = self.drag_axis
+        {
+            if let Some(Geo::Aux(ag)) = geo.get(&id) {
+                // сдвиг только по нормали к оси
+                let dl = resp.drag_delta() / m.s;
+                let n = ag.frame.dv;
+                let k = dl.x as f64 * n.0 + dl.y as f64 * n.1;
+                let d = (n.0 * k, n.1 * k);
+                let bf = &ag.base_frame;
+                scene.shift_aux(id, (d.0 * bf.du.0 + d.1 * bf.du.1, d.0 * bf.dv.0 + d.1 * bf.dv.1));
+                out.axis_moved = true;
+            }
+        } else if resp.dragged() {
             match self.drag_point {
                 Some((id, pr)) => {
                     if let Some(pos) = resp.interact_pointer_pos() {
@@ -821,6 +862,7 @@ impl View2D {
         }
         if resp.drag_stopped() {
             self.drag_point = None;
+            self.drag_axis = None;
         }
         if let Some(hp) = hover {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -835,19 +877,21 @@ impl View2D {
             }
             if pick(hp, true).is_some() || self.drag_point.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            } else if self.drag_axis.is_some() || aux_axis_at(hp).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
             } else if overlay.placing {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
             // координаты под курсором
             let txt = if field_at(&m, hp, st.show_p3) == Proj::V {
                 let (x, z) = m.unmap(Proj::V, hp);
-                format!("П₂: x = {}, z = {}", fmt(x), fmt(z))
+                format!("π₂: x = {}, z = {}", fmt(x), fmt(z))
             } else if field_at(&m, hp, st.show_p3) == Proj::W {
                 let (y, z) = m.unmap(Proj::W, hp);
-                format!("П₃: y = {}, z = {}", fmt(y), fmt(z))
+                format!("π₃: y = {}, z = {}", fmt(y), fmt(z))
             } else {
                 let (x, y) = m.unmap(Proj::H, hp);
-                format!("П₁: x = {}, y = {}", fmt(x), fmt(y))
+                format!("π₁: x = {}, y = {}", fmt(x), fmt(y))
             };
             painter.text(
                 rect.left_bottom() + Vec2::new(8.0, -6.0),
@@ -914,6 +958,10 @@ impl View2D {
     /// Перетаскиваемая сейчас точка и поле, в котором её тянут.
     pub fn dragging(&self) -> Option<(Id, Proj)> {
         self.drag_point
+    }
+    /// Идёт перетаскивание точки или оси.
+    pub fn busy(&self) -> bool {
+        self.drag_point.is_some() || self.drag_axis.is_some()
     }
 }
 
@@ -1103,6 +1151,37 @@ fn place_labels(painter: &egui::Painter, labels: Vec<Lbl>, obst: &Obstacles) -> 
         placed.push(r);
     }
     placed
+}
+
+/// Проекции видимых объектов на плоскость `hp` — широкой полупрозрачной обводкой.
+fn plane_highlight(m: &Mapper, scene: &Scene, geo: &HashMap<Id, Geo>, hp: HlPlane, strong: bool, rect: Rect) -> Vec<Shape> {
+    let map = |p: V3| match hp {
+        HlPlane::Main(pr) => m.map(pr, p),
+        HlPlane::Aux(f) => m.map2(f.epure_of(p)),
+    };
+    let col = with_alpha(SELECT_COLOR, if strong { 120 } else { 55 });
+    let st = Stroke::new(if strong { 7.0 } else { 5.0 }, col);
+    let r = if strong { 8.0 } else { 6.5 };
+    let mut v = Vec::new();
+    for o in scene.objects.iter().filter(|o| o.visible) {
+        match geo.get(&o.id) {
+            Some(Geo::Point(p)) => v.push(Shape::circle_filled(map(*p), r, col)),
+            Some(Geo::Segment(a, b)) => v.push(Shape::line_segment([map(*a), map(*b)], st)),
+            Some(Geo::Line(l)) => {
+                let k = 1e4 / l.d.len().max(1e-9);
+                if let Some((a, b)) = clip_to_rect(map(l.p - l.d * k), map(l.p + l.d * k), rect) {
+                    v.push(Shape::line_segment([a, b], st));
+                }
+            }
+            Some(Geo::Plane(_, pts)) if pts.len() >= 2 => {
+                let q: Vec<Pos2> = pts.iter().map(|p| map(*p)).collect();
+                v.push(Shape::closed_line(q, st));
+            }
+            Some(Geo::Curve(pts, _)) => v.push(Shape::line(pts.iter().map(|p| map(*p)).collect(), st)),
+            _ => {}
+        }
+    }
+    v
 }
 
 /// Точка не лежит ни на одной из координатных осей (хотя бы две координаты ненулевые).

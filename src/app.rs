@@ -147,7 +147,7 @@ impl Tool {
     fn tip(self) -> &'static str {
         match self {
             Tool::Select => "Выбор и перемещение (Esc). Проекции точек на эпюре можно перетаскивать.",
-            Tool::Point => "Точка: по координатам или двумя щелчками на эпюре (П₂, затем П₁ на линии связи). \
+            Tool::Point => "Точка: по координатам или двумя щелчками на эпюре (π₂, затем π₁ на линии связи). \
                             Щелчок по проекции прямой — точка на прямой.",
             Tool::Segment => "Отрезок по двум точкам",
             Tool::Line => "Прямая через две точки",
@@ -171,8 +171,8 @@ impl Tool {
             Tool::Vertical => "Проекция прямой (или двух точек) по линии связи — перпендикулярна оси",
             Tool::Equal => "Равенство длин проекций двух отрезков",
             Tool::Fix => "Закрепить точку: решатель её не двигает",
-            Tool::AuxPlane => "Способ замены плоскостей проекций: новая плоскость П₄ (П₅…) ⊥ П₁ или П₂. \
-                               Щёлкните две точки новой оси в поле П₁ или П₂ — на эпюре появятся \
+            Tool::AuxPlane => "Способ замены плоскостей проекций: новая плоскость π₄ (π₅…) ⊥ π₁ или π₂. \
+                               Щёлкните две точки новой оси в поле π₁ или π₂ — на эпюре появятся \
                                новые проекции точек (Aᴵⱽ…), в 3D — сама плоскость",
             Tool::MeasDist => "Натуральная длина отрезка, расстояние между двумя точками или от точки до прямой. \
                                Только для анализа: на эпюре не сохраняется",
@@ -596,7 +596,7 @@ impl Form {
             },
             Tool::AuxPlane => match (self.aux_first, self.aux_base) {
                 (None, None) => {
-                    "Щёлкните первую точку новой оси в поле П₁ или П₂ (можно по проекции точки).".into()
+                    "Щёлкните первую точку новой оси в поле π₁ или π₂ (можно по проекции точки).".into()
                 }
                 (None, Some(_)) => "Щёлкните первую точку новой оси рядом с проекциями на текущей \
                                     плоскости (выбрана справа на панели)."
@@ -698,6 +698,10 @@ pub struct DgApp {
     /// История операций (undo/redo).
     #[serde(skip)]
     history: Option<crate::history::History>,
+    /// Меню замены плоскостей (клавиша P): выбранная ось и сторона (0 — базовая
+    /// плоскость, 1 — вторая).
+    #[serde(skip)]
+    plane_menu: Option<(usize, usize)>,
 }
 
 impl Default for DgApp {
@@ -719,6 +723,7 @@ impl Default for DgApp {
             dirty: true,
             lock: None,
             history: None,
+            plane_menu: None,
         }
     }
 }
@@ -771,6 +776,7 @@ impl DgApp {
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
+        app.scene.migrate_plane_names();
         set_dark(app.settings.dark);
         cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         app.form.name = app.scene.suggest_name(Kind::Point);
@@ -1207,7 +1213,7 @@ impl DgApp {
             self.form.message = Some((false, "Укажите одну доп. плоскость и прямую (или две точки)".into()));
             return true;
         }
-        // для П₄ от основной плоскости — проекции берутся в поле этой плоскости
+        // для π₄ от основной плоскости — проекции берутся в поле этой плоскости
         if ag.parent.is_none()
             && let Some((_, Some(pr))) = others.iter().find(|p| p.1.is_some_and(|pr| pr != ag.base))
         {
@@ -1445,7 +1451,7 @@ impl DgApp {
                         self.scene.add_constraint(CKind::Coincident { a: pid, b: id }, Proj::H);
                         self.scene.add_constraint(CKind::Coincident { a: pid, b: id }, Proj::V);
                         let (pn, ln) = (o_name(&self.scene, pid), o_name(&self.scene, id));
-                        self.form.message = Some((true, format!("Точка {pn} ∈ {ln} (в П₁ и П₂)")));
+                        self.form.message = Some((true, format!("Точка {pn} ∈ {ln} (в π₁ и π₂)")));
                         self.form.name = self.scene.suggest_name(Kind::Point);
                         self.form.pending = None;
                         self.select_one(pid, None);
@@ -1618,6 +1624,134 @@ impl DgApp {
         let axes: Vec<_> = self.point_axes().into_iter().filter(|a| self.axis_geom(a.0, a.1, geo).is_some()).collect();
         self.form.pt_axis.filter(|a| axes.contains(a)).or(axes.first().copied())
     }
+    /// Все оси эпюра: пары смежных плоскостей (база, вторая).
+    fn all_axes(&self, geo: &HashMap<Id, Geo>) -> Vec<(PlaneRef, PlaneRef)> {
+        use PlaneRef::*;
+        let mut v = vec![(Main(Proj::H), Main(Proj::V))];
+        if self.settings.show_p3 {
+            v.push((Main(Proj::V), Main(Proj::W)));
+        }
+        for o in self.scene.objects.iter().filter(|o| o.def.kind() == Kind::Aux) {
+            if let Some(p) = self.plane_parent(o.id) {
+                v.push((p, Aux(o.id)));
+            }
+        }
+        v.retain(|a| self.axis_geom(a.0, a.1, geo).is_some());
+        v
+    }
+    fn hl_plane(&self, p: PlaneRef, geo: &HashMap<Id, Geo>) -> Option<HlPlane> {
+        match p {
+            PlaneRef::Main(pr) => Some(HlPlane::Main(pr)),
+            PlaneRef::Aux(_) => self.plane_frame(p, geo).map(HlPlane::Aux),
+        }
+    }
+    /// Открыть меню замены плоскостей: выделена ось текущей плоскости.
+    fn open_plane_menu(&mut self, geo: &HashMap<Id, Geo>) {
+        let axes = self.all_axes(geo);
+        let cur = self.cur_plane();
+        let pref = self.form.pt_axis.filter(|a| a.0 == cur || a.1 == cur);
+        let i = pref
+            .and_then(|p| axes.iter().position(|a| *a == p))
+            .or_else(|| axes.iter().position(|a| a.1 == cur))
+            .or_else(|| axes.iter().position(|a| a.0 == cur))
+            .unwrap_or(0);
+        let side = axes.get(i).map(|a| usize::from(a.1 == cur)).unwrap_or(0);
+        self.plane_menu = Some((i, side));
+    }
+    /// Клавиши меню замены плоскостей: ↑↓ — ось, ←→ — плоскость, Enter — выбрать.
+    fn plane_menu_keys(&mut self, ctx: &egui::Context, geo: &HashMap<Id, Geo>) {
+        let Some((mut i, mut side)) = self.plane_menu else { return };
+        let axes = self.all_axes(geo);
+        if axes.is_empty() {
+            self.plane_menu = None;
+            return;
+        }
+        use egui::{Key, Modifiers as M};
+        let (up, down, left, right, enter, close) = ctx.input_mut(|inp| {
+            (
+                inp.consume_key(M::NONE, Key::ArrowUp),
+                inp.consume_key(M::NONE, Key::ArrowDown),
+                inp.consume_key(M::NONE, Key::ArrowLeft),
+                inp.consume_key(M::NONE, Key::ArrowRight),
+                inp.consume_key(M::NONE, Key::Enter),
+                inp.consume_key(M::NONE, Key::Escape) || inp.consume_key(M::NONE, Key::P),
+            )
+        });
+        let n = axes.len();
+        i = i.min(n - 1);
+        if up {
+            i = (i + n - 1) % n;
+        }
+        if down {
+            i = (i + 1) % n;
+        }
+        if left || right {
+            side = 1 - side;
+        }
+        self.plane_menu = Some((i, side));
+        if enter {
+            self.apply_plane_menu(axes[i], side);
+        } else if close {
+            self.plane_menu = None;
+        }
+    }
+    fn apply_plane_menu(&mut self, axis: (PlaneRef, PlaneRef), side: usize) {
+        let p = if side == 0 { axis.0 } else { axis.1 };
+        self.set_cur_plane(p);
+        self.form.pt_axis = Some(axis);
+        self.plane_menu = None;
+        self.form.message = Some((
+            true,
+            format!("Текущая плоскость {}, ось {}", self.plane_name(p), self.axis_label(axis.0, axis.1)),
+        ));
+    }
+    /// Окно меню замены плоскостей.
+    fn plane_menu_window(&mut self, ctx: &egui::Context, anchor: egui::Pos2, geo: &HashMap<Id, Geo>) {
+        let Some((i, side)) = self.plane_menu else { return };
+        let axes = self.all_axes(geo);
+        let mut pick: Option<((PlaneRef, PlaneRef), usize)> = None;
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("plane_menu"))
+            .fixed_pos(anchor)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong("Замена плоскостей проекций");
+                        if ui.small_button("✖").clicked() {
+                            close = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new("↑↓ — ось, ←→ — плоскость, Enter — выбрать, Esc — закрыть")
+                            .small()
+                            .color(gray(110)),
+                    );
+                    ui.separator();
+                    egui::Grid::new("plane_menu_grid").spacing([10.0, 4.0]).show(ui, |ui| {
+                        for (k, a) in axes.iter().enumerate() {
+                            use crate::view2d::subscript;
+                            let cur = k == i;
+                            let t = format!("x{}{}", subscript(self.plane_index(a.0)), subscript(self.plane_index(a.1)));
+                            ui.label(if cur { RichText::new(t).strong() } else { RichText::new(t) });
+                            for (sd, p) in [(0usize, a.0), (1, a.1)] {
+                                let on = cur && sd == side;
+                                let txt = if self.cur_plane() == p { format!("{} •", self.plane_name(p)) } else { self.plane_name(p) };
+                                if ui.selectable_label(on, txt).clicked() {
+                                    pick = Some((*a, sd));
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        if let Some((a, sd)) = pick {
+            self.apply_plane_menu(a, sd);
+        } else if close {
+            self.plane_menu = None;
+        }
+    }
     fn axis_label(&self, a: PlaneRef, b: PlaneRef) -> String {
         use crate::view2d::subscript;
         format!(
@@ -1684,7 +1818,7 @@ impl DgApp {
     }
 
     /// Инструмент «Дополнительная плоскость проекций»: две точки новой оси
-    /// в поле базовой плоскости (П₁, П₂, П₃ или уже построенной П₄, П₅…).
+    /// в поле базовой плоскости (π₁, π₂, π₃ или уже построенной π₄, π₅…).
     fn aux_click(&mut self, c: Click2D, geo: &HashMap<Id, Geo>) {
         let points: Vec<V3> = geo.values().filter_map(|g| g.as_point()).collect();
         let aux = self.aux_base(geo);
@@ -1798,7 +1932,7 @@ impl DgApp {
                     ui.ctx().set_visuals(if s.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
                 }
                 ui.separator();
-                ui.checkbox(&mut s.show_p3, "Профильная плоскость П₃");
+                ui.checkbox(&mut s.show_p3, "Профильная плоскость π₃");
                 ui.checkbox(&mut s.show_links, "Линии связи");
                 ui.checkbox(&mut s.show_traces, "Следы плоскостей");
                 ui.checkbox(&mut s.show_labels, "Подписи");
@@ -1911,7 +2045,8 @@ impl DgApp {
                     .response
                     .on_hover_text(
                         "Текущая плоскость проекций: от неё строятся новые доп. плоскости, \
-                         точки строятся по её осям перехода. Новая доп. плоскость становится текущей.",
+                         точки строятся по её осям перехода. Новая доп. плоскость становится текущей. \
+                         Клавиша P — меню замены плоскостей с выбором оси стрелками.",
                     );
                 ui.label("Плоскость:");
                 if pick != cur {
@@ -2391,11 +2526,11 @@ impl DgApp {
                 egui::ComboBox::from_id_salt("dlg_aux_base")
                     .width(150.0)
                     .selected_text(match cur {
-                        PlaneRef::Main(_) => "П₁ / П₂ / П₃ (по полю щелчка)".to_string(),
+                        PlaneRef::Main(_) => "π₁ / π₂ / π₃ (по полю щелчка)".to_string(),
                         PlaneRef::Aux(_) => self.plane_name(cur),
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut pick, PlaneRef::Main(self.form.cur_main), "П₁ / П₂ / П₃ (по полю щелчка)");
+                        ui.selectable_value(&mut pick, PlaneRef::Main(self.form.cur_main), "π₁ / π₂ / π₃ (по полю щелчка)");
                         for p in self.planes().into_iter().filter(|p| matches!(p, PlaneRef::Aux(_))) {
                             ui.selectable_value(&mut pick, p, self.plane_name(p));
                         }
@@ -2447,9 +2582,9 @@ impl DgApp {
                 ui.label("Плоскость");
                 let axis = self.form.axis.get_or_insert(Axis::Z);
                 ui.vertical(|ui| {
-                    ui.radio_value(axis, Axis::Z, "горизонтальная ∥ П₁");
-                    ui.radio_value(axis, Axis::Y, "фронтальная ∥ П₂");
-                    ui.radio_value(axis, Axis::X, "профильная ∥ П₃");
+                    ui.radio_value(axis, Axis::Z, "горизонтальная ∥ π₁");
+                    ui.radio_value(axis, Axis::Y, "фронтальная ∥ π₂");
+                    ui.radio_value(axis, Axis::X, "профильная ∥ π₃");
                 });
                 ui.end_row();
             }
@@ -2471,9 +2606,9 @@ impl DgApp {
                 ui.label("Вид");
                 let axis = self.form.axis.get_or_insert(Axis::Z);
                 ui.vertical(|ui| {
-                    ui.radio_value(axis, Axis::Z, "горизонтальная ∥ П₁");
-                    ui.radio_value(axis, Axis::Y, "фронтальная ∥ П₂");
-                    ui.radio_value(axis, Axis::X, "профильная ∥ П₃");
+                    ui.radio_value(axis, Axis::Z, "горизонтальная ∥ π₁");
+                    ui.radio_value(axis, Axis::Y, "фронтальная ∥ π₂");
+                    ui.radio_value(axis, Axis::X, "профильная ∥ π₃");
                 });
                 ui.end_row();
                 ui.label("c");
@@ -2710,12 +2845,12 @@ impl DgApp {
                     ui.end_row();
                     ui.label("Проекции");
                     ui.label(format!(
-                        "|П₁| = {}, |П₂| = {}",
+                        "|π₁| = {}, |π₂| = {}",
                         fmt(d.x.hypot(d.y)),
                         fmt(d.x.hypot(d.z))
                     ));
                     ui.end_row();
-                    ui.label("Наклон к П₁, П₂");
+                    ui.label("Наклон к π₁, π₂");
                     let dn = d.normalized();
                     ui.label(format!(
                         "{}°, {}°",
@@ -2932,7 +3067,10 @@ impl DgApp {
                 ui.label("Скопируйте текст, чтобы сохранить сцену, или вставьте свой и нажмите «Загрузить».");
                 if ui.button("Загрузить").clicked() {
                     match serde_json::from_str::<Scene>(text) {
-                        Ok(s) => load = Some(s),
+                        Ok(mut s) => {
+                            s.migrate_plane_names();
+                            load = Some(s)
+                        }
                         Err(e) => *err = Some(e.to_string()),
                     }
                 }
@@ -2955,7 +3093,12 @@ impl DgApp {
 
     fn overlay(&self, geo: &HashMap<Id, Geo>, bx: &crate::geom::Aabb) -> Overlay {
         let creates_points = matches!(self.form.tool, Tool::Point | Tool::Segment | Tool::Line);
-        let pair = if creates_points { self.point_axis(geo) } else { None };
+        let menu = self.plane_menu.and_then(|(i, side)| self.all_axes(geo).get(i).map(|a| (*a, side)));
+        let pair = match menu {
+            Some((a, _)) => Some(a),
+            None if creates_points => self.point_axis(geo),
+            None => None,
+        };
         let ax = pair.and_then(|(a, b)| self.axis_geom(a, b, geo));
         let mut ov = Overlay {
             pending: self.form.pending,
@@ -2972,6 +3115,14 @@ impl DgApp {
             } else {
                 None
             },
+            hl_planes: menu
+                .map(|((a, b), side)| {
+                    [(a, side == 0), (b, side == 1)]
+                        .into_iter()
+                        .filter_map(|(p, on)| self.hl_plane(p, geo).map(|h| (h, on)))
+                        .collect()
+                })
+                .unwrap_or_default(),
         };
         if self.settings.show_constraints {
             for c in self.scene.constraints.iter().filter(|c| c.enabled) {
@@ -3026,7 +3177,14 @@ impl eframe::App for DgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let no_focus = ctx.memory(|m| m.focused().is_none());
-        if no_focus && self.editing.is_none() {
+        if self.plane_menu.is_some() {
+            let geo = self.scene.evaluate();
+            self.plane_menu_keys(&ctx, &geo);
+        } else if no_focus && self.editing.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::P)) {
+            let geo = self.scene.evaluate();
+            self.open_plane_menu(&geo);
+        }
+        if no_focus && self.editing.is_none() && self.plane_menu.is_none() {
             if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
                 if let Some(cid) = self.selected_c.take() {
                     self.scene.constraints.retain(|c| c.id != cid);
@@ -3085,7 +3243,7 @@ impl eframe::App for DgApp {
         // история: снимок после завершённого изменения
         {
             let now = ctx.input(|i| i.time);
-            let pressed = ctx.input(|i| i.pointer.any_down()) || self.view2d.dragging().is_some();
+            let pressed = ctx.input(|i| i.pointer.any_down()) || self.view2d.busy();
             let typing = ctx.memory(|m| m.focused().is_some()) || self.editing.is_some();
             let scene = &self.scene;
             let h = self.history.get_or_insert_with(|| crate::history::History::new(scene));
@@ -3120,6 +3278,8 @@ impl eframe::App for DgApp {
         egui::Panel::left("tree")
             .resizable(true)
             .default_size(250.0)
+            .min_size(170.0)
+            .max_size(600.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.feature_tree(ui, &geo));
             });
@@ -3133,14 +3293,24 @@ impl eframe::App for DgApp {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
             dialog_anchor = rect.min + egui::vec2(10.0, 30.0);
-            let (r2d, r3d) = if rect.width() >= rect.height() * 1.1 {
-                let mid = rect.center().x;
+            // разделитель между эпюром и 3D перетаскивается мышью
+            let horiz = rect.width() >= rect.height() * 1.1;
+            let total = if horiz { rect.width() } else { rect.height() };
+            let min = 140.0f32.min(total / 2.0);
+            let split = self.settings.split.clamp(0.0, 1.0);
+            let start = if horiz { rect.min.x } else { rect.min.y };
+            let mid = (start + total * split).clamp(start + min, start + total - min);
+            let bar = if horiz {
+                egui::Rect::from_min_max(egui::pos2(mid - 3.0, rect.min.y), egui::pos2(mid + 3.0, rect.max.y))
+            } else {
+                egui::Rect::from_min_max(egui::pos2(rect.min.x, mid - 3.0), egui::pos2(rect.max.x, mid + 3.0))
+            };
+            let (r2d, r3d) = if horiz {
                 (
                     egui::Rect::from_min_max(rect.min, egui::pos2(mid - 1.0, rect.max.y)),
                     egui::Rect::from_min_max(egui::pos2(mid + 1.0, rect.min.y), rect.max),
                 )
             } else {
-                let mid = rect.center().y;
                 (
                     egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, mid - 1.0)),
                     egui::Rect::from_min_max(egui::pos2(rect.min.x, mid + 1.0), rect.max),
@@ -3156,6 +3326,21 @@ impl eframe::App for DgApp {
                 .filter_map(|m| measure::eval(m, &self.scene, &geo, &bx))
                 .collect();
             let p3 = self.view3d.show(ui, r3d, &self.scene, &geo, &bx, &self.settings, &hl, &annos);
+            // разделитель — после видов, чтобы перехватывать мышь у их краёв
+            let sresp = ui.interact(bar, ui.scope_id().with("view_split"), egui::Sense::drag());
+            if sresp.hovered() || sresp.dragged() {
+                ctx.set_cursor_icon(if horiz { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
+                ui.painter().rect_filled(bar.shrink2(egui::vec2(if horiz { 1.0 } else { 0.0 }, if horiz { 0.0 } else { 1.0 })), 0.0, with_alpha(SELECT_COLOR, 120));
+            }
+            if sresp.dragged()
+                && let Some(pos) = sresp.interact_pointer_pos()
+            {
+                let v = if horiz { pos.x } else { pos.y };
+                self.settings.split = ((v - start) / total).clamp(min / total, 1.0 - min / total);
+            }
+            if sresp.double_clicked() {
+                self.settings.split = 0.5;
+            }
             if let Some((id, pr)) = out2.moved {
                 let mask = match pr {
                     Proj::H => [true, true, false],
@@ -3163,6 +3348,9 @@ impl eframe::App for DgApp {
                     Proj::W => [false, true, true],
                 };
                 self.lock = Some((id, mask));
+                self.dirty = true;
+            }
+            if out2.axis_moved {
                 self.dirty = true;
             }
             self.note_rects = out2.note_rects;
@@ -3180,6 +3368,7 @@ impl eframe::App for DgApp {
 
         let geo = self.scene.evaluate();
         self.dialog(&ctx, dialog_anchor, &geo);
+        self.plane_menu_window(&ctx, dialog_anchor + egui::vec2(0.0, 0.0), &geo);
         self.dim_editor(&ctx);
         if self.dirty {
             ctx.request_repaint();
@@ -3238,7 +3427,7 @@ mod tests {
         }
         assert_eq!(app.scene.constraints.len(), n);
         assert!(app.form.message.as_ref().is_some_and(|m| m.1.contains("совпадают")));
-        // в П₂ проекции различны — ограничение создаётся
+        // в π₂ проекции различны — ограничение создаётся
         app.form.reset_input();
         for o in [ke, a, c] {
             app.handle_pick(Some(o), Some(Proj::V));
@@ -3263,6 +3452,28 @@ mod tests {
         let g = s.evaluate();
         let lc = s.constraints.iter().find(|x| x.id == len).unwrap();
         assert!(constraints::error(lc, &g).unwrap() <= constraints::SATISFIED);
+    }
+
+    /// Меню замены плоскостей: оси всех пар смежных плоскостей, выбор делает плоскость текущей.
+    #[test]
+    fn plane_menu_axes() {
+        let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+        let geo = app.scene.evaluate();
+        let axes = app.all_axes(&geo);
+        assert_eq!(axes.len(), 3); // x₁₂, x₁₄, x₄₅
+        let p4 = app.scene.objects.iter().find(|o| o.def.kind() == Kind::Aux).unwrap().id;
+        assert_eq!(axes[1], (PlaneRef::Main(Proj::H), PlaneRef::Aux(p4)));
+        app.open_plane_menu(&geo);
+        assert_eq!(app.plane_menu, Some((0, 0)));
+        app.apply_plane_menu(axes[2], 0);
+        assert_eq!(app.cur_plane(), PlaneRef::Aux(p4));
+        assert_eq!(app.form.pt_axis, Some(axes[2]));
+        assert!(app.plane_menu.is_none());
+        app.open_plane_menu(&geo);
+        assert_eq!(app.plane_menu, Some((2, 0)));
+        let ov = app.overlay(&geo, &work_box(&geo));
+        assert_eq!(ov.hl_planes.len(), 2);
+        assert!(ov.hl_planes[0].1 && !ov.hl_planes[1].1);
     }
 
     /// ∥ / ⊥ по прямой и двум точкам — щелчками в разном порядке и через предвыбор.

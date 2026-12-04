@@ -87,7 +87,7 @@ impl Neg for V3 {
     }
 }
 
-/// Плоскость проекций эпюра: H = П₁ (x, y), V = П₂ (x, z), W = П₃ (y, z).
+/// Плоскость проекций эпюра: H = π₁ (x, y), V = π₂ (x, z), W = π₃ (y, z).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Proj {
     #[default]
@@ -98,7 +98,7 @@ pub enum Proj {
 
 impl Proj {
     /// Координаты проекции точки в поле: (u, v). На эпюре u — по горизонтали
-    /// (для П₁, П₂ — x, для П₃ — y), v — по вертикали (y, z, z).
+    /// (для π₁, π₂ — x, для π₃ — y), v — по вертикали (y, z, z).
     pub fn uv(self, p: V3) -> (f64, f64) {
         match self {
             Proj::H => (p.x, p.y),
@@ -108,9 +108,9 @@ impl Proj {
     }
     pub fn name(self) -> &'static str {
         match self {
-            Proj::H => "П₁",
-            Proj::V => "П₂",
-            Proj::W => "П₃",
+            Proj::H => "π₁",
+            Proj::V => "π₂",
+            Proj::W => "π₃",
         }
     }
     /// Нижний индекс проекции (1, 2, 3).
