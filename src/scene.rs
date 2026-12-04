@@ -47,7 +47,7 @@ impl ProjKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Def {
     /// Точка по координатам.
     Point { p: V3 },
@@ -126,9 +126,23 @@ pub enum Def {
 /// Ограничение оси дополнительной плоскости проекций.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuxAlign {
+    /// Прямая (отрезок) или — если задано `to` — первая из двух точек.
     pub line: Id,
+    /// Вторая точка: направление задаётся прямой через проекции `line` и `to`.
+    #[serde(default)]
+    pub to: Option<Id>,
     /// false — ось ∥ проекции прямой, true — ⊥.
     pub perp: bool,
+    /// Ось направлена против направления прямой (фиксируется при наложении связи,
+    /// чтобы ось не «перескакивала» при повороте прямой).
+    #[serde(default)]
+    pub flip: bool,
+}
+
+impl AuxAlign {
+    pub fn refs(&self) -> Vec<Id> {
+        std::iter::once(self.line).chain(self.to).collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,7 +182,7 @@ impl Def {
             Def::SurfCone { dir, apex } => vec![dir, apex],
             Def::SurfRuled { a, b } => vec![a, b],
             Def::SurfRev { axis, genr } => vec![axis, genr],
-            Def::AuxProj { parent, align, .. } => parent.into_iter().chain(align.map(|a| a.line)).collect(),
+            Def::AuxProj { parent, align, .. } => parent.into_iter().chain(align.map(|a| a.refs()).unwrap_or_default()).collect(),
             Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
             Def::PointLL { a, b }
             | Def::Segment { a, b }
@@ -184,7 +198,7 @@ impl Def {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub id: Id,
     pub name: String,
@@ -300,6 +314,46 @@ impl Frame {
     }
 }
 
+/// Единичное направление проекции прямой (или прямой через две точки) в поле
+/// базовой плоскости. `None` — проекция вырождена.
+pub fn align_dir(al: &AuxAlign, base: &Frame, g: &HashMap<Id, Geo>) -> Option<(f64, f64)> {
+    let (a, b) = match al.to {
+        Some(to) => (g.get(&al.line)?.as_point()?, g.get(&to)?.as_point()?),
+        None => {
+            let l = g.get(&al.line)?.as_line()?;
+            (l.p, l.p + l.d.normalized() * 100.0)
+        }
+    };
+    let (a, b) = (base.st(a), base.st(b));
+    let (du, dv) = (b.0 - a.0, b.1 - a.1);
+    let len = du.hypot(dv);
+    (len > 1e-6).then(|| (du / len, dv / len))
+}
+
+/// Точка пространства по двум проекциям на взаимно перпендикулярных плоскостях
+/// (точки эпюра `e1` в поле `f1` и `e2` в поле `f2`): положение в первой
+/// плоскости берётся из `e1`, удаление от неё — из `e2`.
+pub fn point_from_projections(f1: &Frame, e1: (f64, f64), f2: &Frame, e2: (f64, f64)) -> V3 {
+    let q1 = f1.point3(f1.st_of(e1));
+    let q2 = f2.point3(f2.st_of(e2));
+    let n1 = f1.eu.cross(f1.ev).normalized();
+    q1 + n1 * (q2 - q1).dot(n1)
+}
+
+/// Обозначение того, с чем связана ось: «AB» / «A′B′» (`idx` — номер поля для штрихов).
+pub fn align_name(scene: &Scene, al: &AuxAlign, idx: Option<u8>) -> String {
+    al.refs()
+        .iter()
+        .map(|id| {
+            let n = scene.get(*id).map(|o| o.name.clone()).unwrap_or("?".into());
+            match idx {
+                Some(i) => crate::common::sub(&n, i),
+                None => n,
+            }
+        })
+        .collect()
+}
+
 /// Вычисленная дополнительная плоскость проекций.
 #[derive(Clone, Copy, Debug)]
 pub struct AuxGeo {
@@ -350,7 +404,7 @@ impl Geo {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub objects: Vec<Object>,
     pub next_id: Id,
@@ -896,27 +950,18 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                     },
                 };
                 // ось, ограниченная прямой: направление — по проекции прямой на базовую плоскость
-                if let Some(al) = align {
-                    let l = line(al.line)?;
-                    let (a, b) = (base_frame.st(l.p), base_frame.st(l.p + l.d));
-                    let (mut du, mut dv) = (b.0 - a.0, b.1 - a.1);
-                    let len = du.hypot(dv);
-                    if len < 1e-9 * l.d.len().max(1.0) {
-                        return Err(Invalid(format!(
-                            "прямая {} проецируется на базовую плоскость в точку — направление оси не определено",
-                            name(al.line)
-                        )));
-                    }
-                    (du, dv) = (du / len, dv / len);
+                // направление вырожденной проекции (проецирующая прямая, совпавшие
+                // проекции точек) не определено — тогда ось остаётся в последнем положении
+                if let Some(al) = align
+                    && let Some((mut du, mut dv)) = align_dir(&al, &base_frame, g)
+                {
                     if al.perp {
                         (du, dv) = (-dv, du);
                     }
-                    // сохранить прежнее направление оси (и сторону новых проекций)
-                    let old = (q[0] - p[0], q[1] - p[1]);
-                    if du * old.0 + dv * old.1 < 0.0 {
+                    if al.flip {
                         (du, dv) = (-du, -dv);
                     }
-                    let k = old.0.hypot(old.1).max(1.0);
+                    let k = (q[0] - p[0]).hypot(q[1] - p[1]).max(1.0);
                     q = [p[0] + du * k, p[1] + dv * k];
                 }
                 let frame = base_frame
@@ -943,7 +988,7 @@ mod tests {
         let a4 = s.objects.iter().find(|o| o.def.kind() == Kind::Aux).unwrap().id;
         if let Some(Object { def: Def::AuxProj { q, align, .. }, .. }) = s.get_mut(a4) {
             *q = [q[0] + 37.0, q[1] - 11.0]; // сбиваем ось
-            *align = Some(AuxAlign { line: seg, perp: false });
+            *align = Some(AuxAlign { line: seg, to: None, perp: false, flip: false });
         }
         let check = |s: &Scene, perp: bool| {
             let g = s.evaluate();
@@ -960,7 +1005,7 @@ mod tests {
         };
         check(&s, false);
         if let Some(Object { def: Def::AuxProj { align, .. }, .. }) = s.get_mut(a4) {
-            *align = Some(AuxAlign { line: seg, perp: true });
+            *align = Some(AuxAlign { line: seg, to: None, perp: true, flip: false });
         }
         // ось ⊥ A′B′ ⇒ П₄ ⊥ AB только если AB ∥ П₁; здесь проверяем лишь что ось повернулась
         let g = s.evaluate();
@@ -971,6 +1016,61 @@ mod tests {
         let o = ag.base_frame.st(ag.frame.o3);
         let dot = (w.0 - u.0) * (dir.0 - o.0) + (w.1 - u.1) * (dir.1 - o.1);
         assert!(dot.abs() < 1e-9);
+    }
+
+    #[test]
+    fn aux_axis_two_points_and_no_flip() {
+        let mut s = Scene::demo_aux();
+        let pts: Vec<Id> = s.objects.iter().filter(|o| matches!(o.def, Def::Point { .. })).map(|o| o.id).collect();
+        let a4 = s.objects.iter().find(|o| o.def.kind() == Kind::Aux).unwrap().id;
+        let (a, b) = (pts[0], pts[1]);
+        if let Some(Object { def: Def::AuxProj { align, .. }, .. }) = s.get_mut(a4) {
+            *align = Some(AuxAlign { line: a, to: Some(b), perp: false, flip: false });
+        }
+        let eu = |s: &Scene| {
+            let g = s.evaluate();
+            let Some(Geo::Aux(ag)) = g.get(&a4) else { panic!("П4") };
+            let (pa, pb) = (g[&a].as_point().unwrap(), g[&b].as_point().unwrap());
+            let f = ag.frame;
+            let len = {
+                let (u, w) = (f.epure_of(pa), f.epure_of(pb));
+                (u.0 - w.0).hypot(u.1 - w.1)
+            };
+            assert!((len - (pb - pa).len()).abs() < 1e-9, "натуральная величина");
+            ag.frame.eu
+        };
+        let e0 = eu(&s);
+        // поворачиваем AB на ~170° в плане: ось следует за прямой без скачков
+        let mut prev = e0;
+        let (pa0, pb0) = (s.evaluate()[&a].as_point().unwrap(), s.evaluate()[&b].as_point().unwrap());
+        let ang0 = (pb0.y - pa0.y).atan2(pb0.x - pa0.x);
+        for k in 1..=17 {
+            let ang = ang0 + (k as f64 * 10.0).to_radians();
+            let pa = pa0;
+            let r = 60.0;
+            if let Some(Object { def: Def::Point { p }, .. }) = s.get_mut(b) {
+                *p = V3::new(pa.x + r * ang.cos(), pa.y + r * ang.sin(), p.z);
+            }
+            let e = eu(&s);
+            assert!(e.dot(prev) > 0.5, "ось перескочила на шаге {k}");
+            prev = e;
+        }
+    }
+
+    #[test]
+    fn point_from_aux_projections() {
+        let s = Scene::demo_aux();
+        let g = s.evaluate();
+        let aux: Vec<Id> = s.objects.iter().filter(|o| o.def.kind() == Kind::Aux).map(|o| o.id).collect();
+        let Some(Geo::Aux(a4)) = g.get(&aux[0]) else { panic!() };
+        let Some(Geo::Aux(a5)) = g.get(&aux[1]) else { panic!() };
+        let p = V3::new(37.0, 21.0, 14.0);
+        for (f1, f2) in [(a4.base_frame, a4.frame), (a4.frame, a4.base_frame), (a5.base_frame, a5.frame), (a5.frame, a5.base_frame)] {
+            let q = point_from_projections(&f1, f1.epure_of(p), &f2, f2.epure_of(p));
+            assert!((q - p).len() < 1e-9, "{q:?}");
+        }
+        let (h, v) = (Frame::main(Proj::H), Frame::main(Proj::V));
+        assert!((point_from_projections(&v, v.epure_of(p), &h, h.epure_of(p)) - p).len() < 1e-9);
     }
 
     #[test]
