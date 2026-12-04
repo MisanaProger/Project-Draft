@@ -29,6 +29,17 @@ pub struct Settings {
     pub show_constraints: bool,
     /// Образующие линейчатых поверхностей.
     pub show_generators: bool,
+    /// Видимость на эпюре: плоские фигуры и поверхности непрозрачны, закрытое — штрихом.
+    pub show_visibility: bool,
+    /// Конкурирующие точки для двух выбранных прямых.
+    pub show_competing: bool,
+    /// Режим листа: чертёж на формате с рамкой и основной надписью, линии и
+    /// шрифт по ГОСТ, в масштабе листа.
+    pub sheet_mode: bool,
+    /// На листе — цвета объектов (иначе всё чёрным).
+    pub sheet_color: bool,
+    /// Все инструменты на панели по отдельности (иначе — группами со списком).
+    pub full_toolbar: bool,
     /// Тёмная тема.
     #[serde(default)]
     pub dark: bool,
@@ -49,6 +60,11 @@ impl Default for Settings {
             show_hidden: true,
             show_constraints: true,
             show_generators: true,
+            show_visibility: true,
+            show_competing: true,
+            sheet_mode: false,
+            sheet_color: false,
+            full_toolbar: false,
             dark: false,
             split: 0.5,
         }
@@ -76,6 +92,8 @@ pub fn work_box(geo: &HashMap<Id, Geo>) -> Aabb {
             }
             Geo::Plane(_, pts) => pts.iter().for_each(|p| add(*p)),
             Geo::Curve(pts, _) => pts.iter().for_each(|p| add(*p)),
+            Geo::Poly(pg) => pg.verts.iter().for_each(|p| add(*p)),
+            Geo::Curves(parts) => parts.iter().flat_map(|(pts, _)| pts).for_each(|p| add(*p)),
             Geo::Surface(sg) => sg.points().for_each(|p| add(*p)),
             _ => {}
         }
@@ -201,6 +219,8 @@ pub struct Overlay {
     pub hl_planes: Vec<(HlPlane, bool)>,
     /// Предпросмотр вращения: рамка плоскости вращения, центр, точка, угол (°).
     pub rot_preview: Vec<(crate::scene::Frame, crate::geom::V3, crate::geom::V3, f64)>,
+    /// Начало строящейся линии построения (точка эпюра).
+    pub ep_first: Option<(f64, f64)>,
 }
 
 /// Плоскость проекций, проекции на которую подсвечиваются.

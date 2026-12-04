@@ -150,6 +150,133 @@ pub enum Def {
     /// перпендикулярно плоскости проекций `plane`, на угол `angle` (в градусах,
     /// положительный — против часовой стрелки на эпюре).
     PointRot { p: Id, c: Id, plane: RotPlane, angle: f64 },
+    /// Способ совмещения: точка `p` плоскости `plane`, повёрнутая вместе с плоскостью
+    /// вокруг её следа на плоскости проекций `onto` (или, если задана точка `level`, —
+    /// вокруг линии уровня через неё: горизонтали, фронтали, профильной прямой) до
+    /// положения, параллельного `onto`. `flip` — поворот в другую сторону, `frac` — доля
+    /// поворота (1 — совмещённое положение), `back` — обратный поворот (из совмещённого
+    /// положения на плоскость).
+    PointAlign { p: Id, plane: Id, onto: Proj, level: Option<Id>, flip: bool, frac: f64, back: bool },
+
+    // ----- построения только на эпюре (в 3D не показываются)
+    /// Метод прямоугольного треугольника: на проекции отрезка `seg` в поле `field` —
+    /// катет-проекция, второй катет — разность расстояний концов до плоскости проекций,
+    /// гипотенуза — натуральная величина, угол против второго катета — наклон к плоскости.
+    TrueLen { seg: Id, field: RotPlane, flip: bool },
+    /// Линия построения на эпюре: концы — места на чертеже или проекции точек;
+    /// `ext` — продолжить в обе стороны (прямая).
+    EpLine { a: EpPt, b: EpPt, dashed: bool, ext: bool },
+    /// Натуральная величина сечения `sect` — совмещением его плоскости с плоскостью проекций.
+    SectionTrue {
+        sect: Id,
+        onto: Proj,
+        /// Повернуть в другую сторону от оси совмещения.
+        #[serde(default)]
+        flip: bool,
+    },
+
+    // ----- позиционные задачи с поверхностями
+    /// Сечение поверхности плоскостью.
+    SurfSection { surf: Id, plane: Id },
+    /// Линия пересечения двух поверхностей.
+    SurfInter { a: Id, b: Id },
+    /// Точка пересечения прямой с поверхностью: `index` — номер по ходу прямой (0 — вход).
+    PointLS { line: Id, surf: Id, index: usize },
+    /// Точка на поверхности по своей проекции на `proj` (координаты поля `uv`);
+    /// `back` — дальняя от наблюдателя из точек с этой проекцией (невидимая).
+    PointSurf { surf: Id, proj: Proj, uv: (f64, f64), back: bool },
+
+    // ----- многогранники и развёртки
+    /// Пирамида: основание (точки по контуру) и вершина.
+    Pyramid { base: Vec<Id>, apex: Id },
+    /// Призма: нижнее основание и вершина верхнего основания над первой точкой основания.
+    Prism { base: Vec<Id>, top: Id },
+    /// Развёртка тела (многогранник, цилиндр, конус); `at` — место на эпюре.
+    Unfold { solid: Id, at: [f64; 2] },
+}
+
+/// Конец линии построения на эпюре.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum EpPt {
+    /// Место на чертеже (единицы длины от O, ось y вниз).
+    Fixed([f64; 2]),
+    /// Проекция точки на плоскость проекций.
+    On(Id, RotPlane),
+}
+
+impl EpPt {
+    fn refs(self) -> Vec<Id> {
+        match self {
+            EpPt::Fixed(_) => vec![],
+            EpPt::On(p, RotPlane::Main(_)) => vec![p],
+            EpPt::On(p, RotPlane::Aux(a)) => vec![p, a],
+        }
+    }
+    /// Положение на эпюре.
+    pub fn resolve(self, g: &HashMap<Id, Geo>) -> Option<(f64, f64)> {
+        match self {
+            EpPt::Fixed(w) => Some((w[0], w[1])),
+            EpPt::On(p, f) => Some(f.frame(g)?.epure_of(g.get(&p)?.as_point()?)),
+        }
+    }
+}
+
+/// Построение прямоугольного треугольника (в координатах эпюра).
+#[derive(Clone, Copy, Debug)]
+pub struct TrueLenTri {
+    /// Проекции концов отрезка и вершина треугольника на перпендикуляре к проекции в `b`.
+    pub a: (f64, f64),
+    pub b: (f64, f64),
+    pub t: (f64, f64),
+    /// Натуральная величина, разность расстояний до плоскости, угол наклона (°).
+    pub len: f64,
+    pub delta: f64,
+    pub angle: f64,
+}
+
+/// Метод прямоугольного треугольника для отрезка AB в поле с рамкой `f`.
+pub fn true_len_tri(f: &Frame, a: V3, b: V3, flip: bool) -> TrueLenTri {
+    let (a2, b2) = (f.epure_of(a), f.epure_of(b));
+    let delta = (b - a).dot(f.n);
+    let (dx, dy) = (b2.0 - a2.0, b2.1 - a2.1);
+    let pl = dx.hypot(dy);
+    let dir = if pl > 1e-9 { (dx / pl, dy / pl) } else { (1.0, 0.0) };
+    let s = if flip { -1.0 } else { 1.0 };
+    let perp = (-dir.1 * s, dir.0 * s);
+    let t = (b2.0 + perp.0 * delta.abs(), b2.1 + perp.1 * delta.abs());
+    TrueLenTri { a: a2, b: b2, t, len: (b - a).len(), delta, angle: delta.abs().atan2(pl).to_degrees() }
+}
+
+/// Нормаль к плоскости проекций (координатная ось).
+pub fn proj_normal(pr: Proj) -> V3 {
+    match pr {
+        Proj::H => V3::Z,
+        Proj::V => V3::Y,
+        Proj::W => V3::X,
+    }
+}
+
+/// Ось и угол совмещения: плоскость `pl` поворачивается вокруг прямой её пересечения
+/// с плоскостью уровня (нормаль к `onto`, координата `h`) до положения, параллельного
+/// `onto`. Угол (рад) — наименьший по модулю, `flip` — в другую сторону.
+pub fn align_axis(pl: Plane3, onto: Proj, h: f64, flip: bool) -> Result<(Line3, f64), String> {
+    let e = proj_normal(onto);
+    let u = pl.n.cross(e);
+    if u.len() < 1e-9 {
+        return Err(format!("плоскость параллельна {} — она уже в натуральную величину", onto.name()));
+    }
+    let c = pl.n.dot(e);
+    let det = 1.0 - c * c;
+    let p0 = pl.n * ((pl.d - c * h) / det) + e * ((h - c * pl.d) / det);
+    // поворот вокруг k = u/|u| переводит n в e на угол θ ∈ (0, π), в −e — на θ − π
+    let th = u.len().atan2(c);
+    let small = if th <= std::f64::consts::FRAC_PI_2 { th } else { th - std::f64::consts::PI };
+    let ang = if flip {
+        if small > 0.0 { small - std::f64::consts::PI } else { small + std::f64::consts::PI }
+    } else {
+        small
+    };
+    Ok((Line3 { p: p0, d: u.normalized() }, ang))
 }
 
 /// Плоскость проекций, перпендикулярно которой направлена ось вращения.
@@ -237,12 +364,20 @@ pub enum Kind {
     Surface,
     /// Дополнительная плоскость проекций.
     Aux,
+    /// Построение только на эпюре (в 3D не показывается).
+    Epure,
 }
 
 impl Def {
     pub fn kind(&self) -> Kind {
         match self {
-            Def::Point { .. } | Def::PointLL { .. } | Def::PointLP { .. } | Def::PointRot { .. } => Kind::Point,
+            Def::Point { .. }
+            | Def::PointLL { .. }
+            | Def::PointLP { .. }
+            | Def::PointRot { .. }
+            | Def::PointAlign { .. }
+            | Def::PointLS { .. }
+            | Def::PointSurf { .. } => Kind::Point,
             Def::Segment { .. } | Def::Line { .. } | Def::LinePP { .. } => Kind::Linear,
             Def::Circle { .. }
             | Def::Circle3P { .. }
@@ -251,7 +386,9 @@ impl Def {
             | Def::CurveEq { .. }
             | Def::CircleCPP { .. }
             | Def::Arc3P { .. }
-            | Def::ArcC { .. } => Kind::Curve,
+            | Def::ArcC { .. }
+            | Def::SurfSection { .. }
+            | Def::SurfInter { .. } => Kind::Curve,
             Def::SurfCyl { .. }
             | Def::SurfCone { .. }
             | Def::SurfRuled { .. }
@@ -261,8 +398,11 @@ impl Def {
             | Def::Ellipsoid { .. }
             | Def::SurfLoft { .. }
             | Def::SurfSweep { .. }
-            | Def::Torus { .. } => Kind::Surface,
+            | Def::Torus { .. }
+            | Def::Pyramid { .. }
+            | Def::Prism { .. } => Kind::Surface,
             Def::AuxProj { .. } => Kind::Aux,
+            Def::TrueLen { .. } | Def::EpLine { .. } | Def::SectionTrue { .. } | Def::Unfold { .. } => Kind::Epure,
             _ => Kind::Plane,
         }
     }
@@ -284,6 +424,12 @@ impl Def {
             Def::SurfRev { axis, genr } => vec![axis, genr],
             Def::AuxProj { parent, align, .. } => parent.into_iter().chain(align.map(|a| a.refs()).unwrap_or_default()).collect(),
             Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
+            Def::PointAlign { p, plane, level, .. } => [p, plane].into_iter().chain(level).collect(),
+            Def::TrueLen { seg, field, .. } => match field {
+                RotPlane::Aux(a) => vec![seg, a],
+                RotPlane::Main(_) => vec![seg],
+            },
+            Def::EpLine { a, b, .. } => a.refs().into_iter().chain(b.refs()).collect(),
             Def::PointRot { p, c, plane, .. } => match plane {
                 RotPlane::Aux(a) => vec![p, c, a],
                 RotPlane::Main(_) => vec![p, c],
@@ -294,6 +440,14 @@ impl Def {
             | Def::LinePP { a, b }
             | Def::PlaneLL { a, b } => vec![a, b],
             Def::PointLP { line, plane } => vec![line, plane],
+            Def::SectionTrue { sect, .. } => vec![sect],
+            Def::Pyramid { ref base, apex } => base.iter().copied().chain([apex]).collect(),
+            Def::Prism { ref base, top } => base.iter().copied().chain([top]).collect(),
+            Def::Unfold { solid, .. } => vec![solid],
+            Def::SurfSection { surf, plane } => vec![surf, plane],
+            Def::SurfInter { a, b } => vec![a, b],
+            Def::PointLS { line, surf, .. } => vec![line, surf],
+            Def::PointSurf { surf, .. } => vec![surf],
             Def::Plane3P { a, b, c } => vec![a, b, c],
             Def::PlanePL { p, line } | Def::PlanePerp { p, line } => vec![p, line],
             Def::PlaneProj { line, .. } => vec![line],
@@ -309,6 +463,9 @@ pub struct Object {
     pub def: Def,
     pub color: [u8; 3],
     pub visible: bool,
+    /// Не показывать в 3D (только на эпюре).
+    #[serde(default)]
+    pub hide3d: bool,
 }
 
 /// Вычисленная геометрия объекта.
@@ -321,8 +478,16 @@ pub enum Geo {
     Plane(Plane3, Vec<V3>),
     /// Кривая: ломаная (плотная дискретизация) и признак замкнутости.
     Curve(Vec<V3>, bool),
+    /// Несколько ломаных (сечение, линия пересечения могут состоять из нескольких частей).
+    Curves(Vec<(Vec<V3>, bool)>),
     Surface(Box<SurfGeo>),
+    /// Многогранник.
+    Poly(Box<sf::PolyGeo>),
+    /// Развёртка на эпюре.
+    Sheet(Box<crate::unfold::Sheet>),
     Aux(Box<AuxGeo>),
+    /// Построение только на эпюре: отрезки в координатах эпюра, штриховые ли.
+    Flat(Vec<((f64, f64), (f64, f64))>, bool),
     Invalid(String),
 }
 
@@ -496,6 +661,21 @@ impl Geo {
         match self {
             Geo::Segment(a, b) => Some((vec![*a, *b], false)),
             Geo::Curve(p, c) => Some((p.clone(), *c)),
+            // самая длинная часть
+            Geo::Curves(v) => v
+                .iter()
+                .max_by(|a, b| {
+                    crate::sections::poly_len(&a.0, a.1).total_cmp(&crate::sections::poly_len(&b.0, b.1))
+                })
+                .cloned(),
+            _ => None,
+        }
+    }
+    /// Части линии: кривая — одна, сечение — несколько.
+    pub fn parts(&self) -> Option<Vec<(&[V3], bool)>> {
+        match self {
+            Geo::Curve(p, c) => Some(vec![(p.as_slice(), *c)]),
+            Geo::Curves(v) => Some(v.iter().map(|(p, c)| (p.as_slice(), *c)).collect()),
             _ => None,
         }
     }
@@ -514,6 +694,9 @@ pub struct Scene {
     pub next_id: Id,
     #[serde(default)]
     pub constraints: Vec<Constraint>,
+    /// Лист чертежа: формат, масштаб, основная надпись.
+    #[serde(default)]
+    pub sheet: crate::gost::SheetDoc,
 }
 
 const PALETTE: [[u8; 3]; 8] = [
@@ -577,6 +760,7 @@ impl Scene {
                 .map(|s| s.to_string())
                 .collect(),
             Kind::Aux => ["π₄", "π₅", "π₆", "π₇", "π₈"].iter().map(|s| s.to_string()).collect(),
+            Kind::Epure => (1..=9).map(|i| format!("c{}", crate::view2d::subscript(i))).collect(),
             Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"]
                 .iter()
                 .map(|s| s.to_string())
@@ -612,6 +796,7 @@ impl Scene {
             def,
             color,
             visible: true,
+            hide3d: false,
         });
         id
     }
@@ -687,6 +872,53 @@ impl Scene {
         match *def {
             Def::Point { p } => format!("({}; {}; {})", fmt(p.x), fmt(p.y), fmt(p.z)),
             Def::PointLL { a, b } => format!("{} ∩ {}", n(a), n(b)),
+            Def::TrueLen { seg, field, .. } => format!(
+                "натуральная величина {} методом прямоугольного треугольника на {}",
+                n(seg),
+                match field {
+                    RotPlane::Main(pr) => pr.name().to_string(),
+                    RotPlane::Aux(a) => n(a),
+                }
+            ),
+            Def::EpLine { a, b, dashed, ext } => {
+                let e = |p: EpPt| match p {
+                    EpPt::Fixed(w) => format!("({}; {})", fmt(w[0]), fmt(w[1])),
+                    EpPt::On(id, RotPlane::Main(pr)) => format!("{}{}", n(id), match pr {
+                        Proj::H => "′",
+                        Proj::V => "″",
+                        Proj::W => "‴",
+                    }),
+                    EpPt::On(id, RotPlane::Aux(a)) => format!("{} на {}", n(id), n(a)),
+                };
+                format!(
+                    "{}{} на эпюре: {} – {}",
+                    if ext { "прямая" } else { "линия" },
+                    if dashed { " (штриховая)" } else { "" },
+                    e(a),
+                    e(b)
+                )
+            }
+            Def::PointAlign { p, plane, onto, level, flip, frac, back } => format!(
+                "{} {} {} (плоскость {}, ось — {}){}{}",
+                n(p),
+                if back { "возвращена из совмещения с" } else { "совмещена с" },
+                onto.name(),
+                n(plane),
+                match level {
+                    Some(k) => format!(
+                        "{} через {}",
+                        match onto {
+                            Proj::H => "горизонталь",
+                            Proj::V => "фронталь",
+                            Proj::W => "профильная прямая",
+                        },
+                        n(k)
+                    ),
+                    None => "след".into(),
+                },
+                if flip { ", в другую сторону" } else { "" },
+                if frac < 1.0 { format!(", поворот на {}%", fmt(frac * 100.0)) } else { String::new() }
+            ),
             Def::PointRot { p, c, plane, angle } => format!(
                 "{} повёрнута вокруг {} ⊥ {} на {}°",
                 n(p),
@@ -698,6 +930,34 @@ impl Scene {
                 fmt(angle)
             ),
             Def::PointLP { line, plane } => format!("{} ∩ {}", n(line), n(plane)),
+            Def::SectionTrue { sect, onto, .. } => format!("натуральная величина сечения {} (совмещение с {})", n(sect), onto.name()),
+            Def::SurfSection { surf, plane } => format!("сечение {} плоскостью {}", n(surf), n(plane)),
+            Def::Pyramid { ref base, apex } => {
+                format!("пирамида {}{}", base.iter().map(|i| n(*i)).collect::<String>(), n(apex))
+            }
+            Def::Prism { ref base, top } => {
+                format!("призма {}, боковое ребро {}{}", base.iter().map(|i| n(*i)).collect::<String>(), n(base[0]), n(top))
+            }
+            Def::Unfold { solid, .. } => format!("развёртка {}", n(solid)),
+            Def::SurfInter { a, b } => format!("линия пересечения {} ∩ {}", n(a), n(b)),
+            Def::PointLS { line, surf, index } => format!(
+                "{} ∩ {} — {} точка",
+                n(line),
+                n(surf),
+                match index {
+                    0 => "1-я (вход)".to_string(),
+                    1 => "2-я".to_string(),
+                    i => format!("{}-я", i + 1),
+                }
+            ),
+            Def::PointSurf { surf, proj, uv, back } => format!(
+                "точка на {} по проекции на {} ({}; {}){}",
+                n(surf),
+                proj.name(),
+                fmt(uv.0),
+                fmt(uv.1),
+                if back { ", невидимая" } else { "" }
+            ),
             Def::Segment { a, b } => format!("отрезок [{}{}]", n(a), n(b)),
             Def::Line { a, b } => format!("прямая ({}{})", n(a), n(b)),
             Def::LinePP { a, b } => format!("{} ∩ {}", n(a), n(b)),
@@ -836,6 +1096,134 @@ impl Scene {
 impl Scene {
     /// Пример: поверхность по трём сечениям, кинематическая поверхность по двум
     /// направляющим, эллипсоид и дуги.
+    /// Поставить развёртку `id` под чертежом (ниже поля π₁ и других развёрток), левее всего.
+    pub fn place_unfold(&mut self, id: Id) -> Result<(), String> {
+        let g = self.evaluate();
+        let sheet_box = |sh: &crate::unfold::Sheet| {
+            sh.outline.iter().flat_map(|(a, b)| [*a, *b]).fold(
+                (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+                |(x0, y0, x1, y1), p| (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1)),
+            )
+        };
+        let sh = match g.get(&id) {
+            Some(Geo::Sheet(sh)) => sh,
+            Some(Geo::Invalid(e)) => return Err(e.clone()),
+            _ => return Err("не развёртка".into()),
+        };
+        let mut lo_u = f64::MAX;
+        let mut hi_v: f64 = 0.0;
+        for (oid, x) in &g {
+            if *oid == id {
+                continue;
+            }
+            let mut pts = Vec::new();
+            match x {
+                Geo::Sheet(o) => hi_v = hi_v.max(sheet_box(o).3),
+                Geo::Point(p) => pts.push(*p),
+                Geo::Segment(a, b) => pts.extend([*a, *b]),
+                Geo::Curve(p, _) | Geo::Plane(_, p) => pts.extend(p.iter().copied()),
+                Geo::Poly(pg) => pts.extend(pg.verts.iter().copied()),
+                Geo::Surface(sg) => pts.extend(sg.points()),
+                _ => {}
+            }
+            for p in pts {
+                // поле π₁: x — влево, y — вниз
+                lo_u = lo_u.min(-p.x);
+                hi_v = hi_v.max(p.y);
+            }
+        }
+        if lo_u == f64::MAX {
+            lo_u = -100.0;
+        }
+        let b = sheet_box(sh);
+        if let Some(Object { def: Def::Unfold { at, .. }, .. }) = self.get_mut(id) {
+            *at = [at[0] + lo_u - b.0, at[1] + hi_v + 25.0 - b.1];
+        }
+        Ok(())
+    }
+
+    /// Многогранники: пирамида с сечением фронтально-проецирующей плоскостью и прямой,
+    /// наклонная призма; развёртки с перенесёнными линиями.
+    pub fn demo_poly() -> Scene {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(135.0, 15.0, 0.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(75.0, 8.0, 0.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(100.0, 62.0, 0.0) });
+        let sp = s.add("S".into(), Def::Point { p: V3::new(108.0, 32.0, 62.0) });
+        let pyr = s.add("Φ".into(), Def::Pyramid { base: vec![a, b, c], apex: sp });
+        let p1 = s.add("1".into(), Def::Point { p: V3::new(150.0, 35.0, 12.0) });
+        let p2 = s.add("2".into(), Def::Point { p: V3::new(60.0, 35.0, 40.0) });
+        let t = s.add("t".into(), Def::Segment { a: p1, b: p2 });
+        if let Some(o) = s.get_mut(t) {
+            o.visible = false;
+        }
+        let pl = s.add("α".into(), Def::PlaneProj { kind: ProjKind::Frontal, line: t });
+        s.add("m".into(), Def::SurfSection { surf: pyr, plane: pl });
+        let d = s.add("D".into(), Def::Point { p: V3::new(150.0, 50.0, 8.0) });
+        let e = s.add("E".into(), Def::Point { p: V3::new(70.0, 20.0, 30.0) });
+        let de = s.add("d".into(), Def::Segment { a: d, b: e });
+        s.add("K".into(), Def::PointLS { line: de, surf: pyr, index: 0 });
+        s.add("L".into(), Def::PointLS { line: de, surf: pyr, index: 1 });
+        let f = s.add("F".into(), Def::Point { p: V3::new(45.0, 15.0, 0.0) });
+        let g = s.add("G".into(), Def::Point { p: V3::new(10.0, 22.0, 0.0) });
+        let h = s.add("H".into(), Def::Point { p: V3::new(18.0, 55.0, 0.0) });
+        let k = s.add("M".into(), Def::Point { p: V3::new(48.0, 52.0, 0.0) });
+        let f1 = s.add("F₁".into(), Def::Point { p: V3::new(30.0, 20.0, 50.0) });
+        let pr = s.add("Ψ".into(), Def::Prism { base: vec![f, g, h, k], top: f1 });
+        if let Some(o) = s.get_mut(pr) {
+            o.color = [38, 139, 210];
+        }
+        for solid in [pyr, pr] {
+            let name = format!("{}₀", s.get(solid).map(|o| o.name.clone()).unwrap_or_default());
+            let color = s.get(solid).map(|o| o.color).unwrap_or([0; 3]);
+            let id = s.add(name, Def::Unfold { solid, at: [0.0, 0.0] });
+            if let Some(o) = s.get_mut(id) {
+                o.color = color;
+            }
+            let _ = s.place_unfold(id);
+        }
+        s
+    }
+
+    /// Позиционные задачи: сечение конуса плоскостью (с натуральной величиной),
+    /// прямая ∩ конус, точка на конусе, линия пересечения сферы и цилиндра.
+    pub fn demo_sections() -> Scene {
+        let mut s = Scene::default();
+        let n = s.add("N".into(), Def::Point { p: V3::new(100.0, 45.0, 0.0) });
+        let k1 = s.add("k₁".into(), Def::Circle { c: n, axis: Axis::Z, r: 25.0 });
+        let sp = s.add("S".into(), Def::Point { p: V3::new(100.0, 45.0, 60.0) });
+        let cone = s.add("Λ".into(), Def::SurfCone { dir: k1, apex: sp });
+        // фронтально-проецирующая плоскость, заданная следами
+        let a = s.add("A".into(), Def::Point { p: V3::new(145.0, 45.0, 16.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(60.0, 45.0, 44.0) });
+        let ab = s.add("a".into(), Def::Segment { a, b });
+        if let Some(o) = s.get_mut(ab) {
+            o.visible = false;
+        }
+        let pl = s.add("α".into(), Def::PlaneProj { kind: ProjKind::Frontal, line: ab });
+        let sec = s.add("m".into(), Def::SurfSection { surf: cone, plane: pl });
+        let t = s.add("m₀".into(), Def::SectionTrue { sect: sec, onto: Proj::H, flip: true });
+        if let Some(o) = s.get_mut(t) {
+            o.color = [214, 120, 30];
+        }
+        let d = s.add("D".into(), Def::Point { p: V3::new(150.0, 25.0, 8.0) });
+        let e = s.add("E".into(), Def::Point { p: V3::new(55.0, 70.0, 36.0) });
+        let de = s.add("d".into(), Def::Segment { a: d, b: e });
+        s.add("K".into(), Def::PointLS { line: de, surf: cone, index: 0 });
+        s.add("L".into(), Def::PointLS { line: de, surf: cone, index: 1 });
+        s.add("M".into(), Def::PointSurf { surf: cone, proj: Proj::H, uv: (108.0, 36.0), back: false });
+        let o = s.add("O₁".into(), Def::Point { p: V3::new(370.0, 40.0, 30.0) });
+        let sph = s.add("Σ".into(), Def::Sphere { c: o, r: 24.0 });
+        let q = s.add("Q".into(), Def::Point { p: V3::new(357.0, 40.0, 0.0) });
+        let k2 = s.add("k₂".into(), Def::Circle { c: q, axis: Axis::Z, r: 13.0 });
+        let g1 = s.add("G".into(), Def::Point { p: V3::new(395.0, 75.0, 0.0) });
+        let g2 = s.add("H".into(), Def::Point { p: V3::new(395.0, 75.0, 62.0) });
+        let g = s.add("g".into(), Def::Segment { a: g1, b: g2 });
+        let cyl = s.add("Φ".into(), Def::SurfCyl { dir: k2, genr: g, bound: None });
+        s.add("l".into(), Def::SurfInter { a: sph, b: cyl });
+        s
+    }
+
     pub fn demo_loft() -> Scene {
         let mut s = Scene::default();
         // по сечениям: окружность, эллипс (дугами не задать — окружность через 3 точки), окружность
@@ -974,12 +1362,207 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
             .ok_or_else(|| Invalid(format!("плоскость {} не определена", name(id))))
     };
 
+    let surf = |id: Id| -> Result<Vec<crate::sections::Tri>, Geo> {
+        g.get(&id)
+            .and_then(crate::sections::solid_tris)
+            .ok_or_else(|| Invalid(format!("поверхность {} не определена", name(id))))
+    };
+
     let r: Result<Geo, Geo> = (|| {
         Ok(match *def {
+            Def::Pyramid { ref base, apex } | Def::Prism { ref base, top: apex } => {
+                if base.len() < 3 {
+                    return Err(Invalid("в основании нужно хотя бы три точки".into()));
+                }
+                let b: Vec<V3> = base.iter().map(|i| point(*i)).collect::<Result<_, _>>()?;
+                let a = point(apex)?;
+                let Some(pl) = Plane3::from_points(b[0], b[1], b[2]) else {
+                    return Err(Invalid("точки основания на одной прямой".into()));
+                };
+                if b.iter().any(|p| pl.signed_dist(*p).abs() > 1e-6 * (1.0 + p.len())) {
+                    return Err(Invalid("точки основания не лежат в одной плоскости".into()));
+                }
+                let pyr = matches!(def, Def::Pyramid { .. });
+                let h = if pyr { pl.signed_dist(a) } else { (a - b[0]).dot(pl.n) };
+                if h.abs() < 1e-9 {
+                    return Err(Invalid(if pyr {
+                        "вершина лежит в плоскости основания".into()
+                    } else {
+                        "боковое ребро лежит в плоскости основания".into()
+                    }));
+                }
+                Geo::Poly(Box::new(if pyr { sf::pyramid(&b, a) } else { sf::prism(&b, a) }))
+            }
+            Def::Unfold { solid, at } => {
+                let strip = match (g.get(&solid), scene.get(solid).map(|o| &o.def)) {
+                    (Some(Geo::Poly(pg)), Some(d)) => {
+                        let nm = |i: Id| name(i);
+                        let names = match d {
+                            Def::Pyramid { base, apex } => {
+                                Some((base.iter().map(|i| nm(*i)).collect(), vec![nm(*apex); base.len()]))
+                            }
+                            Def::Prism { base, top } => Some((
+                                base.iter().map(|i| nm(*i)).collect(),
+                                base.iter()
+                                    .enumerate()
+                                    .map(|(k, i)| if k == 0 { nm(*top) } else { format!("{}₁", nm(*i)) })
+                                    .collect(),
+                            )),
+                            _ => None,
+                        };
+                        crate::unfold::Strip {
+                            bot: pg.bot.iter().map(|i| pg.verts[*i]).collect(),
+                            top: pg.top.iter().map(|i| pg.verts[*i]).collect(),
+                            closed: true,
+                            cap_bot: true,
+                            cap_top: pg.prism,
+                            folds: true,
+                            names: names.map(|(b, t): (Vec<String>, Vec<String>)| {
+                                (b.into_iter().map(|x| x + "⁰").collect(), t.into_iter().map(|x| x + "⁰").collect())
+                            }),
+                        }
+                    }
+                    (Some(Geo::Surface(sg)), Some(Def::SurfCyl { .. } | Def::SurfCone { .. })) => {
+                        let nv = sg.nv();
+                        let bot: Vec<V3> = sg.grid.iter().map(|c| c[0]).collect();
+                        let top: Vec<V3> = sg.grid.iter().map(|c| c[nv - 1]).collect();
+                        let planar = |r: &[V3]| {
+                            let n = r.len();
+                            let c = r.iter().fold(V3::ZERO, |s, p| s + *p) / n as f64;
+                            let nrm = (0..n).fold(V3::ZERO, |s, k| s + (r[k] - c).cross(r[(k + 1) % n] - c));
+                            let Some(pl) = Plane3::from_point_normal(c, nrm) else { return false };
+                            r.iter().all(|p| pl.signed_dist(*p).abs() < 1e-6 * (1.0 + p.len()))
+                        };
+                        let degenerate = |r: &[V3]| r.iter().all(|p| (*p - r[0]).len() < 1e-9);
+                        crate::unfold::Strip {
+                            cap_bot: sg.closed_u && !degenerate(&bot) && planar(&bot),
+                            cap_top: sg.closed_u && !degenerate(&top) && planar(&top),
+                            bot,
+                            top,
+                            closed: sg.closed_u,
+                            folds: false,
+                            names: None,
+                        }
+                    }
+                    (Some(Geo::Surface(_)), _) => {
+                        return Err(Invalid("развёртываются многогранники, цилиндр и конус".into()));
+                    }
+                    _ => return Err(Invalid(format!("тело {} не определено", name(solid)))),
+                };
+                match crate::unfold::unfold(&strip) {
+                    Ok(mut sh) => {
+                        sh.shift((at[0], at[1]));
+                        Geo::Sheet(Box::new(sh))
+                    }
+                    Err(e) => Invalid(e),
+                }
+            }
+            Def::SurfSection { surf: s, plane: p } => {
+                let r = crate::sections::slice(&surf(s)?, plane(p)?);
+                if r.is_empty() {
+                    return Err(Invalid("плоскость не пересекает поверхность".into()));
+                }
+                Geo::Curves(r)
+            }
+            Def::SurfInter { a, b } => {
+                let r = crate::sections::mesh_mesh(&surf(a)?, &surf(b)?);
+                if r.is_empty() {
+                    return Err(Invalid("поверхности не пересекаются".into()));
+                }
+                Geo::Curves(r)
+            }
+            Def::PointLS { line: l, surf: s, index } => {
+                let (p, d, seg) = match g.get(&l) {
+                    Some(Geo::Segment(a, b)) => (*a, *b - *a, true),
+                    _ => {
+                        let ln = line(l)?;
+                        (ln.p, ln.d, false)
+                    }
+                };
+                let mut ts = crate::sections::line_hits(&surf(s)?, p, d);
+                if seg {
+                    ts.retain(|t| (-1e-9..=1.0 + 1e-9).contains(t));
+                }
+                match ts.get(index) {
+                    Some(t) => Geo::Point(p + d * *t),
+                    None if ts.is_empty() => Invalid(format!("{} не пересекает {}", name(l), name(s))),
+                    None => Invalid(format!("точек пересечения только {}", ts.len())),
+                }
+            }
+            Def::PointSurf { surf: s, proj, uv, back } => {
+                let f = Frame::main(proj);
+                let p0 = f.o3 + f.eu * uv.0 + f.ev * uv.1;
+                let ts = crate::sections::line_hits(&surf(s)?, p0, f.n);
+                // ближняя к наблюдателю — с наибольшей глубиной
+                match if back { ts.first() } else { ts.last() } {
+                    Some(t) => Geo::Point(p0 + f.n * *t),
+                    None => Invalid(format!("проекция точки вне проекции поверхности {}", name(s))),
+                }
+            }
+            Def::SectionTrue { sect, onto, flip } => {
+                let parts = g
+                    .get(&sect)
+                    .and_then(|x| x.parts())
+                    .ok_or_else(|| Invalid(format!("сечение {} не определено", name(sect))))?;
+                let pl = match scene.get(sect).map(|o| &o.def) {
+                    Some(Def::SurfSection { plane: p, .. }) => plane(*p)?,
+                    _ => return Err(Invalid(format!("{} — не сечение плоскостью", name(sect)))),
+                };
+                let f = Frame::main(onto);
+                let rot: Box<dyn Fn(V3) -> V3> = match align_axis(pl, onto, 0.0, flip) {
+                    Ok((axis, ang)) => Box::new(move |p| sf::rotate(p, axis, ang)),
+                    // плоскость уровня — сечение уже в натуральную величину
+                    Err(_) => Box::new(|p| p),
+                };
+                let mut segs = Vec::new();
+                for (pts, closed) in parts {
+                    let q: Vec<(f64, f64)> = pts.iter().map(|p| f.epure_of(rot(*p))).collect();
+                    segs.extend(q.windows(2).map(|w| (w[0], w[1])));
+                    if closed && q.len() > 2 {
+                        segs.push((q[q.len() - 1], q[0]));
+                    }
+                }
+                Geo::Flat(segs, false)
+            }
             Def::Point { p } => Geo::Point(p),
             Def::PointRot { p, c, plane, angle } => {
                 let f = plane.frame(g).ok_or_else(|| Invalid("плоскость вращения не определена".into()))?;
                 Geo::Point(rotate_point(&f, point(c)?, point(p)?, angle))
+            }
+            Def::TrueLen { seg, field, flip } => {
+                let (a, b) = match g.get(&seg) {
+                    Some(Geo::Segment(a, b)) => (*a, *b),
+                    _ => return Err(Invalid(format!("{} — не отрезок", name(seg)))),
+                };
+                let f = field.frame(g).ok_or_else(|| Invalid("плоскость проекций не определена".into()))?;
+                let t = true_len_tri(&f, a, b, flip);
+                Geo::Flat(vec![(t.a, t.b), (t.b, t.t), (t.a, t.t)], false)
+            }
+            Def::EpLine { a, b, dashed, ext } => {
+                let (Some(pa), Some(pb)) = (a.resolve(g), b.resolve(g)) else {
+                    return Err(Invalid("конец линии не определён".into()));
+                };
+                let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+                let l = dx.hypot(dy);
+                if ext && l > 1e-9 {
+                    let k = 5000.0 / l;
+                    Geo::Flat(vec![((pa.0 - dx * k, pa.1 - dy * k), (pb.0 + dx * k, pb.1 + dy * k))], dashed)
+                } else {
+                    Geo::Flat(vec![(pa, pb)], dashed)
+                }
+            }
+            Def::PointAlign { p, plane: pl, onto, level, flip, frac, back } => {
+                let h = match level {
+                    Some(k) => point(k)?.dot(proj_normal(onto)),
+                    None => 0.0,
+                };
+                match align_axis(plane(pl)?, onto, h, flip) {
+                    Ok((axis, ang)) => {
+                        let a = if back { -ang } else { ang } * frac;
+                        Geo::Point(sf::rotate(point(p)?, axis, a))
+                    }
+                    Err(e) => Invalid(e),
+                }
             }
             Def::PointLL { a, b } => {
                 match intersect_lines(line(a)?, line(b)?, tol.max(1e-6)) {
@@ -1472,8 +2055,109 @@ mod tests {
     }
 
     #[test]
+    fn sections_demo_geometry() {
+        let s = Scene::demo_sections();
+        let g = s.evaluate();
+        let id = |n: &str| s.objects.iter().find(|o| o.name == n).unwrap().id;
+        let pt = |n: &str| g[&id(n)].as_point().unwrap();
+        // конус: x² + y² = (25(1 − z/60))² относительно оси
+        let on_cone = |p: V3| ((p.x - 100.0).hypot(p.y - 45.0) - 25.0 * (1.0 - p.z / 60.0)).abs();
+        // сечение лежит в плоскости α и на конусе
+        let pl = g[&id("α")].as_plane().unwrap();
+        let Geo::Curves(parts) = &g[&id("m")] else { panic!() };
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].1, "сечение конуса — замкнутая кривая");
+        for p in &parts[0].0 {
+            assert!(pl.signed_dist(*p).abs() < 1e-6);
+            assert!(on_cone(*p) < 0.5, "{p:?}");
+        }
+        // натуральная величина: длины сохраняются
+        let len = crate::sections::poly_len(&parts[0].0, true);
+        let Geo::Flat(segs, _) = &g[&id("m₀")] else { panic!() };
+        let flat: f64 = segs.iter().map(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1)).sum();
+        assert!((len - flat).abs() < 1e-6 * len, "{len} {flat}");
+        // точки входа и выхода — на отрезке и на конусе, по порядку от D
+        let (d, e) = (pt("D"), pt("E"));
+        let (k, l) = (pt("K"), pt("L"));
+        for p in [k, l] {
+            assert!(on_cone(p) < 0.3, "{p:?}");
+            assert!(((p - d).cross(e - d)).len() < 1e-6 * (e - d).len());
+        }
+        assert!((k - d).len() < (l - d).len());
+        // точка на конусе: горизонтальная проекция задана, видимая — сверху (z больше)
+        let m = pt("M");
+        assert!((m.x - 108.0).abs() < 1e-9 && (m.y - 36.0).abs() < 1e-9);
+        assert!(on_cone(m) < 0.3 && m.z > 0.0);
+        // линия пересечения сферы и цилиндра — на обеих поверхностях
+        let Geo::Curves(l) = &g[&id("l")] else { panic!() };
+        for p in l.iter().flat_map(|c| c.0.iter()) {
+            assert!(((*p - V3::new(370.0, 40.0, 30.0)).len() - 24.0).abs() < 0.6, "{p:?}");
+            assert!(((p.x - 357.0).hypot(p.y - 40.0) - 13.0).abs() < 0.3, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn unfold_cone_cylinder_sphere() {
+        let mut s = Scene::demo_sections();
+        let id = |s: &Scene, n: &str| s.objects.iter().find(|o| o.name == n).unwrap().id;
+        let (cone, cyl, sph) = (id(&s, "Λ"), id(&s, "Φ"), id(&s, "Σ"));
+        let uc = s.add("Λ₀".into(), Def::Unfold { solid: cone, at: [0.0, 0.0] });
+        let uy = s.add("Φ₀".into(), Def::Unfold { solid: cyl, at: [0.0, 0.0] });
+        let us = s.add("Σ₀".into(), Def::Unfold { solid: sph, at: [0.0, 0.0] });
+        let g = s.evaluate();
+        // конус R = 25, h = 60: боковая πRl + основание πR²
+        let l = (25.0f64 * 25.0 + 60.0 * 60.0).sqrt();
+        let Geo::Sheet(sc) = &g[&uc] else { panic!() };
+        let want = std::f64::consts::PI * 25.0 * (l + 25.0);
+        assert!((sc.area() - want).abs() < 0.01 * want, "{} {want}", sc.area());
+        // цилиндр r = 13, h = 62: 2πrh + 2πr²
+        let Geo::Sheet(sy) = &g[&uy] else { panic!() };
+        let want = std::f64::consts::TAU * 13.0 * (62.0 + 13.0);
+        assert!((sy.area() - want).abs() < 0.01 * want, "{} {want}", sy.area());
+        assert!(matches!(&g[&us], Geo::Invalid(e) if e.contains("развёртываются")));
+        // точки K, L на конусе переносятся на развёртку
+        let k = g[&id(&s, "K")].as_point().unwrap();
+        assert!(sc.map_point(k).unwrap().1 < 1e-6);
+    }
+
+    #[test]
+    fn poly_demo_section_on_development() {
+        let s = Scene::demo_poly();
+        let g = s.evaluate();
+        let id = |n: &str| s.objects.iter().find(|o| o.name == n).unwrap().id;
+        let Geo::Curves(parts) = &g[&id("m")] else { panic!() };
+        let Geo::Sheet(sh) = &g[&id("Φ₀")] else { panic!() };
+        let (p, c) = &parts[0];
+        let l3 = crate::sections::poly_len(p, *c);
+        let l2: f64 = sh
+            .map_polyline(p, *c)
+            .iter()
+            .flat_map(|l| l.windows(2).map(|w| (w[0].0 - w[1].0).hypot(w[0].1 - w[1].1)))
+            .sum();
+        assert!((l2 - l3).abs() < 1e-6 * l3, "{l2} {l3}");
+    }
+
+    #[test]
+    fn point_on_surface_front_and_back() {
+        let mut s = Scene::default();
+        let c = s.add("O".into(), Def::Point { p: V3::new(0.0, 0.0, 30.0) });
+        let sph = s.add("Σ".into(), Def::Sphere { c, r: 20.0 });
+        let a = s.add("A".into(), Def::PointSurf { surf: sph, proj: Proj::H, uv: (5.0, 3.0), back: false });
+        let b = s.add("B".into(), Def::PointSurf { surf: sph, proj: Proj::H, uv: (5.0, 3.0), back: true });
+        let f = s.add("F".into(), Def::PointSurf { surf: sph, proj: Proj::V, uv: (0.0, 30.0), back: false });
+        let out = s.add("X".into(), Def::PointSurf { surf: sph, proj: Proj::H, uv: (50.0, 0.0), back: false });
+        let g = s.evaluate();
+        let (pa, pb, pf) = (g[&a].as_point().unwrap(), g[&b].as_point().unwrap(), g[&f].as_point().unwrap());
+        let dz = (400.0f64 - 34.0).sqrt();
+        assert!((pa.z - (30.0 + dz)).abs() < 0.3 && (pb.z - (30.0 - dz)).abs() < 0.3, "{pa:?} {pb:?}");
+        // на π₂ ближняя к наблюдателю — с большим y
+        assert!((pf.y - 20.0).abs() < 0.3, "{pf:?}");
+        assert!(matches!(g[&out], Geo::Invalid(_)));
+    }
+
+    #[test]
     fn demo_surfaces_valid() {
-        for s in [Scene::demo_surfaces(), Scene::demo_loft()] {
+        for s in [Scene::demo_surfaces(), Scene::demo_loft(), Scene::demo_sections(), Scene::demo_poly()] {
             let g = s.evaluate();
             for o in &s.objects {
                 assert!(

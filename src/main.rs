@@ -7,13 +7,20 @@ mod constraints;
 mod dxf;
 mod expr;
 mod geom;
+mod gost;
+mod gostfont;
+mod export;
 mod history;
 mod icons;
 mod measure;
 mod scene;
+mod sections;
+mod unfold;
 mod surfaces;
+mod tasks;
 mod view2d;
 mod view3d;
+mod visibility;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
