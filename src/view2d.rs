@@ -519,6 +519,70 @@ impl View2D {
                         }
                     }
                 }
+                Geo::Flat(segs, dashed) => {
+                    let st2 = Stroke::new(if sel { 2.4 } else { 1.2 }, col);
+                    for (a, b) in segs {
+                        let (qa, qb) = (m.map2(*a), m.map2(*b));
+                        if sel {
+                            shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
+                        }
+                        if *dashed {
+                            shapes.extend(Shape::dashed_line(&[qa, qb], st2, 6.0, 3.0));
+                        } else {
+                            shapes.push(Shape::line_segment([qa, qb], st2));
+                        }
+                        hits.push(Hit::Seg(qa, qb, o.id, Proj::H));
+                    }
+                    // метод прямоугольного треугольника: подписи катета, гипотенузы и угла
+                    if let Def::TrueLen { seg, field, flip } = o.def
+                        && let (Some(Geo::Segment(a, b)), Some(f)) = (geo.get(&seg), field.frame(geo))
+                    {
+                        let t = crate::scene::true_len_tri(&f, *a, *b, flip);
+                        let (qa, qb, qt) = (m.map2(t.a), m.map2(t.b), m.map2(t.t));
+                        let (dn, an) = match field {
+                            crate::scene::RotPlane::Main(Proj::H) => ("Δz", "α"),
+                            crate::scene::RotPlane::Main(Proj::V) => ("Δy", "β"),
+                            crate::scene::RotPlane::Main(Proj::W) => ("Δx", "γ"),
+                            crate::scene::RotPlane::Aux(_) => ("Δ", "φ"),
+                        };
+                        // прямой угол в B
+                        if (qt - qb).length() > 8.0 && (qa - qb).length() > 8.0 {
+                            let u = (qa - qb).normalized() * 6.0;
+                            let w = (qt - qb).normalized() * 6.0;
+                            shapes.push(Shape::line(vec![qb + u, qb + u + w, qb + w], Stroke::new(0.9, col)));
+                        }
+                        // дуга угла наклона в A
+                        if (qt - qa).length() > 20.0 && (qb - qa).length() > 20.0 && t.angle > 0.5 {
+                            let (a0, a1) = ((qb - qa).angle(), (qt - qa).angle());
+                            let mut d = a1 - a0;
+                            while d > std::f32::consts::PI {
+                                d -= std::f32::consts::TAU;
+                            }
+                            while d < -std::f32::consts::PI {
+                                d += std::f32::consts::TAU;
+                            }
+                            let arc: Vec<Pos2> =
+                                (0..=12).map(|k| qa + Vec2::angled(a0 + d * k as f32 / 12.0) * 18.0).collect();
+                            shapes.push(Shape::line(arc, Stroke::new(1.0, col)));
+                            if st.show_labels {
+                                let mid = qa + Vec2::angled(a0 + d * 0.5) * 30.0;
+                                labels.push(Lbl::at(mid, Vec2::ZERO, format!("{an} = {}°", fmt(t.angle)), font.clone(), col));
+                            }
+                        }
+                        if st.show_labels {
+                            labels.push(Lbl::along(
+                                qa + (qt - qa) * 0.5,
+                                qt - qa,
+                                format!("|{}| = {}", scene.get(seg).map(|x| x.name.as_str()).unwrap_or("?"), fmt(t.len)),
+                                font.clone(),
+                                col,
+                            ));
+                            if (qt - qb).length() > 12.0 {
+                                labels.push(Lbl::along(qb + (qt - qb) * 0.5, qt - qb, dn.to_string(), font.clone(), col));
+                            }
+                        }
+                    }
+                }
                 Geo::Aux(_) | Geo::Invalid(_) => {}
             }
         }
@@ -884,6 +948,15 @@ impl View2D {
         {
             let pr = field_at(&m, h, st.show_p3);
             let q = m.map(pr, p0);
+            painter.extend(Shape::dashed_line(&[q, h], Stroke::new(1.4, SELECT_COLOR), 6.0, 4.0));
+            painter.circle_stroke(q, 6.0, Stroke::new(1.5, SELECT_COLOR));
+        }
+
+        // --- строящаяся линия построения: от первой точки к курсору
+        if let (Some(w), Some(h)) = (overlay.ep_first, hover)
+            && rect.contains(h)
+        {
+            let q = m.map2(w);
             painter.extend(Shape::dashed_line(&[q, h], Stroke::new(1.4, SELECT_COLOR), 6.0, 4.0));
             painter.circle_stroke(q, 6.0, Stroke::new(1.5, SELECT_COLOR));
         }

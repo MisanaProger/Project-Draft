@@ -201,6 +201,8 @@ pub struct Overlay {
     pub hl_planes: Vec<(HlPlane, bool)>,
     /// Предпросмотр вращения: рамка плоскости вращения, центр, точка, угол (°).
     pub rot_preview: Vec<(crate::scene::Frame, crate::geom::V3, crate::geom::V3, f64)>,
+    /// Начало строящейся линии построения (точка эпюра).
+    pub ep_first: Option<(f64, f64)>,
 }
 
 /// Плоскость проекций, проекции на которую подсвечиваются.

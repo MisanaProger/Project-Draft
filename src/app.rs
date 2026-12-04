@@ -53,6 +53,8 @@ enum Tool {
     AuxPlane,
     Rotate,
     Align,
+    TrueLen,
+    EpLine,
     MeasDist,
     MeasAngle,
     MeasPointPlane,
@@ -62,13 +64,14 @@ enum Tool {
 
 impl Tool {
     /// Группы панели инструментов (разделяются чертой, как в Onshape).
-    const GROUPS: [&'static [Tool]; 8] = [
+    const GROUPS: [&'static [Tool]; 9] = [
         &[Tool::Select],
         &[Tool::Point, Tool::Segment, Tool::Line, Tool::Plane3, Tool::Plane],
         &[Tool::Circle, Tool::Arc, Tool::Spline, Tool::Bezier, Tool::CurveEq],
         &[Tool::Ruled, Tool::NonRuled, Tool::Loft, Tool::Sweep],
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
         &[Tool::AuxPlane, Tool::Rotate, Tool::Align],
+        &[Tool::TrueLen, Tool::EpLine],
         &[
             Tool::Dimension,
             Tool::Coincident,
@@ -119,6 +122,8 @@ impl Tool {
             Tool::AuxPlane => Icon::AuxPlane,
             Tool::Rotate => Icon::Rotate,
             Tool::Align => Icon::Align,
+            Tool::TrueLen => Icon::TrueLen,
+            Tool::EpLine => Icon::EpLine,
             Tool::MeasDist => Icon::MeasDist,
             Tool::MeasAngle => Icon::MeasAngle,
             Tool::MeasPointPlane => Icon::MeasPointPlane,
@@ -158,6 +163,8 @@ impl Tool {
             Tool::AuxPlane => "Дополнительная плоскость проекций",
             Tool::Rotate => "Вращение",
             Tool::Align => "Совмещение",
+            Tool::TrueLen => "Прямоугольный треугольник",
+            Tool::EpLine => "Линия построения",
             t => match t.measure() {
                 Some(k) => k.title(),
                 None => "",
@@ -206,6 +213,10 @@ impl Tool {
             Tool::AuxPlane => "Способ замены плоскостей проекций: новая плоскость π₄ (π₅…) ⊥ π₁ или π₂. \
                                Щёлкните две точки новой оси в поле π₁ или π₂ — на эпюре появятся \
                                новые проекции точек (Aᴵⱽ…), в 3D — сама плоскость",
+            Tool::TrueLen => "Метод прямоугольного треугольника: щёлкните проекцию отрезка — на ней строится \
+                              треугольник; гипотенуза — натуральная величина, угол — наклон к плоскости проекций",
+            Tool::EpLine => "Линия построения — только на эпюре, в 3D не строится: два щелчка (по проекциям \
+                             точек — линия следует за ними); цепочкой, Esc — завершить",
             Tool::Align => "Способ совмещения: плоскость поворачивается вокруг своего следа (или линии уровня) \
                             до совмещения с плоскостью проекций — фигура в ней видна в натуральную величину; \
                             есть и обратный поворот",
@@ -222,7 +233,17 @@ impl Tool {
     }
 
     fn is_constraint(self) -> bool {
-        Tool::GROUPS[6].contains(&self)
+        matches!(
+            self,
+            Tool::Dimension
+                | Tool::Coincident
+                | Tool::Parallel
+                | Tool::Horizontal
+                | Tool::Vertical
+                | Tool::Perp
+                | Tool::Equal
+                | Tool::Fix
+        )
     }
 
     /// Инструмент анализа 3D.
@@ -249,6 +270,7 @@ impl Tool {
             Tool::Circle | Tool::Arc | Tool::Spline | Tool::Bezier | Tool::CurveEq => Kind::Curve,
             Tool::Ruled | Tool::NonRuled | Tool::Loft | Tool::Sweep => Kind::Surface,
             Tool::AuxPlane => Kind::Aux,
+            Tool::TrueLen | Tool::EpLine => Kind::Epure,
             _ => Kind::Point,
         }
     }
@@ -435,6 +457,10 @@ struct Form {
     align_flip: bool,
     align_frac: f64,
     align_back: bool,
+    /// Линия построения: первая точка, штриховая, продолжить в обе стороны.
+    ep_first: Option<EpPt>,
+    ep_dashed: bool,
+    ep_ext: bool,
 }
 
 /// Определение объекта, построенного только по точкам, с заменой точек (`None` — объект
@@ -556,10 +582,15 @@ impl Form {
         self.cproj = None;
         self.aux_first = None;
         self.pending_aux = None;
+        self.ep_first = None;
     }
 
     fn busy(&self) -> bool {
-        !self.slots.is_empty() || self.pending.is_some() || self.aux_first.is_some() || self.pending_aux.is_some()
+        !self.slots.is_empty()
+            || self.pending.is_some()
+            || self.aux_first.is_some()
+            || self.pending_aux.is_some()
+            || self.ep_first.is_some()
     }
 
     fn build_object(&self) -> Result<Def, String> {
@@ -808,6 +839,15 @@ impl Form {
                 ),
                 _ => String::new(),
             },
+            Tool::TrueLen => "Щёлкните проекцию отрезка в поле π₁, π₂ или π₃ — на ней построится прямоугольный \
+                              треугольник (натуральная величина и угол наклона к этой плоскости)."
+                .into(),
+            Tool::EpLine if self.ep_first.is_some() => {
+                "Щёлкните второй конец линии (по проекции точки или по пустому месту). Esc — завершить.".into()
+            }
+            Tool::EpLine => "Щёлкните начало линии построения: проекцию точки (линия будет следовать за ней) \
+                             или любое место эпюра. В 3D линия не строится."
+                .into(),
             Tool::Align => {
                 let spec = self.slot_spec();
                 match spec.get(self.slots.len()) {
@@ -959,6 +999,8 @@ fn kind_icon(def: &Def) -> Icon {
         Def::AuxProj { .. } => Icon::AuxPlane,
         Def::PointRot { .. } => Icon::Rotate,
         Def::PointAlign { .. } => Icon::Align,
+        Def::TrueLen { .. } => Icon::TrueLen,
+        Def::EpLine { .. } => Icon::EpLine,
         _ => Icon::Plane,
     }
 }
@@ -1838,6 +1880,14 @@ impl DgApp {
         }
         let Some(id) = picked else { return };
         let Some(kind) = self.scene.get(id).map(|o| o.def.kind()) else { return };
+        if tool == Tool::TrueLen {
+            if kind == Kind::Linear {
+                self.create_true_len(id, proj);
+            } else {
+                self.form.message = Some((false, "Щёлкните проекцию отрезка".into()));
+            }
+            return;
+        }
         if tool == Tool::Align {
             let spec = self.form.slot_spec();
             let n0 = spec.len() - 1;
@@ -1943,6 +1993,10 @@ impl DgApp {
             self.segment_click(c, geo);
             return;
         }
+        if tool == Tool::EpLine {
+            self.ep_click(c);
+            return;
+        }
         if tool != Tool::Point {
             self.handle_pick(c.obj, c.obj_proj);
             return;
@@ -2012,6 +2066,77 @@ impl DgApp {
         if tool == Tool::Segment {
             // продолжаем ломаную от конца
             self.form.slots = vec![pid];
+        }
+    }
+
+    /// Линия построения: щелчок по проекции точки — конец привязан к ней, по пустому
+    /// месту — конец в этом месте чертежа.
+    fn ep_click(&mut self, c: Click2D) {
+        let pt = match (c.obj, c.obj_proj) {
+            (Some(id), Some(pr)) if self.scene.get(id).is_some_and(|o| o.def.kind() == Kind::Point) => {
+                EpPt::On(id, RotPlane::Main(pr))
+            }
+            _ => {
+                let r = |v: f64| (v * 2.0).round() / 2.0;
+                EpPt::Fixed([r(c.epure.0), r(c.epure.1)])
+            }
+        };
+        let Some(a) = self.form.ep_first else {
+            self.form.ep_first = Some(pt);
+            self.form.message = None;
+            return;
+        };
+        if a == pt {
+            return;
+        }
+        let name = self.scene.suggest_name(Kind::Epure);
+        let id = self.scene.add(name, Def::EpLine { a, b: pt, dashed: self.form.ep_dashed, ext: self.form.ep_ext });
+        if let Some(o) = self.scene.get_mut(id) {
+            o.color = [110, 110, 110];
+        }
+        // цепочкой — от конца
+        self.form.ep_first = Some(pt);
+        self.form.message = Some((true, format!("Линия {} построена (только на эпюре). Esc — завершить.", o_name(&self.scene, id))));
+        self.dirty = true;
+    }
+
+    /// Метод прямоугольного треугольника на проекции отрезка `seg` в поле `pr`.
+    fn create_true_len(&mut self, seg: Id, pr: Option<Proj>) {
+        if !matches!(self.scene.get(seg).map(|o| &o.def), Some(Def::Segment { .. })) {
+            self.form.message = Some((false, "Нужен отрезок (щёлкните проекцию отрезка)".into()));
+            return;
+        }
+        let field = match self.cur_plane() {
+            PlaneRef::Aux(a) if pr.is_none() => RotPlane::Aux(a),
+            _ => RotPlane::Main(pr.unwrap_or(Proj::H)),
+        };
+        let sn = o_name(&self.scene, seg);
+        let mut name = format!("|{sn}|");
+        while self.scene.objects.iter().any(|o| o.name == name) {
+            name.push('′');
+        }
+        let id = self.scene.add(name, Def::TrueLen { seg, field, flip: false });
+        if let Some(col) = self.scene.get(seg).map(|o| o.color)
+            && let Some(o) = self.scene.get_mut(id)
+        {
+            o.color = col;
+        }
+        let g = self.scene.evaluate();
+        if let (Some(Geo::Segment(a, b)), Some(f)) = (g.get(&seg), field.frame(&g)) {
+            let t = true_len_tri(&f, *a, *b, false);
+            self.form.message = Some((
+                true,
+                format!("{sn}: натуральная величина {}, угол наклона к {} — {}°", fmt(t.len), self.field_name(field), fmt(t.angle)),
+            ));
+        }
+        self.select_one(id, None);
+        self.dirty = true;
+    }
+
+    fn field_name(&self, f: RotPlane) -> String {
+        match f {
+            RotPlane::Main(pr) => pr.name().to_string(),
+            RotPlane::Aux(a) => o_name(&self.scene, a),
         }
     }
 
@@ -2510,6 +2635,9 @@ impl DgApp {
                 );
             });
 
+            ui.separator();
+            self.plane_combo(ui);
+
             // справа — состояние решателя
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let total = self.scene.constraints.iter().filter(|c| c.enabled).count();
@@ -2536,68 +2664,74 @@ impl DgApp {
     // Панель инструментов
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let (ul, rl) = match &self.history {
-                Some(h) => (h.undo_label().map(str::to_string), h.redo_label().map(str::to_string)),
-                None => (None, None),
-            };
-            let tip_u = format!("Отменить (Ctrl+Z){}", ul.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
-            let tip_r =
-                format!("Повторить (Ctrl+Y, Ctrl+Shift+Z){}", rl.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
-            if ui.add_enabled_ui(ul.is_some(), |ui| icons::button(ui, Icon::Undo, false, &tip_u)).inner.clicked() {
-                self.undo();
-            }
-            if ui.add_enabled_ui(rl.is_some(), |ui| icons::button(ui, Icon::Redo, false, &tip_r)).inner.clicked() {
-                self.redo();
-            }
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(4.0);
-            for (gi, group) in Tool::GROUPS.iter().enumerate() {
-                if gi > 0 {
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
+        // при узком окне панель прокручивается по горизонтали
+        egui::ScrollArea::horizontal().id_salt("toolbar_scroll").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let (ul, rl) = match &self.history {
+                    Some(h) => (h.undo_label().map(str::to_string), h.redo_label().map(str::to_string)),
+                    None => (None, None),
+                };
+                let tip_u = format!("Отменить (Ctrl+Z){}", ul.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
+                let tip_r = format!(
+                    "Повторить (Ctrl+Y, Ctrl+Shift+Z){}",
+                    rl.as_ref().map(|l| format!("\n{l}")).unwrap_or_default()
+                );
+                if ui.add_enabled_ui(ul.is_some(), |ui| icons::button(ui, Icon::Undo, false, &tip_u)).inner.clicked() {
+                    self.undo();
                 }
-                for &t in group.iter() {
-                    let tip = format!("{}\n{}", t.title(), t.tip());
-                    if icons::button(ui, t.icon(), self.form.tool == t, &tip).clicked() {
-                        self.tool_clicked(t);
+                if ui.add_enabled_ui(rl.is_some(), |ui| icons::button(ui, Icon::Redo, false, &tip_r)).inner.clicked() {
+                    self.redo();
+                }
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                for (gi, group) in Tool::GROUPS.iter().enumerate() {
+                    if gi > 0 {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
                     }
-                }
-            }
-            // текущая плоскость проекций
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let cur = self.cur_plane();
-                let mut pick = cur;
-                egui::ComboBox::from_id_salt("cur_plane")
-                    .width(110.0)
-                    .selected_text(RichText::new(self.plane_name(cur)).strong())
-                    .show_ui(ui, |ui| {
-                        for p in self.planes() {
-                            let label = match p {
-                                PlaneRef::Aux(id) => match self.plane_parent(id) {
-                                    Some(b) => format!("{} ⊥ {}", self.plane_name(p), self.plane_name(b)),
-                                    None => self.plane_name(p),
-                                },
-                                PlaneRef::Main(_) => self.plane_name(p),
-                            };
-                            ui.selectable_value(&mut pick, p, label);
+                    for &t in group.iter() {
+                        let tip = format!("{}\n{}", t.title(), t.tip());
+                        if icons::button(ui, t.icon(), self.form.tool == t, &tip).clicked() {
+                            self.tool_clicked(t);
                         }
-                    })
-                    .response
-                    .on_hover_text(
-                        "Текущая плоскость проекций: от неё строятся новые доп. плоскости, \
-                         точки строятся по её осям перехода. Новая доп. плоскость становится текущей. \
-                         Клавиша P — меню замены плоскостей с выбором оси стрелками.",
-                    );
-                ui.label("Плоскость:");
-                if pick != cur {
-                    self.set_cur_plane(pick);
+                    }
                 }
             });
         });
+    }
+
+    /// Выбор текущей плоскости проекций (в строке меню).
+    fn plane_combo(&mut self, ui: &mut egui::Ui) {
+        let cur = self.cur_plane();
+        let mut pick = cur;
+        ui.label("Плоскость:");
+        egui::ComboBox::from_id_salt("cur_plane")
+            .width(110.0)
+            .selected_text(RichText::new(self.plane_name(cur)).strong())
+            .show_ui(ui, |ui| {
+                for p in self.planes() {
+                    let label = match p {
+                        PlaneRef::Aux(id) => match self.plane_parent(id) {
+                            Some(b) => format!("{} ⊥ {}", self.plane_name(p), self.plane_name(b)),
+                            None => self.plane_name(p),
+                        },
+                        PlaneRef::Main(_) => self.plane_name(p),
+                    };
+                    ui.selectable_value(&mut pick, p, label);
+                }
+            })
+            .response
+            .on_hover_text(
+                "Текущая плоскость проекций: от неё строятся новые доп. плоскости, \
+                 точки строятся по её осям перехода. Новая доп. плоскость становится текущей. \
+                 Клавиша P — меню замены плоскостей с выбором оси стрелками.",
+            );
+        if pick != cur {
+            self.set_cur_plane(pick);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -3104,6 +3238,10 @@ impl DgApp {
                 self.set_cur_plane(pick);
             }
         }
+        if tool == Tool::EpLine {
+            ui.checkbox(&mut self.form.ep_dashed, "штриховая");
+            ui.checkbox(&mut self.form.ep_ext, "прямая — продолжить в обе стороны");
+        }
         if tool == Tool::Align {
             let before = (self.form.align_level, self.form.align_onto);
             ui.horizontal(|ui| {
@@ -3204,7 +3342,7 @@ impl DgApp {
         let has_r = level_axis || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Sphere);
         egui::Grid::new("dlg_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             // у вращения имена даются по исходным: A → A₁
-            if !matches!(tool, Tool::Rotate | Tool::Align) {
+            if !matches!(tool, Tool::Rotate | Tool::Align | Tool::EpLine | Tool::TrueLen) {
                 ui.label("Имя");
                 reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0)));
                 ui.end_row();
@@ -3542,6 +3680,12 @@ impl DgApp {
             ui.label("Цвет");
             ui.color_edit_button_srgb(&mut o.color);
             ui.end_row();
+            if o.def.kind() != Kind::Epure {
+                ui.label("Только на эпюре");
+                ui.checkbox(&mut o.hide3d, "")
+                    .on_hover_text("Не показывать объект в 3D — например, вспомогательные построения");
+                ui.end_row();
+            }
             ui.label("Задание");
             ui.label(desc);
             ui.end_row();
@@ -3552,6 +3696,31 @@ impl DgApp {
                         changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(0.5))).changed();
                         ui.end_row();
                     }
+                }
+                Def::TrueLen { seg, field, flip } => {
+                    if let (Some(Geo::Segment(a, b)), Some(f)) = (geo.get(seg), field.frame(geo)) {
+                        let t = true_len_tri(&f, *a, *b, *flip);
+                        ui.label("Натур. величина");
+                        ui.label(RichText::new(fmt(t.len)).strong());
+                        ui.end_row();
+                        ui.label("Разность расстояний Δ");
+                        ui.label(fmt(t.delta.abs()));
+                        ui.end_row();
+                        ui.label("Угол наклона");
+                        ui.label(format!("{}°", fmt(t.angle)));
+                        ui.end_row();
+                    }
+                    ui.label("На другую сторону");
+                    changed |= ui.checkbox(flip, "").changed();
+                    ui.end_row();
+                }
+                Def::EpLine { dashed, ext, .. } => {
+                    ui.label("Штриховая");
+                    changed |= ui.checkbox(dashed, "").changed();
+                    ui.end_row();
+                    ui.label("Продолжить (прямая)");
+                    changed |= ui.checkbox(ext, "").changed();
+                    ui.end_row();
                 }
                 Def::PointAlign { flip, frac, .. } => {
                     let old = (*flip, *frac);
@@ -4004,6 +4173,7 @@ impl DgApp {
                 None
             },
             rot_preview: self.rot_preview(geo),
+            ep_first: if self.form.tool == Tool::EpLine { self.form.ep_first.and_then(|p| p.resolve(geo)) } else { None },
             hl_planes: menu
                 .map(|((a, b), side)| {
                     [(a, side == 0), (b, side == 1)]
@@ -4467,6 +4637,99 @@ mod tests {
         app.form.rot_angle = 30.0;
         app.create_object();
         assert!(app.scene.objects.iter().any(|o| o.name == "B₂"));
+    }
+
+    /// Метод прямоугольного треугольника: гипотенуза — натуральная величина отрезка,
+    /// угол — наклон к плоскости проекций; построение не попадает в 3D.
+    #[test]
+    fn right_triangle_method() {
+        let (pa, pb) = (V3::new(10.0, 20.0, 5.0), V3::new(50.0, 40.0, 35.0));
+        let (mut app, v) = pts_scene(&[("A", pa), ("B", pb)]);
+        let ab = app.scene.add("AB".into(), Def::Segment { a: v[0], b: v[1] });
+        app.set_tool(Tool::TrueLen);
+        app.handle_pick(Some(ab), Some(Proj::H));
+        let t1 = app.scene.objects.last().unwrap();
+        assert!(matches!(t1.def, Def::TrueLen { field: RotPlane::Main(Proj::H), .. }), "{:?}", app.form.message);
+        assert_eq!(t1.name, "|AB|");
+        assert_eq!(t1.def.kind(), Kind::Epure);
+        let t1 = t1.id;
+        app.handle_pick(Some(ab), Some(Proj::V));
+        let t2 = app.scene.objects.last().unwrap().id;
+        assert_eq!(o_name(&app.scene, t2), "|AB|′");
+        let g = app.scene.evaluate();
+        let d2 = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+        let true_len = (pb - pa).len();
+        for (t, dz, ang) in [(t1, 30.0, 30f64.atan2(40f64.hypot(20.0))), (t2, 20.0, 20f64.atan2(40f64.hypot(30.0)))] {
+            let Some(Geo::Flat(segs, false)) = g.get(&t) else { panic!("{:?}", g.get(&t)) };
+            assert_eq!(segs.len(), 3);
+            // катет-проекция, катет Δ ⊥ ему, гипотенуза = |AB|
+            let (proj, leg, hyp) = (segs[0], segs[1], segs[2]);
+            assert!((d2(leg.0, leg.1) - dz).abs() < 1e-9);
+            assert!((d2(hyp.0, hyp.1) - true_len).abs() < 1e-9);
+            let (u, w) = ((proj.1.0 - proj.0.0, proj.1.1 - proj.0.1), (leg.1.0 - leg.0.0, leg.1.1 - leg.0.1));
+            assert!((u.0 * w.0 + u.1 * w.1).abs() < 1e-9);
+            let Def::TrueLen { seg, field, flip } = app.scene.get(t).unwrap().def else { panic!() };
+            let Some(Geo::Segment(a, b)) = g.get(&seg) else { panic!() };
+            let tri = true_len_tri(&field.frame(&g).unwrap(), *a, *b, flip);
+            assert!((tri.angle - ang.to_degrees()).abs() < 1e-9 && (tri.len - true_len).abs() < 1e-9);
+        }
+        // следует за точками
+        if let Def::Point { p } = &mut app.scene.get_mut(v[1]).unwrap().def {
+            p.z = 5.0; // AB ∥ π₁: Δz = 0, угол 0, гипотенуза = проекция
+        }
+        let g = app.scene.evaluate();
+        let Some(Geo::Flat(segs, _)) = g.get(&t1) else { panic!() };
+        assert!(d2(segs[1].0, segs[1].1) < 1e-9 && (d2(segs[2].0, segs[2].1) - d2(segs[0].0, segs[0].1)).abs() < 1e-9);
+    }
+
+    /// Линии построения: концы — проекции точек (следуют за ними) или места эпюра,
+    /// цепочкой; в 3D не строятся. Флажок «только на эпюре» у обычных объектов.
+    #[test]
+    fn construction_lines_epure_only() {
+        let (mut app, v) = pts_scene(&[("A", V3::new(30.0, 20.0, 40.0)), ("B", V3::new(70.0, 10.0, 15.0))]);
+        app.set_tool(Tool::EpLine);
+        let click = |obj: Option<Id>, pr: Option<Proj>, w: (f64, f64)| Click2D {
+            obj,
+            obj_proj: pr,
+            proj: Proj::H,
+            uv: (0.0, 0.0),
+            raw: (0.0, 0.0),
+            epure: w,
+        };
+        app.handle_click_2d(click(Some(v[0]), Some(Proj::V), (0.0, 0.0)), &HashMap::new()); // A″
+        app.handle_click_2d(click(None, None, (12.3, 40.1)), &HashMap::new()); // место
+        app.handle_click_2d(click(Some(v[1]), Some(Proj::H), (0.0, 0.0)), &HashMap::new()); // B′
+        let lines: Vec<&Object> = app.scene.objects.iter().filter(|o| matches!(o.def, Def::EpLine { .. })).collect();
+        assert_eq!(lines.len(), 2, "{:?}", app.form.message);
+        assert!(lines.iter().all(|o| o.def.kind() == Kind::Epure));
+        assert!(matches!(lines[0].def, Def::EpLine { a: EpPt::On(x, RotPlane::Main(Proj::V)), b: EpPt::Fixed([12.5, 40.0]), .. } if x == v[0]));
+        assert!(matches!(lines[1].def, Def::EpLine { a: EpPt::Fixed(_), b: EpPt::On(x, RotPlane::Main(Proj::H)), .. } if x == v[1]));
+        let (l1, l2) = (lines[0].id, lines[1].id);
+        // A″ = (−x, −z) на эпюре
+        let g = app.scene.evaluate();
+        let Some(Geo::Flat(s1, _)) = g.get(&l1) else { panic!() };
+        assert_eq!(s1[0].0, (-30.0, -40.0));
+        // точку двигаем — конец линии следует
+        if let Def::Point { p } = &mut app.scene.get_mut(v[1]).unwrap().def {
+            p.x = 90.0;
+        }
+        let g = app.scene.evaluate();
+        let Some(Geo::Flat(s2, _)) = g.get(&l2) else { panic!() };
+        assert_eq!(s2[0].1, (-90.0, 10.0));
+        // Esc завершает цепочку
+        assert!(app.form.busy());
+        app.form.reset_input();
+        assert!(!app.form.busy());
+        // удаление точки удаляет привязанные линии
+        app.scene.remove_cascade(v[0]);
+        assert!(app.scene.get(l1).is_none() && app.scene.get(l2).is_some());
+        // флажок «только на эпюре» сохраняется, старые файлы без него читаются
+        app.scene.get_mut(v[1]).unwrap().hide3d = true;
+        let js = serde_json::to_string(&app.scene).unwrap();
+        let back: Scene = serde_json::from_str(&js).unwrap();
+        assert!(back.get(v[1]).unwrap().hide3d);
+        let old: Scene = serde_json::from_str(&js.replace(",\"hide3d\":true", "").replace(",\"hide3d\":false", "")).unwrap();
+        assert!(!old.get(v[1]).unwrap().hide3d);
     }
 
     /// Способ совмещения: треугольник ABC плоскости общего положения совмещается с π₁

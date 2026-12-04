@@ -157,6 +157,67 @@ pub enum Def {
     /// поворота (1 — совмещённое положение), `back` — обратный поворот (из совмещённого
     /// положения на плоскость).
     PointAlign { p: Id, plane: Id, onto: Proj, level: Option<Id>, flip: bool, frac: f64, back: bool },
+
+    // ----- построения только на эпюре (в 3D не показываются)
+    /// Метод прямоугольного треугольника: на проекции отрезка `seg` в поле `field` —
+    /// катет-проекция, второй катет — разность расстояний концов до плоскости проекций,
+    /// гипотенуза — натуральная величина, угол против второго катета — наклон к плоскости.
+    TrueLen { seg: Id, field: RotPlane, flip: bool },
+    /// Линия построения на эпюре: концы — места на чертеже или проекции точек;
+    /// `ext` — продолжить в обе стороны (прямая).
+    EpLine { a: EpPt, b: EpPt, dashed: bool, ext: bool },
+}
+
+/// Конец линии построения на эпюре.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum EpPt {
+    /// Место на чертеже (единицы длины от O, ось y вниз).
+    Fixed([f64; 2]),
+    /// Проекция точки на плоскость проекций.
+    On(Id, RotPlane),
+}
+
+impl EpPt {
+    fn refs(self) -> Vec<Id> {
+        match self {
+            EpPt::Fixed(_) => vec![],
+            EpPt::On(p, RotPlane::Main(_)) => vec![p],
+            EpPt::On(p, RotPlane::Aux(a)) => vec![p, a],
+        }
+    }
+    /// Положение на эпюре.
+    pub fn resolve(self, g: &HashMap<Id, Geo>) -> Option<(f64, f64)> {
+        match self {
+            EpPt::Fixed(w) => Some((w[0], w[1])),
+            EpPt::On(p, f) => Some(f.frame(g)?.epure_of(g.get(&p)?.as_point()?)),
+        }
+    }
+}
+
+/// Построение прямоугольного треугольника (в координатах эпюра).
+#[derive(Clone, Copy, Debug)]
+pub struct TrueLenTri {
+    /// Проекции концов отрезка и вершина треугольника на перпендикуляре к проекции в `b`.
+    pub a: (f64, f64),
+    pub b: (f64, f64),
+    pub t: (f64, f64),
+    /// Натуральная величина, разность расстояний до плоскости, угол наклона (°).
+    pub len: f64,
+    pub delta: f64,
+    pub angle: f64,
+}
+
+/// Метод прямоугольного треугольника для отрезка AB в поле с рамкой `f`.
+pub fn true_len_tri(f: &Frame, a: V3, b: V3, flip: bool) -> TrueLenTri {
+    let (a2, b2) = (f.epure_of(a), f.epure_of(b));
+    let delta = (b - a).dot(f.n);
+    let (dx, dy) = (b2.0 - a2.0, b2.1 - a2.1);
+    let pl = dx.hypot(dy);
+    let dir = if pl > 1e-9 { (dx / pl, dy / pl) } else { (1.0, 0.0) };
+    let s = if flip { -1.0 } else { 1.0 };
+    let perp = (-dir.1 * s, dir.0 * s);
+    let t = (b2.0 + perp.0 * delta.abs(), b2.1 + perp.1 * delta.abs());
+    TrueLenTri { a: a2, b: b2, t, len: (b - a).len(), delta, angle: delta.abs().atan2(pl).to_degrees() }
 }
 
 /// Нормаль к плоскости проекций (координатная ось).
@@ -276,6 +337,8 @@ pub enum Kind {
     Surface,
     /// Дополнительная плоскость проекций.
     Aux,
+    /// Построение только на эпюре (в 3D не показывается).
+    Epure,
 }
 
 impl Def {
@@ -306,6 +369,7 @@ impl Def {
             | Def::SurfSweep { .. }
             | Def::Torus { .. } => Kind::Surface,
             Def::AuxProj { .. } => Kind::Aux,
+            Def::TrueLen { .. } | Def::EpLine { .. } => Kind::Epure,
             _ => Kind::Plane,
         }
     }
@@ -328,6 +392,11 @@ impl Def {
             Def::AuxProj { parent, align, .. } => parent.into_iter().chain(align.map(|a| a.refs()).unwrap_or_default()).collect(),
             Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
             Def::PointAlign { p, plane, level, .. } => [p, plane].into_iter().chain(level).collect(),
+            Def::TrueLen { seg, field, .. } => match field {
+                RotPlane::Aux(a) => vec![seg, a],
+                RotPlane::Main(_) => vec![seg],
+            },
+            Def::EpLine { a, b, .. } => a.refs().into_iter().chain(b.refs()).collect(),
             Def::PointRot { p, c, plane, .. } => match plane {
                 RotPlane::Aux(a) => vec![p, c, a],
                 RotPlane::Main(_) => vec![p, c],
@@ -353,6 +422,9 @@ pub struct Object {
     pub def: Def,
     pub color: [u8; 3],
     pub visible: bool,
+    /// Не показывать в 3D (только на эпюре).
+    #[serde(default)]
+    pub hide3d: bool,
 }
 
 /// Вычисленная геометрия объекта.
@@ -367,6 +439,8 @@ pub enum Geo {
     Curve(Vec<V3>, bool),
     Surface(Box<SurfGeo>),
     Aux(Box<AuxGeo>),
+    /// Построение только на эпюре: отрезки в координатах эпюра, штриховые ли.
+    Flat(Vec<((f64, f64), (f64, f64))>, bool),
     Invalid(String),
 }
 
@@ -621,6 +695,7 @@ impl Scene {
                 .map(|s| s.to_string())
                 .collect(),
             Kind::Aux => ["π₄", "π₅", "π₆", "π₇", "π₈"].iter().map(|s| s.to_string()).collect(),
+            Kind::Epure => (1..=9).map(|i| format!("c{}", crate::view2d::subscript(i))).collect(),
             Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"]
                 .iter()
                 .map(|s| s.to_string())
@@ -656,6 +731,7 @@ impl Scene {
             def,
             color,
             visible: true,
+            hide3d: false,
         });
         id
     }
@@ -731,6 +807,32 @@ impl Scene {
         match *def {
             Def::Point { p } => format!("({}; {}; {})", fmt(p.x), fmt(p.y), fmt(p.z)),
             Def::PointLL { a, b } => format!("{} ∩ {}", n(a), n(b)),
+            Def::TrueLen { seg, field, .. } => format!(
+                "натуральная величина {} методом прямоугольного треугольника на {}",
+                n(seg),
+                match field {
+                    RotPlane::Main(pr) => pr.name().to_string(),
+                    RotPlane::Aux(a) => n(a),
+                }
+            ),
+            Def::EpLine { a, b, dashed, ext } => {
+                let e = |p: EpPt| match p {
+                    EpPt::Fixed(w) => format!("({}; {})", fmt(w[0]), fmt(w[1])),
+                    EpPt::On(id, RotPlane::Main(pr)) => format!("{}{}", n(id), match pr {
+                        Proj::H => "′",
+                        Proj::V => "″",
+                        Proj::W => "‴",
+                    }),
+                    EpPt::On(id, RotPlane::Aux(a)) => format!("{} на {}", n(id), n(a)),
+                };
+                format!(
+                    "{}{} на эпюре: {} – {}",
+                    if ext { "прямая" } else { "линия" },
+                    if dashed { " (штриховая)" } else { "" },
+                    e(a),
+                    e(b)
+                )
+            }
             Def::PointAlign { p, plane, onto, level, flip, frac, back } => format!(
                 "{} {} {} (плоскость {}, ось — {}){}{}",
                 n(p),
@@ -1045,6 +1147,28 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
             Def::PointRot { p, c, plane, angle } => {
                 let f = plane.frame(g).ok_or_else(|| Invalid("плоскость вращения не определена".into()))?;
                 Geo::Point(rotate_point(&f, point(c)?, point(p)?, angle))
+            }
+            Def::TrueLen { seg, field, flip } => {
+                let (a, b) = match g.get(&seg) {
+                    Some(Geo::Segment(a, b)) => (*a, *b),
+                    _ => return Err(Invalid(format!("{} — не отрезок", name(seg)))),
+                };
+                let f = field.frame(g).ok_or_else(|| Invalid("плоскость проекций не определена".into()))?;
+                let t = true_len_tri(&f, a, b, flip);
+                Geo::Flat(vec![(t.a, t.b), (t.b, t.t), (t.a, t.t)], false)
+            }
+            Def::EpLine { a, b, dashed, ext } => {
+                let (Some(pa), Some(pb)) = (a.resolve(g), b.resolve(g)) else {
+                    return Err(Invalid("конец линии не определён".into()));
+                };
+                let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+                let l = dx.hypot(dy);
+                if ext && l > 1e-9 {
+                    let k = 5000.0 / l;
+                    Geo::Flat(vec![((pa.0 - dx * k, pa.1 - dy * k), (pb.0 + dx * k, pb.1 + dy * k))], dashed)
+                } else {
+                    Geo::Flat(vec![(pa, pb)], dashed)
+                }
             }
             Def::PointAlign { p, plane: pl, onto, level, flip, frac, back } => {
                 let h = match level {

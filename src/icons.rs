@@ -30,6 +30,8 @@ pub enum Icon {
     Loft,
     Sweep,
     Align,
+    TrueLen,
+    EpLine,
     Ruled,
     NonRuled,
     AuxPlane,
@@ -183,6 +185,32 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             p.add(Shape::line(pts, st));
             dot(at(3.0, 12.0), 2.2, acc);
             dot(at(21.0, 12.0 - 7.0 * (std::f32::consts::TAU * 0.9).sin()), 2.2, acc);
+        }
+        Icon::TrueLen => {
+            // прямоугольный треугольник: катет-проекция, катет Δ, гипотенуза — НВ
+            line(at(3.0, 19.0), at(20.0, 19.0), st);
+            line(at(20.0, 19.0), at(20.0, 6.0), Stroke::new(1.4 * s, c));
+            line(at(3.0, 19.0), at(20.0, 6.0), Stroke::new(2.0 * s, acc));
+            p.add(Shape::line(vec![at(17.0, 19.0), at(17.0, 16.0), at(20.0, 16.0)], thin));
+            let arc: Vec<Pos2> = (0..=8)
+                .map(|k| {
+                    let a = -(k as f32 / 8.0) * 37.4f32.to_radians();
+                    at(3.0 + 7.0 * a.cos(), 19.0 + 7.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, thin));
+        }
+        Icon::EpLine => {
+            // лист эпюра с линией построения, без 3D
+            p.add(Shape::rect_stroke(
+                egui::Rect::from_min_max(at(3.0, 4.0), at(21.0, 20.0)),
+                1.0 * s,
+                thin,
+                egui::StrokeKind::Middle,
+            ));
+            p.extend(Shape::dashed_line(&[at(5.0, 17.0), at(19.0, 7.0)], Stroke::new(1.6 * s, acc), 2.5 * s, 1.5 * s));
+            dot(at(5.0, 17.0), 2.0, c);
+            dot(at(19.0, 7.0), 2.0, c);
         }
         Icon::Align => {
             // наклонная плоскость (треугольник) поворачивается вокруг следа и ложится на π₁

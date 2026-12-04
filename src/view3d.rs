@@ -261,7 +261,7 @@ impl View3D {
         let mut occluders: Vec<Occluder> = Vec::new();
         type PlaneItem = (f64, Vec<V3>, Color32, bool, Option<Vec<V3>>);
         let mut planes: Vec<PlaneItem> = Vec::new();
-        for o in scene.objects.iter().filter(|o| o.visible) {
+        for o in scene.objects.iter().filter(|o| o.visible && !o.hide3d) {
             if let Some(Geo::Aux(ag)) = geo.get(&o.id) {
                 let poly = aux_rect(ag, bx);
                 let c = color(o.color);
@@ -315,7 +315,7 @@ impl View3D {
         // --- поверхности: затенённая сетка, треугольники от дальних к ближним
         {
             let mut tris: Vec<(f64, [Pos2; 3], Color32)> = Vec::new();
-            for o in scene.objects.iter().filter(|o| o.visible) {
+            for o in scene.objects.iter().filter(|o| o.visible && !o.hide3d) {
                 let Some(Geo::Surface(sg)) = geo.get(&o.id) else { continue };
                 let base = color(o.color);
                 let sel = selected.contains(&o.id);
@@ -409,7 +409,7 @@ impl View3D {
             v
         };
 
-        for o in scene.objects.iter().filter(|o| o.visible) {
+        for o in scene.objects.iter().filter(|o| o.visible && !o.hide3d) {
             let Some(g) = geo.get(&o.id) else { continue };
             let col = color(o.color);
             let sel = selected.contains(&o.id);
@@ -626,7 +626,7 @@ impl View3D {
                         }
                     }
                 }
-                Geo::Invalid(_) => {}
+                Geo::Invalid(_) | Geo::Flat(..) => {}
             }
         }
         painter.extend(shapes);
