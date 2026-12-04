@@ -67,15 +67,19 @@ impl DgApp {
             )
             .show(ctx, |ui| {
                 ui.set_width(280.0);
-                // поля ввода и кнопки без заливки — только тонкая рамка
+                // поля ввода и кнопки без заливки
                 let v = ui.visuals_mut();
                 v.text_edit_bg_color = Some(Color32::TRANSPARENT);
-                let line = gray(200);
+                // рамок нет: у полей — только нижняя линия (см. `underline`)
+                // (толщина 0 — рамки нет, а цвет остаётся цветом выделенного текста)
+                v.selection.stroke.width = 0.0;
                 let w = &mut v.widgets;
-                for (st, c) in [(&mut w.inactive, line), (&mut w.hovered, gray(150)), (&mut w.active, gray(120))] {
-                    st.bg_fill = Color32::TRANSPARENT;
+                for (st, box_fill) in [(&mut w.inactive, gray(225)), (&mut w.hovered, gray(205)), (&mut w.active, gray(190)), (&mut w.open, gray(205))] {
+                    // bg_fill — только квадратик флажка и кружок переключателя
+                    st.bg_fill = box_fill;
                     st.weak_bg_fill = Color32::TRANSPARENT;
-                    st.bg_stroke = egui::Stroke::new(1.0, c);
+                    st.bg_stroke = egui::Stroke::NONE;
+                    st.expansion = 0.0;
                 }
                 ui.horizontal(|ui| {
                     if let Some(i) = icon {
@@ -145,13 +149,10 @@ impl DgApp {
             .map(|o| o.name.clone());
         let filled = txt.is_some();
         let active = idx == self.form.slots.len();
-        // без заливки: ожидающее выбора поле — синяя рамка, заполненное — обычная
+        // без заливки и рамки — нижняя линия; у ожидающего выбора поля она синяя
         let accent = themed(Color32::from_rgb(33, 118, 220), Color32::from_rgb(110, 170, 240));
-        let stroke = if active && !filled { egui::Stroke::new(1.5, accent) } else { egui::Stroke::new(1.0, gray(200)) };
         let resp = egui::Frame::new()
-            .stroke(stroke)
-            .corner_radius(3.0)
-            .inner_margin(egui::Margin::symmetric(6, 2))
+            .inner_margin(egui::Margin::symmetric(2, 2))
             .show(ui, |ui| {
                 ui.set_min_width(150.0);
                 match txt {
@@ -161,6 +162,8 @@ impl DgApp {
                 };
             })
             .response;
+        let (w, c) = if active && !filled { (1.5, accent) } else { (1.0, gray(190)) };
+        ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 0.5, egui::Stroke::new(w, c));
         if filled && resp.interact(egui::Sense::click()).on_hover_text("Щёлкните, чтобы очистить").clicked() {
             if (matches!(self.form.tool, Tool::Rotate | Tool::Sweep) && idx >= 2)
                 || self.form.tool == Tool::Loft
@@ -180,7 +183,7 @@ impl DgApp {
             (self.form.plane_mode, self.form.circle_mode, self.form.ruled_mode, self.form.surf_mode, self.form.arc_mode);
         match tool {
             Tool::Plane => {
-                egui::ComboBox::from_id_salt("dlg_plane_mode")
+                underline(&egui::ComboBox::from_id_salt("dlg_plane_mode")
                     .width(260.0)
                     .selected_text(self.form.plane_mode.title())
                     .show_ui(ui, |ui| {
@@ -189,7 +192,7 @@ impl DgApp {
                                 ui.selectable_value(&mut self.form.plane_mode, m, m.title());
                             }
                         }
-                    });
+                    }).response);
             }
             Tool::Circle => {
                 ui.horizontal_wrapped(|ui| {
@@ -208,24 +211,24 @@ impl DgApp {
                 }
             }
             Tool::Ruled => {
-                egui::ComboBox::from_id_salt("dlg_ruled_mode")
+                underline(&egui::ComboBox::from_id_salt("dlg_ruled_mode")
                     .width(260.0)
                     .selected_text(self.form.ruled_mode.title())
                     .show_ui(ui, |ui| {
                         for m in RuledMode::ALL {
                             ui.selectable_value(&mut self.form.ruled_mode, m, m.title());
                         }
-                    });
+                    }).response);
             }
             Tool::NonRuled => {
-                egui::ComboBox::from_id_salt("dlg_surf_mode")
+                underline(&egui::ComboBox::from_id_salt("dlg_surf_mode")
                     .width(260.0)
                     .selected_text(self.form.surf_mode.title())
                     .show_ui(ui, |ui| {
                         for m in SurfMode::ALL {
                             ui.selectable_value(&mut self.form.surf_mode, m, m.title());
                         }
-                    });
+                    }).response);
             }
             _ => {}
         }
@@ -242,7 +245,7 @@ impl DgApp {
             let mut pick = cur;
             ui.horizontal(|ui| {
                 ui.label("Новая плоскость ⊥");
-                egui::ComboBox::from_id_salt("dlg_aux_base")
+                underline(&egui::ComboBox::from_id_salt("dlg_aux_base")
                     .width(150.0)
                     .selected_text(match cur {
                         PlaneRef::Main(_) => "π₁ / π₂ / π₃ (по полю щелчка)".to_string(),
@@ -253,7 +256,7 @@ impl DgApp {
                         for p in self.planes().into_iter().filter(|p| matches!(p, PlaneRef::Aux(_))) {
                             ui.selectable_value(&mut pick, p, self.plane_name(p));
                         }
-                    });
+                    }).response);
             });
             if pick != cur {
                 self.set_cur_plane(pick);
@@ -306,14 +309,14 @@ impl DgApp {
             let align = self.rot_align_angle();
             ui.horizontal(|ui| {
                 ui.label("Ось вращения ⊥");
-                egui::ComboBox::from_id_salt("dlg_rot_plane")
+                underline(&egui::ComboBox::from_id_salt("dlg_rot_plane")
                     .width(120.0)
                     .selected_text(self.plane_name(cur))
                     .show_ui(ui, |ui| {
                         for p in self.planes() {
                             ui.selectable_value(&mut pick, p, self.plane_name(p));
                         }
-                    });
+                    }).response);
             });
             if pick != cur {
                 self.form.rot_plane = Some(pick);
@@ -345,14 +348,14 @@ impl DgApp {
                 let mut pick = cur;
                 ui.horizontal(|ui| {
                     ui.label("Ось перехода");
-                    egui::ComboBox::from_id_salt("dlg_pt_axis")
+                    underline(&egui::ComboBox::from_id_salt("dlg_pt_axis")
                         .width(170.0)
                         .selected_text(self.axis_label(cur.0, cur.1))
                         .show_ui(ui, |ui| {
                             for a in &axes {
                                 ui.selectable_value(&mut pick, *a, self.axis_label(a.0, a.1));
                             }
-                        });
+                        }).response);
                 });
                 if pick != cur || self.form.pt_axis.is_none() {
                     if pick != cur {
@@ -375,7 +378,7 @@ impl DgApp {
             if tool == Tool::CurveEq {
                 ui.label("Готовая");
                 let mut pick = None;
-                egui::ComboBox::from_id_salt("dlg_eq_preset")
+                underline(&egui::ComboBox::from_id_salt("dlg_eq_preset")
                     .width(170.0)
                     .selected_text(
                         EQ_PRESETS
@@ -390,7 +393,7 @@ impl DgApp {
                                 pick = Some(i);
                             }
                         }
-                    });
+                    }).response);
                 if let Some(i) = pick {
                     self.form.set_eq_preset(i);
                 }

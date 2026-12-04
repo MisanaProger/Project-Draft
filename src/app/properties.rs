@@ -184,8 +184,12 @@ impl DgApp {
                 Def::Unfold { at, .. } => {
                     ui.label("Место на эпюре");
                     ui.horizontal(|ui| {
-                        changed |= ui.add(egui::DragValue::new(&mut at[0]).speed(1.0).prefix("← ")).changed();
-                        changed |= ui.add(egui::DragValue::new(&mut at[1]).speed(1.0).prefix("↓ ")).changed();
+                        let [ax, ay] = at;
+                        for (v, p) in [(ax, "← "), (ay, "↓ ")] {
+                            let r = ui.add(egui::DragValue::new(v).speed(1.0).prefix(p));
+                            underline(&r);
+                            changed |= r.changed();
+                        }
                     });
                     ui.end_row();
                 }

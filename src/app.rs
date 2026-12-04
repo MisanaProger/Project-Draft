@@ -179,7 +179,21 @@ impl Default for DgApp {
 /// Зарегистрировать поле ввода диалога для перехода Enter / ↑ / ↓.
 fn reg(fields: &mut Vec<(egui::Id, bool)>, numeric: bool, r: egui::Response) -> egui::Response {
     fields.push((r.id, numeric));
+    underline(&r);
     r
+}
+
+/// Нижняя линия поля ввода в диалоге (рамки у полей нет): в фокусе — синяя.
+fn underline(r: &egui::Response) {
+    let (w, c) = if r.has_focus() {
+        (1.5, themed(Color32::from_rgb(33, 118, 220), Color32::from_rgb(110, 170, 240)))
+    } else if r.hovered() {
+        (1.0, gray(130))
+    } else {
+        (1.0, gray(190))
+    };
+    let y = r.rect.bottom() - 0.5;
+    r.ctx.layer_painter(r.layer_id).hline(r.rect.x_range(), y, egui::Stroke::new(w, c));
 }
 
 fn red() -> Color32 {
