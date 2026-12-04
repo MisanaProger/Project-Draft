@@ -121,6 +121,66 @@ pub enum Def {
         #[serde(default)]
         align: Option<AuxAlign>,
     },
+
+    // ----- способ вращения
+    /// Точка `p`, повёрнутая вокруг проецирующей оси, которая проходит через точку `c`
+    /// перпендикулярно плоскости проекций `plane`, на угол `angle` (в градусах,
+    /// положительный — против часовой стрелки на эпюре).
+    PointRot { p: Id, c: Id, plane: RotPlane, angle: f64 },
+}
+
+/// Плоскость проекций, перпендикулярно которой направлена ось вращения.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RotPlane {
+    Main(Proj),
+    Aux(Id),
+}
+
+impl RotPlane {
+    /// Рамка плоскости (для доп. плоскости — из вычисленной геометрии).
+    pub fn frame(self, g: &HashMap<Id, Geo>) -> Option<Frame> {
+        match self {
+            RotPlane::Main(pr) => Some(Frame::main(pr)),
+            RotPlane::Aux(id) => match g.get(&id) {
+                Some(Geo::Aux(ag)) => Some(ag.frame),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// Ориентация поля плоскости на эпюре: +1 или −1 (зеркальное).
+fn frame_det(f: &Frame) -> f64 {
+    if f.du.0 * f.dv.1 - f.du.1 * f.dv.0 < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// Поворот точки `p` вокруг оси через `c`, перпендикулярной плоскости с рамкой `f`,
+/// на `deg` градусов против часовой стрелки на эпюре.
+pub fn rotate_point(f: &Frame, c: V3, p: V3, deg: f64) -> V3 {
+    // поворот в координатах поля на φ выглядит на эпюре как поворот на φ·det
+    // (ось y эпюра направлена вниз, как на экране)
+    let phi = -deg.to_radians() * frame_det(f);
+    let k = f.eu.cross(f.ev).normalized();
+    let v = p - c;
+    let (sn, cs) = phi.sin_cos();
+    c + v * cs + k.cross(v) * sn + k * (k.dot(v) * (1.0 - cs))
+}
+
+/// Угол поворота (в градусах, наименьший по модулю), после которого проекция
+/// отрезка `a`–`b` на плоскость станет параллельной оси проекций (направлению `du`).
+pub fn align_angle(f: &Frame, a: V3, b: V3) -> Option<f64> {
+    let (sa, sb) = (f.st(a), f.st(b));
+    let d = (sb.0 - sa.0, sb.1 - sa.1);
+    if d.0.hypot(d.1) < 1e-9 {
+        return None;
+    }
+    let mut phi = -d.1.atan2(d.0).to_degrees();
+    if phi > 90.0 {
+        phi -= 180.0;
+    } else if phi <= -90.0 {
+        phi += 180.0;
+    }
+    Some(-phi * frame_det(f))
 }
 
 /// Ограничение оси дополнительной плоскости проекций.
@@ -159,7 +219,7 @@ pub enum Kind {
 impl Def {
     pub fn kind(&self) -> Kind {
         match self {
-            Def::Point { .. } | Def::PointLL { .. } | Def::PointLP { .. } => Kind::Point,
+            Def::Point { .. } | Def::PointLL { .. } | Def::PointLP { .. } | Def::PointRot { .. } => Kind::Point,
             Def::Segment { .. } | Def::Line { .. } | Def::LinePP { .. } => Kind::Linear,
             Def::Circle { .. } | Def::Circle3P { .. } | Def::Spline { .. } => Kind::Curve,
             Def::SurfCyl { .. }
@@ -184,6 +244,10 @@ impl Def {
             Def::SurfRev { axis, genr } => vec![axis, genr],
             Def::AuxProj { parent, align, .. } => parent.into_iter().chain(align.map(|a| a.refs()).unwrap_or_default()).collect(),
             Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
+            Def::PointRot { p, c, plane, .. } => match plane {
+                RotPlane::Aux(a) => vec![p, c, a],
+                RotPlane::Main(_) => vec![p, c],
+            },
             Def::PointLL { a, b }
             | Def::Segment { a, b }
             | Def::Line { a, b }
@@ -583,6 +647,16 @@ impl Scene {
         match *def {
             Def::Point { p } => format!("({}; {}; {})", fmt(p.x), fmt(p.y), fmt(p.z)),
             Def::PointLL { a, b } => format!("{} ∩ {}", n(a), n(b)),
+            Def::PointRot { p, c, plane, angle } => format!(
+                "{} повёрнута вокруг {} ⊥ {} на {}°",
+                n(p),
+                n(c),
+                match plane {
+                    RotPlane::Main(pr) => pr.name().to_string(),
+                    RotPlane::Aux(a) => n(a),
+                },
+                fmt(angle)
+            ),
             Def::PointLP { line, plane } => format!("{} ∩ {}", n(line), n(plane)),
             Def::Segment { a, b } => format!("отрезок [{}{}]", n(a), n(b)),
             Def::Line { a, b } => format!("прямая ({}{})", n(a), n(b)),
@@ -802,6 +876,10 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
     let r: Result<Geo, Geo> = (|| {
         Ok(match *def {
             Def::Point { p } => Geo::Point(p),
+            Def::PointRot { p, c, plane, angle } => {
+                let f = plane.frame(g).ok_or_else(|| Invalid("плоскость вращения не определена".into()))?;
+                Geo::Point(rotate_point(&f, point(c)?, point(p)?, angle))
+            }
             Def::PointLL { a, b } => {
                 match intersect_lines(line(a)?, line(b)?, tol.max(1e-6)) {
                     LineLineResult::Point(p) => Geo::Point(p),
@@ -1106,6 +1184,32 @@ mod tests {
         // π₅ сдвинулась на эпюре вместе с π₄
         let o5 = sub(b5.frame.o2, f5.o2);
         assert!((o5.0 - o.0).abs() + (o5.1 - o.1).abs() < 1e-9);
+    }
+
+    /// Вращение вокруг горизонтально-проецирующей оси: z не меняется, на эпюре
+    /// проекция вращается вокруг центра против часовой стрелки; «∥ оси» даёт
+    /// натуральную величину во фронтальной проекции.
+    #[test]
+    fn rotation_about_projecting_axis() {
+        let f = Frame::main(Proj::H);
+        let c = V3::new(10.0, 10.0, 0.0);
+        let p = V3::new(20.0, 10.0, 7.0);
+        let q = rotate_point(&f, c, p, 90.0);
+        assert!((q.z - 7.0).abs() < 1e-9);
+        // на эпюре (ось y вниз, как на экране) поворот — против часовой стрелки
+        let e = |v: V3| f.epure_of(v);
+        let (ec, ep, eq) = (e(c), e(p), e(q));
+        let cross = (ep.0 - ec.0) * (eq.1 - ec.1) - (ep.1 - ec.1) * (eq.0 - ec.0);
+        assert!(cross < 0.0, "ожидался поворот против часовой: {cross}");
+        // ∥ оси x: после поворота y одинаковы, длина фронтальной проекции = длине отрезка
+        let (a, b) = (V3::new(30.0, 5.0, 10.0), V3::new(10.0, 25.0, 40.0));
+        for fr in [Frame::main(Proj::H), Frame::main(Proj::V)] {
+            let t = align_angle(&fr, a, b).unwrap();
+            let b1 = rotate_point(&fr, a, b, t);
+            let (sa, sb) = (fr.st(a), fr.st(b1));
+            assert!((sa.1 - sb.1).abs() < 1e-9, "{t}");
+            assert!(((b1 - a).len() - (b - a).len()).abs() < 1e-9);
+        }
     }
 
     #[test]
