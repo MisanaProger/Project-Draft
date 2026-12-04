@@ -25,6 +25,10 @@ pub struct Settings {
     pub snap: f64,
     /// Показывать невидимые участки линий в 3D пунктиром/бледно.
     pub show_hidden: bool,
+    /// Значки ограничений на чертеже.
+    pub show_constraints: bool,
+    /// Образующие линейчатых поверхностей.
+    pub show_generators: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +42,8 @@ impl Default for Settings {
             show_grid: false,
             snap: 1.0,
             show_hidden: true,
+            show_constraints: true,
+            show_generators: true,
         }
     }
 }
@@ -62,6 +68,8 @@ pub fn work_box(geo: &HashMap<Id, Geo>) -> Aabb {
                 add(*b);
             }
             Geo::Plane(_, pts) => pts.iter().for_each(|p| add(*p)),
+            Geo::Curve(pts, _) => pts.iter().for_each(|p| add(*p)),
+            Geo::Surface(sg) => sg.points().for_each(|p| add(*p)),
             _ => {}
         }
     }
@@ -92,17 +100,100 @@ pub fn with_alpha(c: Color32, a: u8) -> Color32 {
 }
 
 /// Нижний индекс: "A" + 1 → "A₁".
+/// Штрихи проекции по номеру плоскости: П₁ → ′, П₂ → ″, П₃ → ‴,
+/// дополнительные П₄, П₅… → римские цифры (Aᴵⱽ, Aⱽ…).
+pub fn prime(idx: u8) -> &'static str {
+    match idx {
+        0 => "₀",
+        1 => "′",
+        2 => "″",
+        3 => "‴",
+        4 => "ᴵⱽ",
+        5 => "ⱽ",
+        6 => "ⱽᴵ",
+        7 => "ⱽᴵᴵ",
+        8 => "ⱽᴵᴵᴵ",
+        _ => "*",
+    }
+}
+
+/// Обозначение проекции объекта: A → A′ (П₁), A″ (П₂), A‴ (П₃);
+/// имя из нескольких заглавных букв — штрих у каждой: AB → A′B′.
 pub fn sub(name: &str, idx: u8) -> String {
-    let s = match idx {
-        0 => '₀',
-        1 => '₁',
-        2 => '₂',
-        _ => '₃',
-    };
-    format!("{name}{s}")
+    let s = prime(idx);
+    let caps = name.chars().count() > 1 && name.chars().all(|ch| ch.is_uppercase());
+    if caps {
+        name.chars().map(|ch| format!("{ch}{s}")).collect()
+    } else {
+        format!("{name}{s}")
+    }
 }
 
 pub const AXIS_COLOR: Color32 = Color32::from_rgb(40, 40, 40);
 pub const LINK_COLOR: Color32 = Color32::from_rgb(120, 120, 120);
 pub const SELECT_COLOR: Color32 = Color32::from_rgb(255, 170, 0);
 pub const BG_COLOR: Color32 = Color32::from_rgb(252, 252, 248);
+
+/// Подпись ограничения на чертеже.
+pub struct Note {
+    /// Ограничение, к которому относится подпись.
+    pub cid: crate::scene::Id,
+    pub at: crate::geom::V3,
+    /// Поле эпюра, в котором показывается подпись.
+    pub proj: crate::geom::Proj,
+    pub text: String,
+    pub ok: bool,
+    pub selected: bool,
+}
+
+/// Дополнительные элементы, рисуемые поверх видов.
+#[derive(Default)]
+pub struct Overlay {
+    /// Первая точка новой оси дополнительной плоскости проекций.
+    /// (точка эпюра в единицах длины от O, ось y вниз)
+    pub aux_first: Option<(f64, f64)>,
+    /// Первая указанная проекция строящейся точки: (поле, координаты в поле).
+    pub pending: Option<(crate::geom::Proj, f64, f64)>,
+    pub notes: Vec<Note>,
+    /// Подсказка-курсор: инструмент ждёт щелчка.
+    pub placing: bool,
+}
+
+/// Цвет измерений (анализ 3D).
+pub const MEASURE_COLOR: Color32 = Color32::from_rgb(130, 60, 190);
+pub const OK_COLOR: Color32 = Color32::from_rgb(30, 120, 60);
+pub const BAD_COLOR: Color32 = Color32::from_rgb(210, 40, 40);
+
+/// Плашка с подписью ограничения. Сдвигается вниз, пока не перестанет
+/// перекрывать уже размещённые плашки (`placed`).
+pub fn note_label(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    n: &Note,
+    placed: &mut Vec<egui::Rect>,
+) -> egui::Rect {
+    let col = if n.ok { OK_COLOR } else { BAD_COLOR };
+    let galley = painter.layout_no_wrap(n.text.clone(), egui::FontId::proportional(12.0), col);
+    let mut pos = pos;
+    let mut rect = egui::Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(4.0, 1.0));
+    for _ in 0..12 {
+        match placed.iter().find(|r| r.intersects(rect)) {
+            Some(r) => {
+                let dy = r.bottom() - rect.top() + 2.0;
+                pos.y += dy;
+                rect = rect.translate(egui::vec2(0.0, dy));
+            }
+            None => break,
+        }
+    }
+    placed.push(rect);
+    let fill = if n.selected {
+        with_alpha(SELECT_COLOR, 200)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 225)
+    };
+    painter.rect_filled(rect, 3.0, fill);
+    painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, col), egui::StrokeKind::Inside);
+    painter.galley(pos, galley, col);
+    rect
+}

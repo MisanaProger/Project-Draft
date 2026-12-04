@@ -1,0 +1,324 @@
+//! Векторные иконки панели инструментов (рисуются средствами egui).
+
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, vec2};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Select,
+    Point,
+    Segment,
+    Line,
+    Plane,
+    LineLine,
+    LinePlane,
+    PlanePlane,
+    Dimension,
+    Coincident,
+    Parallel,
+    Perp,
+    Horizontal,
+    Vertical,
+    Equal,
+    Fix,
+    Plane3,
+    Circle,
+    Spline,
+    Ruled,
+    NonRuled,
+    AuxPlane,
+    MeasDist,
+    MeasAngle,
+    MeasPointPlane,
+    MeasLinePlane,
+    MeasPlanes,
+}
+
+/// Нарисовать иконку в квадрате `r` цветом `c` (акцент — `acc`).
+pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
+    let s = r.width() / 24.0;
+    let at = |x: f32, y: f32| -> Pos2 { r.min + vec2(x * s, y * s) };
+    let st = Stroke::new(1.6 * s.max(0.8), c);
+    let thin = Stroke::new(1.1 * s.max(0.8), c);
+    let dot = |q: Pos2, rad: f32, col: Color32| {
+        p.circle_filled(q, rad * s, col);
+    };
+    let line = |a: Pos2, b: Pos2, stroke: Stroke| {
+        p.line_segment([a, b], stroke);
+    };
+    let quad = |pts: [Pos2; 4], fill: Color32| {
+        p.add(Shape::convex_polygon(pts.to_vec(), fill, thin));
+    };
+    let fill = Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 70);
+
+    match icon {
+        Icon::Select => {
+            let pts = vec![
+                at(6.0, 3.0),
+                at(6.0, 19.0),
+                at(10.0, 15.0),
+                at(13.0, 21.0),
+                at(15.5, 20.0),
+                at(12.5, 14.0),
+                at(18.0, 14.0),
+            ];
+            p.add(Shape::closed_line(pts, st));
+        }
+        Icon::Point => {
+            line(at(4.0, 12.0), at(20.0, 12.0), thin);
+            line(at(12.0, 4.0), at(12.0, 20.0), thin);
+            dot(at(12.0, 12.0), 3.4, acc);
+        }
+        Icon::Segment => {
+            line(at(5.0, 18.0), at(19.0, 6.0), st);
+            dot(at(5.0, 18.0), 2.6, acc);
+            dot(at(19.0, 6.0), 2.6, acc);
+        }
+        Icon::Line => {
+            line(at(2.0, 21.0), at(22.0, 3.0), st);
+            dot(at(7.5, 16.0), 2.4, acc);
+            dot(at(16.5, 8.0), 2.4, acc);
+        }
+        Icon::Plane => {
+            quad([at(3.0, 17.0), at(9.0, 7.0), at(21.0, 7.0), at(15.0, 17.0)], fill);
+        }
+        Icon::LineLine => {
+            line(at(3.0, 18.0), at(21.0, 6.0), st);
+            line(at(3.0, 6.0), at(21.0, 18.0), st);
+            dot(at(12.0, 12.0), 2.8, acc);
+        }
+        Icon::LinePlane => {
+            quad([at(2.0, 18.0), at(7.0, 10.0), at(22.0, 10.0), at(17.0, 18.0)], fill);
+            line(at(12.0, 2.0), at(12.0, 22.0), st);
+            dot(at(12.0, 14.0), 2.6, acc);
+        }
+        Icon::PlanePlane => {
+            quad([at(2.0, 16.0), at(7.0, 9.0), at(18.0, 9.0), at(13.0, 16.0)], fill);
+            quad([at(9.0, 21.0), at(9.0, 4.0), at(15.0, 4.0), at(15.0, 21.0)], fill);
+            line(at(9.0, 12.5), at(15.0, 12.5), Stroke::new(2.2 * s, acc));
+        }
+        Icon::Dimension => {
+            line(at(4.0, 6.0), at(4.0, 18.0), thin);
+            line(at(20.0, 6.0), at(20.0, 18.0), thin);
+            line(at(4.0, 12.0), at(20.0, 12.0), st);
+            for (tip, dir) in [(at(4.0, 12.0), 1.0f32), (at(20.0, 12.0), -1.0)] {
+                p.add(Shape::convex_polygon(
+                    vec![tip, tip + vec2(4.5 * dir * s, -2.5 * s), tip + vec2(4.5 * dir * s, 2.5 * s)],
+                    c,
+                    Stroke::NONE,
+                ));
+            }
+            p.text(
+                at(12.0, 7.5),
+                egui::Align2::CENTER_CENTER,
+                "50",
+                egui::FontId::proportional(7.5 * s),
+                acc,
+            );
+        }
+        Icon::Coincident => {
+            line(at(3.0, 19.0), at(21.0, 5.0), st);
+            p.circle_stroke(at(12.0, 12.0), 4.5 * s, Stroke::new(1.4 * s, acc));
+            dot(at(12.0, 12.0), 2.2, acc);
+        }
+        Icon::Parallel => {
+            line(at(4.0, 18.0), at(14.0, 4.0), st);
+            line(at(10.0, 20.0), at(20.0, 6.0), Stroke::new(1.6 * s, acc));
+        }
+        Icon::Perp => {
+            line(at(4.0, 19.0), at(20.0, 19.0), st);
+            line(at(12.0, 4.0), at(12.0, 19.0), Stroke::new(1.6 * s, acc));
+            p.add(Shape::line(
+                vec![at(12.0, 15.0), at(16.0, 15.0), at(16.0, 19.0)],
+                thin,
+            ));
+        }
+        Icon::Horizontal => {
+            line(at(3.0, 14.0), at(21.0, 14.0), Stroke::new(1.8 * s, acc));
+            dot(at(6.0, 14.0), 2.3, c);
+            dot(at(18.0, 14.0), 2.3, c);
+            p.text(at(12.0, 7.0), egui::Align2::CENTER_CENTER, "H", egui::FontId::proportional(8.0 * s), c);
+        }
+        Icon::Vertical => {
+            line(at(12.0, 3.0), at(12.0, 21.0), Stroke::new(1.8 * s, acc));
+            dot(at(12.0, 6.0), 2.3, c);
+            dot(at(12.0, 18.0), 2.3, c);
+            p.text(at(18.0, 12.0), egui::Align2::CENTER_CENTER, "V", egui::FontId::proportional(8.0 * s), c);
+        }
+        Icon::Equal => {
+            line(at(5.0, 9.0), at(19.0, 9.0), Stroke::new(2.2 * s, acc));
+            line(at(5.0, 15.0), at(19.0, 15.0), Stroke::new(2.2 * s, acc));
+        }
+        Icon::Plane3 => {
+            p.add(Shape::convex_polygon(
+                vec![at(4.0, 19.0), at(12.0, 4.0), at(20.0, 16.0)],
+                fill,
+                thin,
+            ));
+            dot(at(4.0, 19.0), 2.4, acc);
+            dot(at(12.0, 4.0), 2.4, acc);
+            dot(at(20.0, 16.0), 2.4, acc);
+        }
+        Icon::Circle => {
+            p.circle_stroke(at(12.0, 12.0), 8.0 * s, st);
+            dot(at(12.0, 12.0), 1.8, acc);
+            line(at(12.0, 12.0), at(18.0, 7.0), thin);
+        }
+        Icon::Spline => {
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|k| {
+                    let t = k as f32 / 20.0;
+                    at(3.0 + 18.0 * t, 12.0 - 7.0 * (t * std::f32::consts::TAU * 0.9).sin())
+                })
+                .collect();
+            p.add(Shape::line(pts, st));
+            dot(at(3.0, 12.0), 2.2, acc);
+            dot(at(21.0, 12.0 - 7.0 * (std::f32::consts::TAU * 0.9).sin()), 2.2, acc);
+        }
+        Icon::Ruled => {
+            // две направляющие и образующие между ними
+            let top: Vec<Pos2> = (0..=10).map(|k| at(3.0 + k as f32 * 1.8, 5.0 + ((k as f32) * 0.6).sin() * 2.0)).collect();
+            let bot: Vec<Pos2> = (0..=10).map(|k| at(3.0 + k as f32 * 1.8, 19.0 - ((k as f32) * 0.5).cos() * 1.5)).collect();
+            for k in (0..=10).step_by(2) {
+                line(top[k], bot[k], Stroke::new(1.0 * s, acc));
+            }
+            p.add(Shape::line(top, st));
+            p.add(Shape::line(bot, st));
+        }
+        Icon::NonRuled => {
+            p.circle_filled(at(12.0, 12.0), 9.0 * s, fill);
+            p.circle_stroke(at(12.0, 12.0), 9.0 * s, st);
+            let eq: Vec<Pos2> = (0..=24)
+                .map(|k| {
+                    let a = k as f32 / 24.0 * std::f32::consts::TAU;
+                    at(12.0 + 9.0 * a.cos(), 12.0 + 3.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(eq, Stroke::new(1.0 * s, acc)));
+        }
+        Icon::AuxPlane => {
+            // ось x12, новая ось x14 и проекции точки: A' → Aᴵⱽ
+            line(at(2.0, 9.0), at(22.0, 9.0), thin);
+            line(at(3.0, 21.0), at(21.0, 4.0), st);
+            let a1 = at(6.0, 13.0);
+            dot(a1, 2.2, c);
+            // перпендикуляр к новой оси
+            let foot = at(10.6, 13.8);
+            line(a1, at(16.0, 19.5), Stroke::new(1.0 * s, acc));
+            let _ = foot;
+            dot(at(16.0, 19.5), 2.6, acc);
+        }
+        Icon::MeasDist => {
+            // линейка с размером «3D»
+            p.add(Shape::convex_polygon(
+                vec![at(2.0, 14.0), at(22.0, 14.0), at(22.0, 20.0), at(2.0, 20.0)],
+                fill,
+                thin,
+            ));
+            for i in 0..6 {
+                let x = 4.0 + i as f32 * 3.4;
+                line(at(x, 14.0), at(x, if i % 2 == 0 { 17.5 } else { 16.0 }), thin);
+            }
+            line(at(3.0, 7.0), at(21.0, 7.0), Stroke::new(1.4 * s, acc));
+            for (tip, dir) in [(at(3.0, 7.0), 1.0f32), (at(21.0, 7.0), -1.0)] {
+                p.add(Shape::convex_polygon(
+                    vec![tip, tip + vec2(3.5 * dir * s, -2.2 * s), tip + vec2(3.5 * dir * s, 2.2 * s)],
+                    acc,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        Icon::MeasAngle => {
+            line(at(4.0, 20.0), at(22.0, 20.0), st);
+            line(at(4.0, 20.0), at(18.0, 5.0), st);
+            let arc: Vec<Pos2> = (0..=12)
+                .map(|k| {
+                    let a = -(k as f32 / 12.0) * 0.82;
+                    at(4.0 + 11.0 * a.cos(), 20.0 + 11.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, Stroke::new(1.5 * s, acc)));
+        }
+        Icon::MeasPointPlane => {
+            quad([at(2.0, 20.0), at(7.0, 13.0), at(22.0, 13.0), at(17.0, 20.0)], fill);
+            p.extend(Shape::dashed_line(&[at(12.0, 4.0), at(12.0, 16.5)], Stroke::new(1.3 * s, acc), 2.0 * s, 1.5 * s));
+            dot(at(12.0, 4.0), 2.6, acc);
+            dot(at(12.0, 16.5), 1.6, c);
+        }
+        Icon::MeasLinePlane => {
+            quad([at(2.0, 20.0), at(7.0, 13.0), at(22.0, 13.0), at(17.0, 20.0)], fill);
+            line(at(6.0, 3.0), at(14.0, 16.5), st);
+            let arc: Vec<Pos2> = (0..=8)
+                .map(|k| {
+                    let a = std::f32::consts::PI + (k as f32 / 8.0) * 1.0;
+                    at(14.0 + 6.0 * a.cos(), 16.5 + 6.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, Stroke::new(1.4 * s, acc)));
+        }
+        Icon::MeasPlanes => {
+            quad([at(2.0, 20.0), at(7.0, 14.0), at(22.0, 14.0), at(17.0, 20.0)], fill);
+            quad([at(7.0, 14.0), at(12.0, 3.0), at(23.0, 3.0), at(22.0, 14.0)], fill);
+            let arc: Vec<Pos2> = (0..=8)
+                .map(|k| {
+                    let a = -(k as f32 / 8.0) * 1.1;
+                    at(7.0 + 6.0 * a.cos(), 14.0 + 6.0 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, Stroke::new(1.5 * s, acc)));
+        }
+        Icon::Fix => {
+            // точка на «земле» с штриховкой
+            line(at(12.0, 6.0), at(12.0, 15.0), st);
+            dot(at(12.0, 6.0), 2.8, acc);
+            line(at(4.0, 15.0), at(20.0, 15.0), st);
+            for i in 0..5 {
+                let x = 5.0 + i as f32 * 3.5;
+                line(at(x, 15.0), at(x - 3.0, 20.0), thin);
+            }
+        }
+    }
+}
+
+/// Кнопка-иконка панели инструментов.
+pub fn button(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str) -> egui::Response {
+    let size = Vec2::splat(30.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let visuals = ui.visuals();
+    let bg = if active {
+        Color32::from_rgb(210, 228, 250)
+    } else if resp.hovered() {
+        Color32::from_gray(232)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 4.0, bg);
+    if active {
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0, Color32::from_rgb(70, 130, 210)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let c = if active {
+        Color32::from_rgb(20, 70, 150)
+    } else {
+        visuals.text_color()
+    };
+    let acc = Color32::from_rgb(33, 118, 220);
+    paint(ui.painter(), rect.shrink(4.0), icon, c, acc);
+    resp.on_hover_text(tip)
+}
+
+/// Малый значок для дерева построений.
+pub fn small(ui: &mut egui::Ui, icon: Icon) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+    paint(
+        ui.painter(),
+        rect,
+        icon,
+        ui.visuals().text_color(),
+        Color32::from_rgb(33, 118, 220),
+    );
+}
+

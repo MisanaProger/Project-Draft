@@ -3,7 +3,10 @@
 //! Объекты хранятся в порядке создания; производный объект может ссылаться
 //! только на уже существующие, поэтому вычисление идёт одним проходом.
 
+use crate::constraints::{CKind, Constraint};
+use crate::geom::Proj;
 use crate::geom::*;
+use crate::surfaces::{self as sf, SurfGeo};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -72,6 +75,48 @@ pub enum Def {
     PlanePerp { p: Id, line: Id },
     /// Плоскость через точку параллельно другой плоскости.
     PlanePar { p: Id, plane: Id },
+
+    // ----- кривые
+    /// Окружность уровня: центр, плоскость окружности ∥ плоскости проекций.
+    Circle { c: Id, axis: Axis, r: f64 },
+    /// Окружность через три точки.
+    Circle3P { a: Id, b: Id, c: Id },
+    /// Кривая (сплайн) через точки.
+    Spline { pts: Vec<Id>, closed: bool },
+
+    // ----- линейчатые поверхности
+    /// Цилиндрическая: направляющая, образующая (отрезок задаёт направление и длину),
+    /// необязательно — ограничивающая плоскость.
+    SurfCyl { dir: Id, genr: Id, bound: Option<Id> },
+    /// Коническая: направляющая и вершина.
+    SurfCone { dir: Id, apex: Id },
+    /// Линейчатая с двумя направляющими (цилиндроид, косая плоскость…),
+    /// ограниченная этими направляющими.
+    SurfRuled { a: Id, b: Id },
+
+    // ----- поверхности вращения и нелинейчатые
+    /// Поверхность вращения образующей вокруг оси.
+    SurfRev { axis: Id, genr: Id },
+    /// Сфера.
+    Sphere { c: Id, r: f64 },
+    /// Тор: центр, ось ⊥ плоскости уровня, радиусы R (до центра образующей) и r.
+    Torus { c: Id, axis: Axis, big: f64, small: f64 },
+
+    // ----- дополнительные плоскости проекций (способ замены плоскостей)
+    /// Дополнительная плоскость проекций П₄ (П₅…), перпендикулярная базовой:
+    /// основной плоскости `base` (П₁, П₂, П₃) или, если задан `parent`, другой
+    /// дополнительной плоскости (П₅ ⊥ П₄ и т. д.). Новая ось проекций задана двумя
+    /// точками `p`, `q` в координатах поля базовой плоскости (для П₁ — (x, y),
+    /// для П₂ — (x, z), для дополнительной — (вдоль её оси, высота)).
+    /// `side` (±1) — по какую сторону от новой оси откладываются новые проекции.
+    AuxProj {
+        base: Proj,
+        #[serde(default)]
+        parent: Option<Id>,
+        p: [f64; 2],
+        q: [f64; 2],
+        side: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +124,10 @@ pub enum Kind {
     Point,
     Linear,
     Plane,
+    Curve,
+    Surface,
+    /// Дополнительная плоскость проекций.
+    Aux,
 }
 
 impl Def {
@@ -86,12 +135,28 @@ impl Def {
         match self {
             Def::Point { .. } | Def::PointLL { .. } | Def::PointLP { .. } => Kind::Point,
             Def::Segment { .. } | Def::Line { .. } | Def::LinePP { .. } => Kind::Linear,
+            Def::Circle { .. } | Def::Circle3P { .. } | Def::Spline { .. } => Kind::Curve,
+            Def::SurfCyl { .. }
+            | Def::SurfCone { .. }
+            | Def::SurfRuled { .. }
+            | Def::SurfRev { .. }
+            | Def::Sphere { .. }
+            | Def::Torus { .. } => Kind::Surface,
+            Def::AuxProj { .. } => Kind::Aux,
             _ => Kind::Plane,
         }
     }
 
     pub fn deps(&self) -> Vec<Id> {
         match *self {
+            Def::Circle { c, .. } | Def::Sphere { c, .. } | Def::Torus { c, .. } => vec![c],
+            Def::Circle3P { a, b, c } => vec![a, b, c],
+            Def::Spline { ref pts, .. } => pts.clone(),
+            Def::SurfCyl { dir, genr, bound } => std::iter::once(dir).chain([genr]).chain(bound).collect(),
+            Def::SurfCone { dir, apex } => vec![dir, apex],
+            Def::SurfRuled { a, b } => vec![a, b],
+            Def::SurfRev { axis, genr } => vec![axis, genr],
+            Def::AuxProj { parent, .. } => parent.into_iter().collect(),
             Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
             Def::PointLL { a, b }
             | Def::Segment { a, b }
@@ -124,7 +189,122 @@ pub enum Geo {
     Line(Line3),
     /// Плоскость + опорные точки (например, треугольник ABC), если есть.
     Plane(Plane3, Vec<V3>),
+    /// Кривая: ломаная (плотная дискретизация) и признак замкнутости.
+    Curve(Vec<V3>, bool),
+    Surface(Box<SurfGeo>),
+    Aux(Box<AuxGeo>),
     Invalid(String),
+}
+
+/// Плоскость проекций вместе с её положением на эпюре («рамка»).
+///
+/// Точка плоскости с координатами поля (s, t) — это `o3 + eu·s + ev·t` в
+/// пространстве и `o2 + du·s + dv·t` на эпюре (в единицах длины, ось экрана
+/// y направлена вниз, начало — точка O). Совмещение плоскости с эпюром —
+/// поворот без искажений, поэтому `du`, `dv` — ортонормированная пара.
+/// `n` — нормаль к плоскости, направленная к объектам: «высота» точки над
+/// плоскостью — это расстояние её следующей проекции от новой оси.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub o3: V3,
+    pub eu: V3,
+    pub ev: V3,
+    pub n: V3,
+    pub o2: (f64, f64),
+    pub du: (f64, f64),
+    pub dv: (f64, f64),
+}
+
+fn dot2(a: (f64, f64), b: (f64, f64)) -> f64 {
+    a.0 * b.0 + a.1 * b.1
+}
+
+impl Frame {
+    /// Основные плоскости проекций: П₁ (x, y), П₂ (x, z), П₃ (y, z).
+    pub fn main(pr: Proj) -> Frame {
+        match pr {
+            Proj::H => Frame { o3: V3::ZERO, eu: V3::X, ev: V3::Y, n: V3::Z, o2: (0.0, 0.0), du: (-1.0, 0.0), dv: (0.0, 1.0) },
+            Proj::V => Frame { o3: V3::ZERO, eu: V3::X, ev: V3::Z, n: V3::Y, o2: (0.0, 0.0), du: (-1.0, 0.0), dv: (0.0, -1.0) },
+            Proj::W => Frame { o3: V3::ZERO, eu: V3::Y, ev: V3::Z, n: V3::X, o2: (0.0, 0.0), du: (1.0, 0.0), dv: (0.0, -1.0) },
+        }
+    }
+    /// Координаты поля (s, t) проекции точки.
+    pub fn st(&self, a: V3) -> (f64, f64) {
+        let r = a - self.o3;
+        (r.dot(self.eu), r.dot(self.ev))
+    }
+    /// Точка эпюра по координатам поля.
+    pub fn epure(&self, st: (f64, f64)) -> (f64, f64) {
+        (
+            self.o2.0 + self.du.0 * st.0 + self.dv.0 * st.1,
+            self.o2.1 + self.du.1 * st.0 + self.dv.1 * st.1,
+        )
+    }
+    /// Проекция точки на эпюре.
+    pub fn epure_of(&self, a: V3) -> (f64, f64) {
+        self.epure(self.st(a))
+    }
+    /// Координаты поля по точке эпюра.
+    pub fn st_of(&self, w: (f64, f64)) -> (f64, f64) {
+        let r = (w.0 - self.o2.0, w.1 - self.o2.1);
+        (dot2(r, self.du), dot2(r, self.dv))
+    }
+    /// Точка пространства в плоскости по координатам поля.
+    pub fn point3(&self, st: (f64, f64)) -> V3 {
+        self.o3 + self.eu * st.0 + self.ev * st.1
+    }
+
+    /// Новая плоскость проекций ⊥ этой, с осью через точки поля `p`, `q`.
+    /// `side` — с какой стороны оси (по нормали к ней) откладываются новые проекции.
+    pub fn child(&self, p: (f64, f64), q: (f64, f64), side: f64) -> Option<Frame> {
+        let (p3, q3) = (self.point3(p), self.point3(q));
+        let l = (q3 - p3).len();
+        if l < 1e-9 {
+            return None;
+        }
+        let eu = (q3 - p3) / l;
+        let (p2, q2) = (self.epure(p), self.epure(q));
+        let du = ((q2.0 - p2.0) / l, (q2.1 - p2.1) / l);
+        let side = if side < 0.0 { -1.0 } else { 1.0 };
+        let dv = (-du.1 * side, du.0 * side);
+        // направление к объектам — в базовой плоскости, против новых проекций
+        let back = self.st_of((p2.0 - dv.0, p2.1 - dv.1));
+        let n = (self.point3(back) - p3).normalized();
+        Some(Frame { o3: p3, eu, ev: self.n, n, o2: p2, du, dv })
+    }
+
+    /// Сторона для новых проекций: противоположная той, где лежат проекции
+    /// `points` на этой плоскости (так плоскость «поворачивается» от объектов).
+    pub fn auto_side(&self, p: (f64, f64), q: (f64, f64), points: &[V3]) -> f64 {
+        let Some(f) = self.child(p, q, 1.0) else { return 1.0 };
+        let sum: f64 = points
+            .iter()
+            .map(|a| {
+                let w = self.epure_of(*a);
+                dot2((w.0 - f.o2.0, w.1 - f.o2.1), f.dv)
+            })
+            .sum();
+        if sum > 0.0 { -1.0 } else { 1.0 }
+    }
+}
+
+/// Вычисленная дополнительная плоскость проекций.
+#[derive(Clone, Copy, Debug)]
+pub struct AuxGeo {
+    pub plane: Plane3,
+    /// Рамка самой плоскости и рамка базовой плоскости.
+    pub frame: Frame,
+    pub base_frame: Frame,
+    /// Базовая плоскость: основная (`base`) или дополнительная (`parent`).
+    pub base: Proj,
+    pub parent: Option<Id>,
+}
+
+impl AuxGeo {
+    /// Ортогональная проекция точки на плоскость (в пространстве).
+    pub fn foot(&self, a: V3) -> V3 {
+        a - self.plane.n * self.plane.signed_dist(a)
+    }
 }
 
 impl Geo {
@@ -141,9 +321,18 @@ impl Geo {
             _ => None,
         }
     }
+    /// Линия как ломаная: отрезок или кривая (для направляющих поверхностей).
+    pub fn as_path(&self) -> Option<(Vec<V3>, bool)> {
+        match self {
+            Geo::Segment(a, b) => Some((vec![*a, *b], false)),
+            Geo::Curve(p, c) => Some((p.clone(), *c)),
+            _ => None,
+        }
+    }
     pub fn as_plane(&self) -> Option<Plane3> {
         match self {
             Geo::Plane(p, _) => Some(*p),
+            Geo::Aux(a) => Some(a.plane),
             _ => None,
         }
     }
@@ -153,6 +342,8 @@ impl Geo {
 pub struct Scene {
     pub objects: Vec<Object>,
     pub next_id: Id,
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
 }
 
 const PALETTE: [[u8; 3]; 8] = [
@@ -176,10 +367,6 @@ impl Scene {
         self.objects.iter_mut().find(|o| o.id == id)
     }
 
-    pub fn of_kind(&self, k: Kind) -> impl Iterator<Item = &Object> {
-        self.objects.iter().filter(move |o| o.def.kind() == k)
-    }
-
     /// Свободное имя для нового объекта данного вида.
     pub fn suggest_name(&self, k: Kind) -> String {
         let taken = |n: &str| self.objects.iter().any(|o| o.name == n);
@@ -193,6 +380,15 @@ impl Scene {
                 .map(|c| c.to_string())
                 .collect(),
             Kind::Plane => PLANE_NAMES.iter().map(|s| s.to_string()).collect(),
+            Kind::Curve => ["k", "l", "n", "q", "r", "s", "t", "u", "v", "w"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            Kind::Aux => ["П₄", "П₅", "П₆", "П₇", "П₈"].iter().map(|s| s.to_string()).collect(),
+            Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         };
         for round in 0.. {
             for c in &candidates {
@@ -242,6 +438,31 @@ impl Scene {
     pub fn remove_cascade(&mut self, id: Id) {
         let dead = self.dependents(id);
         self.objects.retain(|o| !dead.contains(&o.id));
+        self.constraints
+            .retain(|c| !c.kind.refs().iter().any(|r| dead.contains(r)));
+    }
+
+    pub fn add_constraint(&mut self, kind: CKind, proj: Proj) -> Id {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.constraints.push(Constraint {
+            id,
+            kind,
+            proj,
+            enabled: true,
+        });
+        id
+    }
+
+    /// Номер дополнительной плоскости проекций (П₄ → 4, П₅ → 5…).
+    pub fn aux_index(&self, id: Id) -> u8 {
+        let k = self
+            .objects
+            .iter()
+            .take_while(|o| o.id != id)
+            .filter(|o| o.def.kind() == Kind::Aux)
+            .count();
+        4 + k.min(4) as u8
     }
 
     /// Характерный размер сцены (для допусков).
@@ -292,6 +513,35 @@ impl Scene {
             Def::PlaneProj { kind, line } => format!("{} ∋ {}", kind.title(), n(line)),
             Def::PlanePerp { p, line } => format!("∋ {}, ⊥ {}", n(p), n(line)),
             Def::PlanePar { p, plane } => format!("∋ {}, ∥ {}", n(p), n(plane)),
+            Def::Circle { c, axis, r } => {
+                let lvl = match axis {
+                    Axis::Z => "∥ П₁",
+                    Axis::Y => "∥ П₂",
+                    Axis::X => "∥ П₃",
+                };
+                format!("окружность ({}, R = {}) {lvl}", n(c), fmt(r))
+            }
+            Def::Circle3P { a, b, c } => format!("окружность ({}, {}, {})", n(a), n(b), n(c)),
+            Def::Spline { ref pts, closed } => format!(
+                "кривая ({}){}",
+                pts.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "),
+                if closed { ", замкнутая" } else { "" }
+            ),
+            Def::SurfCyl { dir, genr, bound } => match bound {
+                Some(b) => format!("цилиндрическая: {}, ∥ {}, до {}", n(dir), n(genr), n(b)),
+                None => format!("цилиндрическая: {}, образующая {}", n(dir), n(genr)),
+            },
+            Def::SurfCone { dir, apex } => format!("коническая: {}, вершина {}", n(dir), n(apex)),
+            Def::SurfRuled { a, b } => format!("линейчатая: {} – {}", n(a), n(b)),
+            Def::SurfRev { axis, genr } => format!("вращения: ось {}, образующая {}", n(axis), n(genr)),
+            Def::Sphere { c, r } => format!("сфера ({}, R = {})", n(c), fmt(r)),
+            Def::Torus { c, big, small, .. } => {
+                format!("тор ({}, R = {}, r = {})", n(c), fmt(big), fmt(small))
+            }
+            Def::AuxProj { base, parent, .. } => format!(
+                "доп. плоскость проекций ⊥ {}",
+                parent.map(n).unwrap_or_else(|| base.name().to_string())
+            ),
         }
     }
 
@@ -305,19 +555,125 @@ impl Scene {
         let d = s.add("D".into(), Def::Point { p: V3::new(85.0, 50.0, 55.0) });
         let e = s.add("E".into(), Def::Point { p: V3::new(30.0, 20.0, 5.0) });
         let de = s.add("d".into(), Def::Segment { a: d, b: e });
-        s.add("K".into(), Def::PointLP { line: de, plane: pl });
-        for (x, y) in [(a, b), (b, c), (c, a)] {
-            let id = s.add(String::new(), Def::Segment { a: x, b: y });
-            if let Some(o) = s.get_mut(id) {
-                o.color = [90, 90, 90];
-                o.name = format!(
-                    "{}{}",
-                    if x == a { "A" } else if x == b { "B" } else { "C" },
-                    if y == a { "A" } else if y == b { "B" } else { "C" }
-                );
-            }
+        // Классическое решение: через d проводим вспомогательную
+        // горизонтально-проецирующую плоскость Σ, строим линию пересечения
+        // m = α ∩ Σ, искомая точка K = d ∩ m.
+        let sigma = s.add(
+            "Σ".into(),
+            Def::PlaneProj { kind: ProjKind::Horizontal, line: de },
+        );
+        if let Some(o) = s.get_mut(sigma) {
+            o.color = [140, 140, 150];
+        }
+        let m = s.add("m".into(), Def::LinePP { a: pl, b: sigma });
+        s.add("K".into(), Def::PointLL { a: de, b: m });
+        s
+    }
+}
+
+impl Scene {
+    /// Пример с ограничениями на эпюре: горизонталь AB заданной натуральной
+    /// величины, параллельный ей отрезок CD (параллельность проекций в П₁ и П₂),
+    /// точка K ∈ AB и перпендикуляр KE (прямой угол проецируется на П₁
+    /// без искажения, так как AB — горизонталь).
+    pub fn demo_constraints() -> Scene {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(95.0, 15.0, 30.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(40.0, 45.0, 35.0) });
+        let ab = s.add("AB".into(), Def::Segment { a, b });
+        let c = s.add("C".into(), Def::Point { p: V3::new(90.0, 55.0, 60.0) });
+        let d = s.add("D".into(), Def::Point { p: V3::new(50.0, 70.0, 70.0) });
+        let cd = s.add("CD".into(), Def::Segment { a: c, b: d });
+        let k = s.add("K".into(), Def::Point { p: V3::new(70.0, 30.0, 30.0) });
+        let e = s.add("E".into(), Def::Point { p: V3::new(80.0, 55.0, 5.0) });
+        let ke = s.add("KE".into(), Def::Segment { a: k, b: e });
+        use Proj::{H, V};
+        s.add_constraint(CKind::Fix { p: a }, V);
+        s.add_constraint(CKind::Horizontal { a: ab, b: None }, V);
+        s.add_constraint(CKind::Length { seg: ab, value: 60.0 }, H);
+        s.add_constraint(CKind::Parallel { a: ab, b: cd }, H);
+        s.add_constraint(CKind::Parallel { a: ab, b: cd }, V);
+        s.add_constraint(CKind::Length { seg: cd, value: 35.0 }, H);
+        s.add_constraint(CKind::Coincident { a: k, b: ab }, H);
+        s.add_constraint(CKind::Coincident { a: k, b: ab }, V);
+        s.add_constraint(CKind::Distance { a, b: k, value: 20.0 }, H);
+        s.add_constraint(CKind::Perp { a: ab, b: ke }, H);
+        s.add_constraint(CKind::Angle { a: ab, b: ke, value: 120.0 }, V);
+        s
+    }
+}
+
+impl Scene {
+    /// Пример с поверхностями: наклонный цилиндр, ограниченный плоскостью
+    /// общего положения, конус и сфера.
+    pub fn demo_surfaces() -> Scene {
+        let mut s = Scene::default();
+        let o1 = s.add("M".into(), Def::Point { p: V3::new(105.0, 40.0, 0.0) });
+        let k1 = s.add("k₁".into(), Def::Circle { c: o1, axis: Axis::Z, r: 18.0 });
+        let g1 = s.add("G".into(), Def::Point { p: V3::new(130.0, 20.0, 5.0) });
+        let g2 = s.add("H".into(), Def::Point { p: V3::new(115.0, 30.0, 50.0) });
+        let g = s.add("g".into(), Def::Segment { a: g1, b: g2 });
+        let a = s.add("A".into(), Def::Point { p: V3::new(140.0, 10.0, 60.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(70.0, 20.0, 40.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(110.0, 80.0, 45.0) });
+        let pl = s.add("β".into(), Def::Plane3P { a, b, c });
+        if let Some(o) = s.get_mut(pl) {
+            o.color = [150, 150, 160];
+        }
+        s.add("Φ".into(), Def::SurfCyl { dir: k1, genr: g, bound: Some(pl) });
+        let o2 = s.add("N".into(), Def::Point { p: V3::new(45.0, 40.0, 0.0) });
+        let k2 = s.add("k₂".into(), Def::Circle { c: o2, axis: Axis::Z, r: 20.0 });
+        let sp = s.add("S".into(), Def::Point { p: V3::new(40.0, 35.0, 60.0) });
+        s.add("Λ".into(), Def::SurfCone { dir: k2, apex: sp });
+        let o3 = s.add("P".into(), Def::Point { p: V3::new(-5.0, 35.0, 25.0) });
+        s.add("Σ".into(), Def::Sphere { c: o3, r: 20.0 });
+        s
+    }
+}
+
+impl Scene {
+    /// Пример способа замены плоскостей проекций: новая плоскость П₄ ⊥ П₁,
+    /// параллельная отрезку AB, — на неё AB проецируется в натуральную величину.
+    pub fn demo_aux() -> Scene {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(80.0, 15.0, 10.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(30.0, 45.0, 50.0) });
+        s.add("AB".into(), Def::Segment { a, b });
+        let c = s.add("C".into(), Def::Point { p: V3::new(60.0, 50.0, 25.0) });
+        let _ = c;
+        // ось x₁₄ ∥ A′B′ — на П₄ отрезок AB в натуральную величину
+        let pts = [V3::new(80.0, 15.0, 10.0), V3::new(30.0, 45.0, 50.0), V3::new(60.0, 50.0, 25.0)];
+        let (p, q) = ((84.0, 22.0), (34.0, 52.0));
+        let side = Frame::main(Proj::H).auto_side(p, q, &pts);
+        let p4 = s.add(
+            "П₄".into(),
+            Def::AuxProj { base: Proj::H, parent: None, p: [p.0, p.1], q: [q.0, q.1], side },
+        );
+        // ось x₄₅ ⊥ AᴵⱽBᴵⱽ — на П₅ отрезок AB проецируется в точку
+        let g = s.evaluate();
+        if let Some(Geo::Aux(ag)) = g.get(&p4) {
+            let f = ag.frame;
+            let (a4, b4) = (f.st(V3::new(80.0, 15.0, 10.0)), f.st(V3::new(30.0, 45.0, 50.0)));
+            let l = (b4.0 - a4.0).hypot(b4.1 - a4.1);
+            let w = ((b4.0 - a4.0) / l, (b4.1 - a4.1) / l);
+            let p = (b4.0 + w.0 * 12.0, b4.1 + w.1 * 12.0);
+            let q = (p.0 - w.1 * 40.0, p.1 + w.0 * 40.0);
+            let pts: Vec<V3> = g.values().filter_map(|x| x.as_point()).collect();
+            let side = f.auto_side(p, q, &pts);
+            s.add(
+                "П₅".into(),
+                Def::AuxProj { base: Proj::H, parent: Some(p4), p: [p.0, p.1], q: [q.0, q.1], side },
+            );
         }
         s
+    }
+}
+
+pub fn axis_vec(a: Axis) -> V3 {
+    match a {
+        Axis::X => V3::X,
+        Axis::Y => V3::Y,
+        Axis::Z => V3::Z,
     }
 }
 
@@ -343,6 +699,11 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
             .and_then(|x| x.as_line())
             .filter(|l| l.d.len() > EPS)
             .ok_or_else(|| Invalid(format!("прямая {} не определена", name(id))))
+    };
+    let path = |id: Id| -> Result<(Vec<V3>, bool), Geo> {
+        g.get(&id)
+            .and_then(|x| x.as_path())
+            .ok_or_else(|| Invalid(format!("линия {} не определена (нужен отрезок или кривая)", name(id))))
     };
     let plane = |id: Id| -> Result<Plane3, Geo> {
         g.get(&id)
@@ -442,6 +803,94 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 let (p, pl) = (point(p)?, plane(pl)?);
                 Geo::Plane(Plane3::from_point_normal(p, pl.n).unwrap(), vec![])
             }
+            Def::Circle { c, axis, r } => {
+                if r <= 0.0 {
+                    return Err(Invalid("радиус должен быть положительным".into()));
+                }
+                Geo::Curve(sf::circle(point(c)?, axis_vec(axis), r, 96), true)
+            }
+            Def::Circle3P { a, b, c } => {
+                match sf::circle_3p(point(a)?, point(b)?, point(c)?, 96) {
+                    Some(p) => Geo::Curve(p, true),
+                    None => Invalid("точки лежат на одной прямой".into()),
+                }
+            }
+            Def::Spline { ref pts, closed } => {
+                let p: Vec<V3> = pts.iter().map(|id| point(*id)).collect::<Result<_, _>>()?;
+                if p.len() < 2 || (closed && p.len() < 3) {
+                    return Err(Invalid("мало точек".into()));
+                }
+                Geo::Curve(sf::spline(&p, closed, 16), closed)
+            }
+            Def::SurfCyl { dir, genr, bound } => {
+                let (d, closed) = path(dir)?;
+                let d = sf::resample(&d, closed, sf::NU);
+                let v = match g.get(&genr) {
+                    Some(Geo::Segment(a, b)) => *b - *a,
+                    Some(Geo::Line(l)) if bound.is_some() => l.d,
+                    _ => return Err(Invalid("образующая — отрезок (или прямая при ограничивающей плоскости)".into())),
+                };
+                match bound {
+                    Some(b) => match sf::cylinder_to_plane(&d, closed, v, plane(b)?) {
+                        Some(s) => Geo::Surface(Box::new(s)),
+                        None => Invalid("образующая параллельна ограничивающей плоскости".into()),
+                    },
+                    None => Geo::Surface(Box::new(sf::cylinder(&d, closed, v))),
+                }
+            }
+            Def::SurfCone { dir, apex } => {
+                let (d, closed) = path(dir)?;
+                let d = sf::resample(&d, closed, sf::NU);
+                Geo::Surface(Box::new(sf::cone(&d, closed, point(apex)?)))
+            }
+            Def::SurfRuled { a, b } => {
+                let (pa, ca) = path(a)?;
+                let (pb, cb) = path(b)?;
+                let closed = ca && cb;
+                let pa = sf::resample(&pa, closed, sf::NU);
+                let pb = sf::resample(&pb, closed, sf::NU);
+                Geo::Surface(Box::new(sf::ruled(&pa, &pb, closed)))
+            }
+            Def::SurfRev { axis, genr } => {
+                let ax = line(axis)?;
+                let (p, closed) = path(genr)?;
+                let is_seg = matches!(g.get(&genr), Some(Geo::Segment(..)));
+                let mut p = sf::resample(&p, closed, sf::NV * 2);
+                if closed {
+                    p.push(p[0]);
+                }
+                Geo::Surface(Box::new(sf::revolution(&p, ax, is_seg)))
+            }
+            Def::Sphere { c, r } => {
+                if r <= 0.0 {
+                    return Err(Invalid("радиус должен быть положительным".into()));
+                }
+                Geo::Surface(Box::new(sf::sphere(point(c)?, r)))
+            }
+            Def::Torus { c, axis, big, small } => {
+                if big <= 0.0 || small <= 0.0 {
+                    return Err(Invalid("радиусы должны быть положительными".into()));
+                }
+                Geo::Surface(Box::new(sf::torus(point(c)?, axis_vec(axis), big, small)))
+            }
+            Def::AuxProj { base, parent, p, q, side } => {
+                let base_frame = match parent {
+                    None => Frame::main(base),
+                    Some(pid) => match g.get(&pid) {
+                        Some(Geo::Aux(pa)) => pa.frame,
+                        _ => {
+                            return Err(Invalid(format!("базовая плоскость {} не определена", name(pid))));
+                        }
+                    },
+                };
+                let frame = base_frame
+                    .child((p[0], p[1]), (q[0], q[1]), side)
+                    .filter(|_| (q[0] - p[0]).hypot(q[1] - p[1]) > tol.max(1e-9))
+                    .ok_or_else(|| Invalid("ось новой плоскости проекций не задана".into()))?;
+                let plane = Plane3::from_point_normal(frame.o3, frame.eu.cross(frame.ev))
+                    .ok_or_else(|| Invalid("плоскость не определена".into()))?;
+                Geo::Aux(Box::new(AuxGeo { plane, frame, base_frame, base, parent }))
+            }
         })
     })();
     match r {
@@ -451,6 +900,46 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aux_projection_true_length() {
+        let s = Scene::demo_aux();
+        let g = s.evaluate();
+        let aux: Vec<&Object> = s.objects.iter().filter(|o| o.def.kind() == Kind::Aux).collect();
+        assert_eq!(aux.len(), 2);
+        let Some(Geo::Aux(a4)) = g.get(&aux[0].id) else { panic!("П4") };
+        let Some(Geo::Aux(a5)) = g.get(&aux[1].id) else { panic!("П5") };
+        let pa = V3::new(80.0, 15.0, 10.0);
+        let pb = V3::new(30.0, 45.0, 50.0);
+        let d2 = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+        // ось x14 ∥ A′B′ ⇒ |AᴵⱽBᴵⱽ| = |AB|
+        let f4 = a4.frame;
+        assert!((d2(f4.epure_of(pa), f4.epure_of(pb)) - (pb - pa).len()).abs() < 1e-9);
+        // расстояние Aᴵⱽ от оси x14 = z(A); Aᴵⱽ и A′ — по разные стороны оси
+        let st = f4.st(pa);
+        assert!((st.1 - 10.0).abs() < 1e-9);
+        let base = Frame::main(Proj::H);
+        let a1 = base.epure_of(pa);
+        let side_a1 = (a1.0 - f4.o2.0) * f4.dv.0 + (a1.1 - f4.o2.1) * f4.dv.1;
+        assert!(side_a1 < 0.0);
+        // П₅ ⊥ AB ⇒ A⁵ ≡ B⁵; расстояние A⁵ от x45 = расстояние A′ от x14
+        let f5 = a5.frame;
+        assert!(d2(f5.epure_of(pa), f5.epure_of(pb)) < 1e-9);
+        assert!((f5.st(pa).1 - (-side_a1)).abs() < 1e-9);
+        // эпюр согласован с пространством: проекция на П₅ — основание перпендикуляра
+        let foot = a5.foot(pa);
+        assert!((f5.point3(f5.st(pa)) - foot).len() < 1e-9);
+        assert_eq!(s.aux_index(aux[1].id), 5);
+    }
+
+    #[test]
+    fn demo_surfaces_valid() {
+        let s = Scene::demo_surfaces();
+        let g = s.evaluate();
+        for o in &s.objects {
+            assert!(!matches!(g.get(&o.id), Some(Geo::Invalid(_))), "{} invalid: {:?}", o.name, g.get(&o.id).map(|g| matches!(g, Geo::Invalid(_))));
+        }
+    }
+
     use super::*;
 
     #[test]
