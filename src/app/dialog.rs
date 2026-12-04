@@ -67,6 +67,16 @@ impl DgApp {
             )
             .show(ctx, |ui| {
                 ui.set_width(280.0);
+                // поля ввода и кнопки без заливки — только тонкая рамка
+                let v = ui.visuals_mut();
+                v.text_edit_bg_color = Some(Color32::TRANSPARENT);
+                let line = gray(200);
+                let w = &mut v.widgets;
+                for (st, c) in [(&mut w.inactive, line), (&mut w.hovered, gray(150)), (&mut w.active, gray(120))] {
+                    st.bg_fill = Color32::TRANSPARENT;
+                    st.weak_bg_fill = Color32::TRANSPARENT;
+                    st.bg_stroke = egui::Stroke::new(1.0, c);
+                }
                 ui.horizontal(|ui| {
                     if let Some(i) = icon {
                         icons::small_mono(ui, i);
@@ -75,19 +85,11 @@ impl DgApp {
                         RichText::new(if tool == Tool::Select { "Свойства" } else { "Построение" }).weak(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new("✖"))
-                            .on_hover_text("Отмена (Esc)")
-                            .clicked()
-                        {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if icons::glyph_button(ui, "✖", "Отмена (Esc)").clicked() {
                             cancel = true;
                         }
-                        if tool != Tool::Select
-                            && ui
-                                .add(egui::Button::new("✔"))
-                                .on_hover_text("Применить (Enter)")
-                                .clicked()
-                        {
+                        if tool != Tool::Select && icons::glyph_button(ui, "✔", "Применить (Enter)").clicked() {
                             ok = true;
                         }
                     });
@@ -143,21 +145,20 @@ impl DgApp {
             .map(|o| o.name.clone());
         let filled = txt.is_some();
         let active = idx == self.form.slots.len();
-        let fill = if filled {
-            themed(Color32::from_rgb(220, 235, 252), Color32::from_rgb(35, 55, 85))
-        } else if active {
-            themed(Color32::from_rgb(255, 248, 220), Color32::from_rgb(70, 60, 30))
-        } else {
-            gray(245)
-        };
+        // без заливки: ожидающее выбора поле — синяя рамка, заполненное — обычная
+        let accent = themed(Color32::from_rgb(33, 118, 220), Color32::from_rgb(110, 170, 240));
+        let stroke = if active && !filled { egui::Stroke::new(1.5, accent) } else { egui::Stroke::new(1.0, gray(200)) };
         let resp = egui::Frame::new()
-            .fill(fill)
-            .stroke(egui::Stroke::new(1.0, gray(200)))
+            .stroke(stroke)
             .corner_radius(3.0)
             .inner_margin(egui::Margin::symmetric(6, 2))
             .show(ui, |ui| {
                 ui.set_min_width(150.0);
-                ui.label(txt.unwrap_or_else(|| if active { "▸ выберите…".into() } else { "—".into() }));
+                match txt {
+                    Some(t) => ui.label(RichText::new(t).strong()),
+                    None if active => ui.label(RichText::new("выберите…").color(accent)),
+                    None => ui.label(RichText::new("—").weak()),
+                };
             })
             .response;
         if filled && resp.interact(egui::Sense::click()).on_hover_text("Щёлкните, чтобы очистить").clicked() {

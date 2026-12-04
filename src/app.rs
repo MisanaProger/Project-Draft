@@ -256,7 +256,8 @@ impl DgApp {
 }
 
 /// Шрифты: в стандартном шрифте egui буква π похожа на «п», поэтому π берётся
-/// из DejaVu Sans (в файле — только этот знак, см. assets/fonts).
+/// из DejaVu Sans (в файле — только этот знак, см. assets/fonts); галочка и крестик —
+/// из Font Awesome.
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let data = egui::FontData::from_static(include_bytes!("../assets/fonts/pi.ttf")).tweak(egui::FontTweak {
@@ -265,9 +266,14 @@ fn install_fonts(ctx: &egui::Context) {
         ..Default::default()
     });
     fonts.font_data.insert("pi".into(), std::sync::Arc::new(data));
+    // ✔ ✓ ✖ ✘ — значки check и xmark из Font Awesome Free (подмножество, SIL OFL)
+    let marks = egui::FontData::from_static(include_bytes!("../assets/fonts/marks.ttf"))
+        .tweak(egui::FontTweak { scale: 0.85, y_offset_factor: 0.05, ..Default::default() });
+    fonts.font_data.insert("marks".into(), std::sync::Arc::new(marks));
     for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         if let Some(list) = fonts.families.get_mut(&fam) {
             list.insert(0, "pi".into());
+            list.insert(0, "marks".into());
         }
     }
     ctx.set_fonts(fonts);

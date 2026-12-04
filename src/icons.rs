@@ -569,6 +569,22 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str) -> egui::R
     resp.on_hover_text(tip)
 }
 
+/// Кнопка-значок без фона и рамки: знак шрифта (✔, ✖), при наведении — темнее.
+pub fn glyph_button(ui: &mut egui::Ui, glyph: &str, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), egui::Sense::click());
+    let v = ui.visuals();
+    let c = if resp.is_pointer_button_down_on() {
+        themed(Color32::from_rgb(20, 70, 150), Color32::from_rgb(170, 210, 255))
+    } else if resp.hovered() {
+        v.strong_text_color()
+    } else {
+        v.text_color()
+    };
+    let size = if resp.hovered() { 18.0 } else { 17.0 };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(size), c);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+}
+
 /// Узкая кнопка-стрелка ▾ рядом с кнопкой группы инструментов.
 pub fn drop_arrow(ui: &mut egui::Ui, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(11.0, 30.0), egui::Sense::click());
