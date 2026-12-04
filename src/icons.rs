@@ -569,6 +569,26 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str) -> egui::R
     resp.on_hover_text(tip)
 }
 
+/// Узкая кнопка-стрелка ▾ рядом с кнопкой группы инструментов.
+pub fn drop_arrow(ui: &mut egui::Ui, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(11.0, 30.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 3.0, gray(232));
+    }
+    let c = if active {
+        themed(Color32::from_rgb(20, 70, 150), Color32::from_rgb(170, 210, 255))
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let m = rect.center() + Vec2::new(0.0, 1.0);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![m + Vec2::new(-3.5, -2.0), m + Vec2::new(3.5, -2.0), m + Vec2::new(0.0, 2.5)],
+        c,
+        Stroke::NONE,
+    ));
+    resp
+}
+
 /// Малый значок для дерева построений.
 pub fn small(ui: &mut egui::Ui, icon: Icon) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());

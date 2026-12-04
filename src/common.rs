@@ -38,6 +38,8 @@ pub struct Settings {
     pub sheet_mode: bool,
     /// На листе — цвета объектов (иначе всё чёрным).
     pub sheet_color: bool,
+    /// Все инструменты на панели по отдельности (иначе — группами со списком).
+    pub full_toolbar: bool,
     /// Тёмная тема.
     #[serde(default)]
     pub dark: bool,
@@ -62,6 +64,7 @@ impl Default for Settings {
             show_competing: true,
             sheet_mode: false,
             sheet_color: false,
+            full_toolbar: false,
             dark: false,
             split: 0.5,
         }

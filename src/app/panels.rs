@@ -106,6 +106,8 @@ impl DgApp {
                     set_dark(s.dark);
                     ui.ctx().set_visuals(if s.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
                 }
+                ui.checkbox(&mut s.full_toolbar, "Все инструменты на панели")
+                    .on_hover_text("Иначе редкие инструменты собраны в группы со списком ▾ — панель короче");
                 ui.checkbox(&mut s.sheet_mode, "Режим листа (ГОСТ)")
                     .on_hover_text("Чертёж на формате с рамкой и основной надписью: линии по ГОСТ 2.303, шрифт по ГОСТ 2.304, в масштабе листа");
                 if ui.button("Лист и основная надпись…").clicked() {
@@ -216,21 +218,74 @@ impl DgApp {
                 ui.add_space(4.0);
                 ui.separator();
                 ui.add_space(4.0);
-                for (gi, group) in Tool::GROUPS.iter().enumerate() {
-                    if gi > 0 {
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.add_space(4.0);
+                if self.settings.full_toolbar {
+                    for (gi, group) in Tool::GROUPS.iter().enumerate() {
+                        if gi > 0 {
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                        }
+                        for &t in group.iter() {
+                            let tip = format!("{}\n{}", t.title(), t.tip());
+                            if icons::button(ui, t.icon(), self.form.tool == t, &tip).clicked() {
+                                self.tool_clicked(t);
+                            }
+                        }
                     }
-                    for &t in group.iter() {
-                        let tip = format!("{}\n{}", t.title(), t.tip());
-                        if icons::button(ui, t.icon(), self.form.tool == t, &tip).clicked() {
-                            self.tool_clicked(t);
+                } else {
+                    for (gi, group) in BAR.iter().enumerate() {
+                        if gi > 0 {
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                        }
+                        for item in group.iter() {
+                            match item {
+                                BarItem::One(t) => {
+                                    let tip = format!("{}\n{}", t.title(), t.tip());
+                                    if icons::button(ui, t.icon(), self.form.tool == *t, &tip).clicked() {
+                                        self.tool_clicked(*t);
+                                    }
+                                }
+                                BarItem::Many(name, tools) => self.bar_group(ui, name, tools),
+                            }
                         }
                     }
                 }
             });
         });
+    }
+
+    /// Группа инструментов: кнопка последнего выбранного инструмента и стрелка со списком.
+    fn bar_group(&mut self, ui: &mut egui::Ui, name: &'static str, tools: &'static [Tool]) {
+        let cur = self.form.tool;
+        let shown = if tools.contains(&cur) { cur } else { self.bar_last.get(name).copied().unwrap_or(tools[0]) };
+        let mut pick = None;
+        let tip = format!("{}\n{}\n\nЕщё в группе «{name}» — стрелка справа", shown.title(), shown.tip());
+        if icons::button(ui, shown.icon(), cur == shown, &tip).clicked() {
+            pick = Some(shown);
+        }
+        ui.add_space(-2.0);
+        let arrow = icons::drop_arrow(ui, tools.contains(&cur)).on_hover_text(name);
+        egui::Popup::menu(&arrow).show(|ui| {
+            ui.label(RichText::new(name).weak());
+            for &t in tools {
+                let r = ui
+                    .horizontal(|ui| {
+                        icons::small_mono(ui, t.icon());
+                        ui.selectable_label(cur == t, t.title())
+                    })
+                    .inner
+                    .on_hover_text(t.tip());
+                if r.clicked() {
+                    pick = Some(t);
+                }
+            }
+        });
+        if let Some(t) = pick {
+            self.bar_last.insert(name, t);
+            self.tool_clicked(t);
+        }
     }
 
     /// Выбор текущей плоскости проекций (в строке меню).

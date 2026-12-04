@@ -95,6 +95,9 @@ pub struct DgApp {
     task: Option<TaskState>,
     #[serde(skip)]
     tasks_win: bool,
+    /// Последний выбранный инструмент в каждой группе компактной панели.
+    #[serde(skip)]
+    bar_last: HashMap<&'static str, form::Tool>,
     /// Импортированные и созданные задания (сохраняются).
     custom_tasks: Vec<crate::tasks::TaskFile>,
     #[serde(skip)]
@@ -164,6 +167,7 @@ impl Default for DgApp {
             play: None,
             task: None,
             tasks_win: false,
+            bar_last: HashMap::new(),
             custom_tasks: Vec::new(),
             task_import: None,
             task_author: None,

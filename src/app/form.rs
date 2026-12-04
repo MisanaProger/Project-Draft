@@ -5,7 +5,7 @@ use super::*;
 // ---------------------------------------------------------------------------
 // Инструменты
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub(super) enum Tool {
     #[default]
     Select,
@@ -52,6 +52,40 @@ pub(super) enum Tool {
     MeasLinePlane,
     MeasPlanes,
 }
+
+/// Элемент компактной панели: отдельный инструмент или группа с выпадающим списком.
+pub(super) enum BarItem {
+    One(Tool),
+    Many(&'static str, &'static [Tool]),
+}
+
+/// Компактная панель: частые инструменты — кнопками, остальные собраны в группы.
+pub(super) const BAR: &[&[BarItem]] = {
+    use BarItem::*;
+    use Tool::*;
+    &[
+        &[One(Select)],
+        &[One(Point), One(Segment), One(Line), One(Plane3), One(Plane)],
+        &[
+            Many("Кривые", &[Circle, Arc, Spline, Bezier, CurveEq]),
+            Many("Поверхности", &[Ruled, NonRuled, Loft, Sweep]),
+            Many("Многогранники", &[Prism, Pyramid]),
+        ],
+        &[
+            Many("Пересечения", &[PointLL, PointLP, LinePP]),
+            Many("Поверхности: точки, линии, сечения", &[PointSurf, LineSurf, SurfPlane, SurfSurf]),
+        ],
+        &[
+            Many("Способы преобразования чертежа", &[AuxPlane, Rotate, Align]),
+            Many("Натуральная величина, развёртки, линии построения", &[TrueLen, Unfold, EpLine]),
+        ],
+        &[
+            One(Dimension),
+            Many("Ограничения", &[Coincident, Parallel, Perp, Horizontal, Vertical, Equal, Fix]),
+        ],
+        &[Many("Измерения в 3D", &[MeasDist, MeasAngle, MeasPointPlane, MeasLinePlane, MeasPlanes])],
+    ]
+};
 
 impl Tool {
     /// Группы панели инструментов (разделяются чертой, как в Onshape).
