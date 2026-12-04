@@ -538,14 +538,23 @@ impl View2D {
                 // подпись — у конца оси, дальнего от начала координат
                 let end = if (cb - m.o).length() > (ca - m.o).length() { cb } else { ca };
                 let along = (end - if end == cb { ca } else { cb }).normalized();
-                let at = end - along * 40.0;
+                let aligned = matches!(&o.def, Def::AuxProj { align: Some(_), .. });
+                let at = end - along * if aligned { 75.0 } else { 40.0 };
                 let tip = m.map2((f.o2.0 + f.dv.0, f.o2.1 + f.dv.1));
                 let new_side = (tip - a).normalized();
                 top.push(painter_text(
                     ui,
                     at - new_side * 12.0,
                     Align2::CENTER_CENTER,
-                    format!("x{}{}", subscript(bi), subscript(n)),
+                    {
+                        let mut t = format!("x{}{}", subscript(bi), subscript(n));
+                        if let Def::AuxProj { align: Some(al), .. } = &o.def
+                            && let Some(l) = scene.get(al.line)
+                        {
+                            t += &format!(" {} {}", if al.perp { "⊥" } else { "∥" }, sub(&l.name, bi));
+                        }
+                        t
+                    },
                     FontId::proportional(15.0),
                     AXIS_COLOR,
                 ));
@@ -700,6 +709,16 @@ impl View2D {
                 painter.extend(Shape::dashed_line(&[q - d * len, q + d * len], acc, 8.0, 4.0));
             }
             painter.circle_filled(q, 5.0, SELECT_COLOR);
+        }
+
+        // --- строящийся отрезок/прямая: от начальной точки к курсору в поле под курсором
+        if let (Some(p0), Some(h)) = (overlay.rubber, hover)
+            && rect.contains(h)
+        {
+            let pr = field_at(&m, h, st.show_p3);
+            let q = m.map(pr, p0);
+            painter.extend(Shape::dashed_line(&[q, h], Stroke::new(1.4, SELECT_COLOR), 6.0, 4.0));
+            painter.circle_stroke(q, 6.0, Stroke::new(1.5, SELECT_COLOR));
         }
 
         // --- подписи ограничений — в поле своей проекции

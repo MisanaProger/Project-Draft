@@ -116,7 +116,19 @@ pub enum Def {
         p: [f64; 2],
         q: [f64; 2],
         side: f64,
+        /// Ограничение оси: ∥ или ⊥ проекции прямой на базовую плоскость
+        /// (x₁₄ ∥ A′B′, x₄₅ ⊥ AᴵⱽBᴵⱽ). Ось проходит через `p`.
+        #[serde(default)]
+        align: Option<AuxAlign>,
     },
+}
+
+/// Ограничение оси дополнительной плоскости проекций.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuxAlign {
+    pub line: Id,
+    /// false — ось ∥ проекции прямой, true — ⊥.
+    pub perp: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +168,7 @@ impl Def {
             Def::SurfCone { dir, apex } => vec![dir, apex],
             Def::SurfRuled { a, b } => vec![a, b],
             Def::SurfRev { axis, genr } => vec![axis, genr],
-            Def::AuxProj { parent, .. } => parent.into_iter().collect(),
+            Def::AuxProj { parent, align, .. } => parent.into_iter().chain(align.map(|a| a.line)).collect(),
             Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
             Def::PointLL { a, b }
             | Def::Segment { a, b }
@@ -647,7 +659,7 @@ impl Scene {
         let side = Frame::main(Proj::H).auto_side(p, q, &pts);
         let p4 = s.add(
             "П₄".into(),
-            Def::AuxProj { base: Proj::H, parent: None, p: [p.0, p.1], q: [q.0, q.1], side },
+            Def::AuxProj { base: Proj::H, parent: None, p: [p.0, p.1], q: [q.0, q.1], side, align: None },
         );
         // ось x₄₅ ⊥ AᴵⱽBᴵⱽ — на П₅ отрезок AB проецируется в точку
         let g = s.evaluate();
@@ -662,7 +674,7 @@ impl Scene {
             let side = f.auto_side(p, q, &pts);
             s.add(
                 "П₅".into(),
-                Def::AuxProj { base: Proj::H, parent: Some(p4), p: [p.0, p.1], q: [q.0, q.1], side },
+                Def::AuxProj { base: Proj::H, parent: Some(p4), p: [p.0, p.1], q: [q.0, q.1], side, align: None },
             );
         }
         s
@@ -873,7 +885,7 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 }
                 Geo::Surface(Box::new(sf::torus(point(c)?, axis_vec(axis), big, small)))
             }
-            Def::AuxProj { base, parent, p, q, side } => {
+            Def::AuxProj { base, parent, p, mut q, side, align } => {
                 let base_frame = match parent {
                     None => Frame::main(base),
                     Some(pid) => match g.get(&pid) {
@@ -883,6 +895,30 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                         }
                     },
                 };
+                // ось, ограниченная прямой: направление — по проекции прямой на базовую плоскость
+                if let Some(al) = align {
+                    let l = line(al.line)?;
+                    let (a, b) = (base_frame.st(l.p), base_frame.st(l.p + l.d));
+                    let (mut du, mut dv) = (b.0 - a.0, b.1 - a.1);
+                    let len = du.hypot(dv);
+                    if len < 1e-9 * l.d.len().max(1.0) {
+                        return Err(Invalid(format!(
+                            "прямая {} проецируется на базовую плоскость в точку — направление оси не определено",
+                            name(al.line)
+                        )));
+                    }
+                    (du, dv) = (du / len, dv / len);
+                    if al.perp {
+                        (du, dv) = (-dv, du);
+                    }
+                    // сохранить прежнее направление оси (и сторону новых проекций)
+                    let old = (q[0] - p[0], q[1] - p[1]);
+                    if du * old.0 + dv * old.1 < 0.0 {
+                        (du, dv) = (-du, -dv);
+                    }
+                    let k = old.0.hypot(old.1).max(1.0);
+                    q = [p[0] + du * k, p[1] + dv * k];
+                }
                 let frame = base_frame
                     .child((p[0], p[1]), (q[0], q[1]), side)
                     .filter(|_| (q[0] - p[0]).hypot(q[1] - p[1]) > tol.max(1e-9))
@@ -900,6 +936,43 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aux_axis_alignment() {
+        let mut s = Scene::demo_aux();
+        let seg = s.objects.iter().find(|o| matches!(o.def, Def::Segment { .. })).unwrap().id;
+        let a4 = s.objects.iter().find(|o| o.def.kind() == Kind::Aux).unwrap().id;
+        if let Some(Object { def: Def::AuxProj { q, align, .. }, .. }) = s.get_mut(a4) {
+            *q = [q[0] + 37.0, q[1] - 11.0]; // сбиваем ось
+            *align = Some(AuxAlign { line: seg, perp: false });
+        }
+        let check = |s: &Scene, perp: bool| {
+            let g = s.evaluate();
+            let Some(Geo::Aux(ag)) = g.get(&a4) else { panic!("П4") };
+            let Some(Geo::Segment(pa, pb)) = g.get(&seg) else { panic!("AB") };
+            let d = ag.frame.epure_of(*pb);
+            let c = ag.frame.epure_of(*pa);
+            let len = (d.0 - c.0).hypot(d.1 - c.1);
+            if perp {
+                assert!(len < 1e-9);
+            } else {
+                assert!((len - (*pb - *pa).len()).abs() < 1e-9);
+            }
+        };
+        check(&s, false);
+        if let Some(Object { def: Def::AuxProj { align, .. }, .. }) = s.get_mut(a4) {
+            *align = Some(AuxAlign { line: seg, perp: true });
+        }
+        // ось ⊥ A′B′ ⇒ П₄ ⊥ AB только если AB ∥ П₁; здесь проверяем лишь что ось повернулась
+        let g = s.evaluate();
+        let Some(Geo::Aux(ag)) = g.get(&a4) else { panic!() };
+        let Some(Geo::Segment(pa, pb)) = g.get(&seg) else { panic!() };
+        let (u, w) = (ag.base_frame.st(*pa), ag.base_frame.st(*pb));
+        let dir = ag.base_frame.st(ag.frame.o3 + ag.frame.eu);
+        let o = ag.base_frame.st(ag.frame.o3);
+        let dot = (w.0 - u.0) * (dir.0 - o.0) + (w.1 - u.1) * (dir.1 - o.1);
+        assert!(dot.abs() < 1e-9);
+    }
+
     #[test]
     fn aux_projection_true_length() {
         let s = Scene::demo_aux();
