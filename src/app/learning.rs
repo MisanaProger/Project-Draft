@@ -1,0 +1,436 @@
+//! Учебный режим: пошаговый просмотр и задания.
+
+use super::*;
+
+impl DgApp {
+    /// Объекты, подсвечиваемые в видах.
+    /// Шаги просмотра: видимые объекты в порядке построения.
+    pub(super) fn play_steps(&self) -> Vec<Id> {
+        self.scene.objects.iter().filter(|o| o.visible).map(|o| o.id).collect()
+    }
+
+    /// Панель пошагового просмотра (над строкой состояния).
+    pub(super) fn play_panel(&mut self, ui: &mut egui::Ui) {
+        let steps = self.play_steps();
+        let n = steps.len();
+        let now = ui.ctx().input(|i| i.time);
+        let Some(p) = &mut self.play else { return };
+        p.step = p.step.min(n);
+        if p.playing {
+            if now - p.last > 1.6 {
+                p.step += 1;
+                p.last = now;
+                if p.step >= n {
+                    p.step = n;
+                    p.playing = false;
+                }
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Пошаговый просмотр").strong());
+            if icons::media_button(ui, icons::Media::Start, "К началу").clicked() {
+                p.step = 0;
+                p.playing = false;
+            }
+            if icons::media_button(ui, icons::Media::Prev, "Шаг назад (←)").clicked() {
+                p.step = p.step.saturating_sub(1);
+                p.playing = false;
+            }
+            let m = if p.playing { icons::Media::Pause } else { icons::Media::Play };
+            if icons::media_button(ui, m, "Воспроизведение (пробел)").clicked() {
+                if !p.playing && p.step >= n {
+                    p.step = 0;
+                }
+                p.playing = !p.playing;
+                p.last = now;
+            }
+            if icons::media_button(ui, icons::Media::Next, "Шаг вперёд (→)").clicked() {
+                p.step = (p.step + 1).min(n);
+                p.playing = false;
+            }
+            if icons::media_button(ui, icons::Media::End, "Всё построение").clicked() {
+                p.step = n;
+                p.playing = false;
+            }
+            let mut k = p.step;
+            if ui.add(egui::Slider::new(&mut k, 0..=n).show_value(false)).changed() {
+                p.step = k;
+                p.playing = false;
+            }
+            ui.label(format!("шаг {} из {n}", p.step));
+            ui.separator();
+            let text = match p.step.checked_sub(1).and_then(|i| steps.get(i)).and_then(|id| self.scene.get(*id)) {
+                Some(o) => format!("{} — {}", o.name, self.scene.describe(&o.def)),
+                None => "исходное состояние: пустой эпюр".into(),
+            };
+            ui.label(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Закрыть").clicked() {
+                    close = true;
+                }
+            });
+        });
+        // клавиши: ← → и пробел
+        let (left, right, space) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space)));
+        if ui.ctx().memory(|m| m.focused().is_none()) {
+            if left {
+                p.step = p.step.saturating_sub(1);
+                p.playing = false;
+            }
+            if right {
+                p.step = (p.step + 1).min(n);
+                p.playing = false;
+            }
+            if space {
+                p.playing = !p.playing;
+                p.last = now;
+            }
+        }
+        if close {
+            self.play = None;
+        }
+    }
+
+    /// Объекты, ещё не показанные при пошаговом просмотре, и текущий шаг.
+    pub(super) fn play_hidden(&self) -> (Vec<Id>, Option<Id>) {
+        let Some(p) = &self.play else { return (vec![], None) };
+        let steps = self.play_steps();
+        let cur = p.step.checked_sub(1).and_then(|i| steps.get(i)).copied();
+        (steps.into_iter().skip(p.step).collect(), cur)
+    }
+
+    /// Название, условие и подсказка текущего задания.
+    fn task_texts(&self, src: TaskSrc) -> Option<(String, String, String)> {
+        match src {
+            TaskSrc::Builtin(i) => crate::tasks::TASKS.get(i).map(|t| (t.title.to_string(), t.text.to_string(), t.hint.to_string())),
+            TaskSrc::Custom(i) => self.custom_tasks.get(i).map(|t| (t.title.clone(), t.text.clone(), t.hint.clone())),
+        }
+    }
+
+    fn task_count(&self, src: TaskSrc) -> usize {
+        match src {
+            TaskSrc::Builtin(_) => crate::tasks::TASKS.len(),
+            TaskSrc::Custom(_) => self.custom_tasks.len(),
+        }
+    }
+
+    /// Окно со списком заданий, текущее задание, импорт и создание заданий.
+    pub(super) fn tasks_window(&mut self, ctx: &egui::Context) {
+        use crate::tasks::TASKS;
+        if self.tasks_win {
+            let mut open = true;
+            let mut start = None;
+            let mut remove = None;
+            let (mut import, mut author, mut export) = (false, false, false);
+            egui::Window::new("Задания").open(&mut open).default_width(380.0).show(ctx, |ui| {
+                ui.label("Выберите задание: загрузятся исходные данные. Постройте ответ любыми инструментами и нажмите «Проверить».");
+                ui.separator();
+                ui.label(RichText::new("Встроенные").strong());
+                for (i, t) in TASKS.iter().enumerate() {
+                    if ui.button(format!("{}. {}", i + 1, t.title)).on_hover_text(t.text).clicked() {
+                        start = Some(TaskSrc::Builtin(i));
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new("Мои задания").strong());
+                if self.custom_tasks.is_empty() {
+                    ui.label(RichText::new("Пока нет. Импортируйте задания из JSON или создайте из текущей сцены.").weak());
+                }
+                for (i, t) in self.custom_tasks.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.button(format!("{}. {}", i + 1, t.title)).on_hover_text(&t.text).clicked() {
+                            start = Some(TaskSrc::Custom(i));
+                        }
+                        if ui.small_button("✖").on_hover_text("Удалить из списка").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    import = ui.button("Импорт из JSON…").clicked();
+                    author = ui.button("Создать из текущей сцены…").on_hover_text("Постройте решение, отметьте исходные данные и ответы — получится задание в JSON").clicked();
+                    export = ui.add_enabled(!self.custom_tasks.is_empty(), egui::Button::new("Сохранить мои задания…")).clicked();
+                });
+            });
+            if let Some(i) = remove {
+                self.custom_tasks.remove(i);
+                if matches!(self.task.as_ref().map(|t| t.src), Some(TaskSrc::Custom(_))) {
+                    self.task = None;
+                }
+            }
+            if import {
+                self.task_import = Some((String::new(), None));
+            }
+            if author {
+                self.task_author = Some(Author::new(&self.scene));
+            }
+            if export {
+                let all = serde_json::json!({ "tasks": self.custom_tasks });
+                let text = serde_json::to_string_pretty(&all).unwrap_or_default();
+                self.form.message = Some(match save_text_file("tasks.json", "application/json", &text) {
+                    Ok(m) => (true, m),
+                    Err(e) => (false, format!("Не удалось сохранить: {e}")),
+                });
+            }
+            if let Some(src) = start {
+                self.start_task(src);
+                open = false;
+            }
+            if !open {
+                self.tasks_win = false;
+            }
+        }
+        self.task_import_window(ctx);
+        self.task_author_window(ctx);
+        let Some(ts) = &self.task else { return };
+        let src = ts.src;
+        let Some((title, text, hint_text)) = self.task_texts(src) else {
+            self.task = None;
+            return;
+        };
+        let n = self.task_count(src);
+        let idx = src.index();
+        let mut open = true;
+        let (mut check, mut restart, mut hint, mut next) = (false, false, false, false);
+        egui::Window::new(format!("Задание {}: {}", idx + 1, title))
+            .open(&mut open)
+            .default_width(440.0)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 110.0))
+            .show(ctx, |ui| {
+                ui.label(RichText::new(&text).strong());
+                if ts.hint && !hint_text.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Подсказка: {hint_text}")).italics());
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    check = ui.button("✔ Проверить").clicked();
+                    if !hint_text.is_empty() {
+                        hint = ui.button("Подсказка").clicked();
+                    }
+                    restart = ui.button("Начать заново").on_hover_text("Удалить построения и вернуть исходные данные").clicked();
+                });
+                if let Some(v) = &ts.verdict {
+                    ui.separator();
+                    for x in v {
+                        let (mark, col) = if x.ok { ("✔", OK_COLOR) } else { ("✘", red()) };
+                        let by = x.by.as_ref().map(|b| format!(" — объект {b}")).unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.label(mark);
+                            ui.colored_label(col, format!("{}{by}", x.what));
+                        });
+                    }
+                    if v.iter().all(|x| x.ok) {
+                        ui.colored_label(OK_COLOR, RichText::new("Задание решено верно!").strong());
+                        if idx + 1 < n {
+                            next = ui.button("Следующее задание →").clicked();
+                        }
+                    } else {
+                        ui.label("Не найдено объекта, совпадающего с ответом. Проверьте построение (допуск 1 мм).");
+                    }
+                }
+            });
+        if check {
+            let geo = self.scene.evaluate();
+            let ans = match src {
+                TaskSrc::Builtin(i) => (crate::tasks::TASKS[i].answer)(&self.scene, &geo),
+                TaskSrc::Custom(i) => self.custom_tasks[i].answers(&self.scene),
+            };
+            if let Some(ts) = &mut self.task {
+                ts.verdict = Some(crate::tasks::check_answers(ans, &self.scene, &geo, &ts.given));
+            }
+        }
+        if hint && let Some(ts) = &mut self.task {
+            ts.hint = !ts.hint;
+        }
+        if restart {
+            self.start_task(src);
+        }
+        if next {
+            self.start_task(src.with_index(idx + 1));
+        }
+        if !open {
+            self.task = None;
+        }
+    }
+
+    pub(super) fn start_task(&mut self, src: TaskSrc) {
+        let (s, given) = match src {
+            TaskSrc::Builtin(i) => {
+                let s = (crate::tasks::TASKS[i].build)();
+                let given = s.objects.iter().map(|o| o.id).collect();
+                (s, given)
+            }
+            TaskSrc::Custom(i) => {
+                let Some(t) = self.custom_tasks.get(i) else { return };
+                (t.student_scene(), t.given_ids())
+            }
+        };
+        self.load_scene(s);
+        self.play = None;
+        self.task_author = None;
+        self.task = Some(TaskState { src, given, verdict: None, hint: false });
+    }
+
+    /// Импорт заданий: вставка текста JSON или файл.
+    fn task_import_window(&mut self, ctx: &egui::Context) {
+        let Some((text, msg)) = &mut self.task_import else { return };
+        let mut open = true;
+        let mut load = false;
+        let mut pick = false;
+        egui::Window::new("Импорт заданий").open(&mut open).default_size([460.0, 380.0]).show(ctx, |ui| {
+            ui.label("Вставьте JSON с заданием, массивом заданий или объектом {\"tasks\": […]} — или откройте файл.");
+            ui.horizontal(|ui| {
+                load = ui.button("Загрузить").clicked();
+                if can_open_files() {
+                    pick = ui.button("Открыть файл…").clicked();
+                }
+            });
+            if let Some((good, m)) = msg {
+                ui.colored_label(if *good { OK_COLOR } else { red() }, m.as_str());
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY).desired_rows(14));
+            });
+        });
+        if pick {
+            open_text_file(ctx, "tasks", ".json,application/json");
+        }
+        if load {
+            match crate::tasks::parse_tasks(text) {
+                Ok(v) => {
+                    let n = v.len();
+                    self.custom_tasks.extend(v);
+                    *msg = Some((true, format!("Добавлено заданий: {n}. Они в списке «Мои задания».")));
+                    self.tasks_win = true;
+                }
+                Err(e) => *msg = Some((false, e)),
+            }
+        }
+        if !open {
+            self.task_import = None;
+        }
+    }
+
+    /// Создание задания из текущей сцены.
+    fn task_author_window(&mut self, ctx: &egui::Context) {
+        let Some(a) = &mut self.task_author else { return };
+        let mut open = true;
+        let (mut save, mut copy, mut add) = (false, false, false);
+        let scene = &self.scene;
+        egui::Window::new("Новое задание из сцены").open(&mut open).default_width(420.0).show(ctx, |ui| {
+            egui::Grid::new("author_grid").num_columns(2).show(ui, |ui| {
+                ui.label("Название");
+                ui.add(egui::TextEdit::singleline(&mut a.title).desired_width(280.0));
+                ui.end_row();
+                ui.label("Условие");
+                ui.add(egui::TextEdit::multiline(&mut a.text).desired_width(280.0).desired_rows(2));
+                ui.end_row();
+                ui.label("Подсказка");
+                ui.add(egui::TextEdit::multiline(&mut a.hint).desired_width(280.0).desired_rows(2));
+                ui.end_row();
+            });
+            ui.separator();
+            ui.label("Для каждого объекта: «дано» — получит ученик, «ответ» — что он должен построить, «—» — ход решения (скрыт).");
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                egui::Grid::new("author_roles").num_columns(4).striped(true).show(ui, |ui| {
+                    for o in &scene.objects {
+                        let r = a.roles.entry(o.id).or_insert(Role::Hidden);
+                        ui.label(&o.name);
+                        ui.selectable_value(r, Role::Given, "дано");
+                        ui.selectable_value(r, Role::Answer, "ответ");
+                        ui.selectable_value(r, Role::Hidden, "—");
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                add = ui.button("Добавить в мои задания").clicked();
+                save = ui.button("Сохранить JSON…").clicked();
+                copy = ui.button("Копировать JSON").clicked();
+            });
+            if let Some((good, m)) = &a.msg {
+                ui.colored_label(if *good { OK_COLOR } else { red() }, m.as_str());
+            }
+        });
+        if save || copy || add {
+            let ids = |r: Role| -> Vec<Id> { scene.objects.iter().filter(|o| a.roles.get(&o.id) == Some(&r)).map(|o| o.id).collect() };
+            let answers = ids(Role::Answer);
+            let text = if a.text.trim().is_empty() {
+                let names: Vec<String> = answers.iter().map(|&id| o_name(scene, id)).collect();
+                format!("Постройте: {}.", names.join(", "))
+            } else {
+                a.text.clone()
+            };
+            let tf = crate::tasks::task_from_scene(scene, &a.title, &text, &a.hint, &ids(Role::Given), &answers);
+            match tf.validate() {
+                Err(e) => a.msg = Some((false, e)),
+                Ok(()) => {
+                    let text = serde_json::to_string_pretty(&tf).unwrap_or_default();
+                    if copy {
+                        ctx.copy_text(text.clone());
+                        a.msg = Some((true, "JSON скопирован в буфер обмена".into()));
+                    }
+                    if save {
+                        a.msg = Some(match save_text_file("task.json", "application/json", &text) {
+                            Ok(m) => (true, m),
+                            Err(e) => (false, e),
+                        });
+                    }
+                    if add {
+                        self.custom_tasks.push(tf);
+                        a.msg = Some((true, "Задание добавлено в «Мои задания» (меню «Обучение → Задания…»)".into()));
+                    }
+                }
+            }
+        }
+        if !open {
+            self.task_author = None;
+        }
+    }
+}
+
+/// Роль объекта в создаваемом задании.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Role {
+    Given,
+    Answer,
+    Hidden,
+}
+
+/// Окно создания задания.
+pub(super) struct Author {
+    title: String,
+    text: String,
+    hint: String,
+    roles: HashMap<Id, Role>,
+    msg: Option<(bool, String)>,
+}
+
+impl Author {
+    /// По умолчанию: свободные точки и то, что построено только по ним, — «дано»,
+    /// последний объект — «ответ», остальное — ход решения.
+    pub(super) fn new(s: &Scene) -> Self {
+        let mut roles = HashMap::new();
+        let mut given: HashSet<Id> = HashSet::new();
+        for o in &s.objects {
+            let free = matches!(o.def, Def::Point { .. });
+            let simple = !o.def.deps().is_empty()
+                && o.def.deps().iter().all(|d| given.contains(d) && s.get(*d).is_some_and(|x| matches!(x.def, Def::Point { .. })));
+            if free || simple {
+                given.insert(o.id);
+                roles.insert(o.id, Role::Given);
+            } else {
+                roles.insert(o.id, Role::Hidden);
+            }
+        }
+        if let Some(last) = s.objects.last() {
+            roles.insert(last.id, Role::Answer);
+        }
+        Self { title: "Новое задание".into(), text: String::new(), hint: String::new(), roles, msg: None }
+    }
+}

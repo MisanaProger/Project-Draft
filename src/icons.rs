@@ -581,6 +581,63 @@ pub fn small(ui: &mut egui::Ui, icon: Icon) {
     );
 }
 
+/// Кнопки проигрывателя (монохромные): в начало, назад, пуск, пауза, вперёд, в конец.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Media {
+    Start,
+    Prev,
+    Play,
+    Pause,
+    Next,
+    End,
+}
+
+/// Монохромная кнопка проигрывателя.
+pub fn media_button(ui: &mut egui::Ui, m: Media, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), egui::Sense::click());
+    let bg = if resp.hovered() { gray(225) } else { gray(238) };
+    ui.painter().rect_filled(rect, 3.0, bg);
+    let c = ui.visuals().text_color();
+    let p = ui.painter();
+    let o = rect.center();
+    let tri = |dir: f32, x: f32| {
+        let (w, h) = (6.0, 5.5);
+        vec![Pos2::new(o.x + x - dir * w * 0.5, o.y - h), Pos2::new(o.x + x + dir * w * 0.5, o.y), Pos2::new(o.x + x - dir * w * 0.5, o.y + h)]
+    };
+    let bar = |x: f32| Rect::from_center_size(Pos2::new(o.x + x, o.y), Vec2::new(2.0, 11.0));
+    match m {
+        Media::Start => {
+            p.rect_filled(bar(-4.5), 0.0, c);
+            let _ = p.add(Shape::convex_polygon(tri(-1.0, 1.5), c, Stroke::NONE));
+        }
+        Media::Prev => {
+            let _ = p.add(Shape::convex_polygon(tri(-1.0, 0.0), c, Stroke::NONE));
+        }
+        Media::Play => {
+            let _ = p.add(Shape::convex_polygon(tri(1.0, 0.5), c, Stroke::NONE));
+        }
+        Media::Pause => {
+            p.rect_filled(bar(-2.5), 0.0, c);
+            p.rect_filled(bar(2.5), 0.0, c);
+        }
+        Media::Next => {
+            let _ = p.add(Shape::convex_polygon(tri(1.0, 0.0), c, Stroke::NONE));
+        }
+        Media::End => {
+            let _ = p.add(Shape::convex_polygon(tri(1.0, -1.5), c, Stroke::NONE));
+            p.rect_filled(bar(4.5), 0.0, c);
+        }
+    }
+    resp.on_hover_text(tip)
+}
+
+/// Малый монохромный значок (для диалогов): акцентные детали — цветом текста.
+pub fn small_mono(ui: &mut egui::Ui, icon: Icon) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+    let c = ui.visuals().text_color();
+    paint(ui.painter(), rect, icon, c, c);
+}
+
 /// Монохромный значок видимости («глаз»; скрытый — перечёркнутый). Возвращает отклик щелчка.
 pub fn eye(ui: &mut egui::Ui, visible: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), egui::Sense::click());

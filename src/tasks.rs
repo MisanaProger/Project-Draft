@@ -9,7 +9,11 @@
 
 use crate::geom::*;
 use crate::scene::{Axis, Def, Geo, Id, ProjKind, Scene};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+/// Отрезок на плоскости развёртки.
+pub type Seg2 = ((f64, f64), (f64, f64));
 
 /// Что должно быть построено.
 #[derive(Clone, Debug)]
@@ -24,6 +28,12 @@ pub enum Expect {
     Curve(Vec<V3>),
     /// Развёртка данной площади.
     Area(f64),
+    /// Плоскость.
+    Plane(Plane3),
+    /// Построение на эпюре (отрезки в координатах эпюра), например натуральный вид сечения.
+    Flat(Vec<Seg2>),
+    /// Объект такого вида не проверяется.
+    Unsupported,
 }
 
 /// Ответ задания по текущей геометрии: подписи и ожидаемые объекты.
@@ -304,6 +314,27 @@ fn matches(e: &Expect, g: &Geo, tol: f64) -> bool {
                 && parts.iter().flatten().all(|p| dist_poly(*p, pts) < tol * 2.0)
         }
         (Expect::Area(a), Geo::Sheet(sh)) => (sh.area() - a).abs() < a * 0.02,
+        (Expect::Plane(p), Geo::Plane(q, _)) => {
+            let same = p.n.cross(q.n).len() < 1e-3;
+            let k = if p.n.dot(q.n) < 0.0 { -1.0 } else { 1.0 };
+            same && (p.d - k * q.d).abs() < tol
+        }
+        (Expect::Flat(want), Geo::Flat(have, _)) => {
+            let d2 = |p: (f64, f64), segs: &[Seg2]| {
+                segs.iter()
+                    .map(|(a, b)| {
+                        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                        let l2 = dx * dx + dy * dy;
+                        let t = if l2 < 1e-12 { 0.0 } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) };
+                        (a.0 + dx * t - p.0).hypot(a.1 + dy * t - p.1)
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let close = |x: &[Seg2], y: &[Seg2]| {
+                x.iter().all(|(a, b)| d2(*a, y) < tol * 2.0 && d2(*b, y) < tol * 2.0 && d2(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), y) < tol * 2.0)
+            };
+            !want.is_empty() && close(want, have) && close(have, want)
+        }
         _ => false,
     }
 }
@@ -325,9 +356,14 @@ pub struct Verdict {
     pub by: Option<String>,
 }
 
-/// Проверить построения: исходные объекты (`given`) ответом не считаются.
+/// Проверить встроенное задание: исходные объекты (`given`) ответом не считаются.
+#[cfg(test)]
 pub fn check(task: &Task, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) -> Vec<Verdict> {
-    let ans = (task.answer)(s, g);
+    check_answers((task.answer)(s, g), s, g, given)
+}
+
+/// Сопоставить ожидаемые ответы с построенными объектами.
+pub fn check_answers(ans: Vec<(String, Expect)>, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) -> Vec<Verdict> {
     if ans.is_empty() {
         return vec![Verdict { what: "исходные данные изменены так, что у задачи нет решения".into(), ok: false, by: None }];
     }
@@ -335,6 +371,9 @@ pub fn check(task: &Task, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) 
     let mut used: HashSet<Id> = HashSet::new();
     ans.into_iter()
         .map(|(what, e)| {
+            if let Expect::Unsupported = e {
+                return Verdict { what: format!("{what} (такой ответ не проверяется)"), ok: false, by: None };
+            }
             let hit = s
                 .objects
                 .iter()
@@ -346,6 +385,235 @@ pub fn check(task: &Task, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) 
             Verdict { what, ok: hit.is_some(), by: hit.map(|o| o.name.clone()) }
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Задания из JSON
+
+/// Пункт ответа в JSON: объект решения из сцены (`object`) или число/координаты.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnswerSpec {
+    /// Подпись пункта («точка K = d ∩ α»).
+    pub label: String,
+    /// Имя объекта решения в `scene`: ответ пересчитывается по положению исходных данных.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f64; 3]>,
+    /// Прямая через две точки.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<[[f64; 3]; 2]>,
+    /// Натуральная величина (отрезок на эпюре).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    /// Площадь развёртки.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<f64>,
+}
+
+/// Задание в JSON: сцена с решением, исходные данные и пункты ответа.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskFile {
+    pub title: String,
+    pub text: String,
+    pub hint: String,
+    /// Сцена с исходными данными и (необязательно) решением.
+    pub scene: Scene,
+    /// Имена исходных объектов: ученик получает их (и то, от чего они зависят).
+    /// Пусто — всё, кроме объектов-ответов и зависящего от них.
+    pub given: Vec<String>,
+    pub answers: Vec<AnswerSpec>,
+}
+
+/// Разобрать JSON: одно задание, массив заданий или `{"tasks": [...]}`.
+pub fn parse_tasks(text: &str) -> Result<Vec<TaskFile>, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("не JSON: {e}"))?;
+    let list = match v {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(ref m) if m.contains_key("tasks") => match m.get("tasks") {
+            Some(serde_json::Value::Array(a)) => a.clone(),
+            _ => return Err("«tasks» должен быть массивом".into()),
+        },
+        other => vec![other],
+    };
+    let mut out = Vec::new();
+    for (i, x) in list.into_iter().enumerate() {
+        let mut t: TaskFile = serde_json::from_value(x).map_err(|e| format!("задание {}: {e}", i + 1))?;
+        t.scene.migrate_plane_names();
+        t.validate().map_err(|e| format!("задание {} «{}»: {e}", i + 1, t.title))?;
+        out.push(t);
+    }
+    if out.is_empty() {
+        return Err("заданий нет".into());
+    }
+    Ok(out)
+}
+
+fn closure(s: &Scene, start: impl IntoIterator<Item = Id>) -> HashSet<Id> {
+    let mut set: HashSet<Id> = HashSet::new();
+    let mut stack: Vec<Id> = start.into_iter().collect();
+    while let Some(id) = stack.pop() {
+        if set.insert(id)
+            && let Some(o) = s.get(id)
+        {
+            stack.extend(o.def.deps());
+        }
+    }
+    set
+}
+
+impl TaskFile {
+    fn id_of(&self, name: &str) -> Option<Id> {
+        self.scene.objects.iter().find(|o| o.name == name).map(|o| o.id)
+    }
+
+    /// Проверить согласованность: имена существуют, у пункта ответа ровно один вид.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.title.trim().is_empty() {
+            return Err("нет названия (title)".into());
+        }
+        for n in &self.given {
+            if self.id_of(n).is_none() {
+                return Err(format!("исходного объекта «{n}» нет в сцене"));
+            }
+        }
+        if self.answers.is_empty() {
+            return Err("нет ответов (answers)".into());
+        }
+        for a in &self.answers {
+            let kinds = [a.object.is_some(), a.point.is_some(), a.line.is_some(), a.length.is_some(), a.area.is_some()];
+            if kinds.iter().filter(|k| **k).count() != 1 {
+                return Err(format!("в ответе «{}» должно быть ровно одно из: object, point, line, length, area", a.label));
+            }
+            if let Some(n) = &a.object
+                && self.id_of(n).is_none()
+            {
+                return Err(format!("объекта-ответа «{n}» нет в сцене"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Исходные объекты (с зависимостями).
+    pub fn given_ids(&self) -> HashSet<Id> {
+        if self.given.is_empty() {
+            let ans: Vec<Id> = self.answers.iter().filter_map(|a| a.object.as_deref().and_then(|n| self.id_of(n))).collect();
+            let ans_set: HashSet<Id> = ans.iter().copied().collect();
+            // всё, что не зависит от ответов
+            self.scene
+                .objects
+                .iter()
+                .filter(|o| closure(&self.scene, [o.id]).is_disjoint(&ans_set))
+                .map(|o| o.id)
+                .collect()
+        } else {
+            closure(&self.scene, self.given.iter().filter_map(|n| self.id_of(n)))
+        }
+    }
+
+    /// Сцена ученика: только исходные данные.
+    pub fn student_scene(&self) -> Scene {
+        let keep = self.given_ids();
+        let mut s = self.scene.clone();
+        s.objects.retain(|o| keep.contains(&o.id));
+        s.constraints.retain(|c| c.kind.refs().iter().all(|id| keep.contains(id)));
+        s
+    }
+
+    /// Ожидаемые ответы по текущему положению исходных данных в сцене ученика.
+    pub fn answers(&self, student: &Scene) -> Vec<(String, Expect)> {
+        let keep = self.given_ids();
+        let mut full = self.scene.clone();
+        for o in &mut full.objects {
+            if keep.contains(&o.id)
+                && let Some(so) = student.get(o.id)
+            {
+                o.def = so.def.clone();
+            }
+        }
+        let g = full.evaluate();
+        self.answers
+            .iter()
+            .map(|a| {
+                let label = if a.label.is_empty() { a.object.clone().unwrap_or_else(|| "ответ".into()) } else { a.label.clone() };
+                let e = if let Some(p) = a.point {
+                    Expect::Point(V3::new(p[0], p[1], p[2]))
+                } else if let Some([p, q]) = a.line {
+                    Expect::Line(V3::new(p[0], p[1], p[2]), V3::new(q[0], q[1], q[2]))
+                } else if let Some(l) = a.length {
+                    Expect::Length(l)
+                } else if let Some(ar) = a.area {
+                    Expect::Area(ar)
+                } else {
+                    let id = a.object.as_deref().and_then(|n| self.id_of(n));
+                    match id.and_then(|id| full.get(id).map(|o| (o, g.get(&id)))) {
+                        Some((o, Some(geo))) => expect_of(&o.def, geo, &g),
+                        _ => Expect::Unsupported,
+                    }
+                };
+                (label, e)
+            })
+            .collect()
+    }
+}
+
+/// Ожидаемый ответ по объекту решения.
+fn expect_of(def: &Def, geo: &Geo, g: &HashMap<Id, Geo>) -> Expect {
+    match geo {
+        Geo::Point(p) => Expect::Point(*p),
+        Geo::Segment(a, b) => Expect::Line(*a, *b),
+        Geo::Line(l) => Expect::Line(l.p, l.p + l.d * 50.0),
+        Geo::Curve(p, closed) => Expect::Curve(closed_pts(p, *closed)),
+        Geo::Curves(v) => Expect::Curve(v.iter().flat_map(|(p, c)| closed_pts(p, *c)).collect()),
+        Geo::Sheet(sh) => Expect::Area(sh.area()),
+        Geo::Plane(pl, _) => Expect::Plane(*pl),
+        Geo::Flat(segs, _) => match def {
+            Def::TrueLen { seg, .. } => match g.get(seg) {
+                Some(Geo::Segment(a, b)) => Expect::Length((*b - *a).len()),
+                _ => Expect::Unsupported,
+            },
+            _ => Expect::Flat(segs.clone()),
+        },
+        _ => Expect::Unsupported,
+    }
+}
+
+/// Задание из текущей сцены: исходные данные и объекты-ответы — по именам.
+/// Подпись ответа: способ построения показываем, только если он опирается на
+/// исходные данные, — иначе подпись выдала бы скрытый ход решения.
+fn answer_label(s: &Scene, o: &crate::scene::Object, given: &[Id]) -> String {
+    use crate::scene::Kind;
+    let deps = o.def.deps();
+    if !deps.is_empty() && deps.iter().all(|d| given.contains(d)) {
+        return format!("{} — {}", o.name, s.describe(&o.def));
+    }
+    let what = match o.def.kind() {
+        Kind::Point => "точка",
+        Kind::Linear => "линия",
+        Kind::Plane => "плоскость",
+        Kind::Curve => "кривая",
+        Kind::Surface => "поверхность",
+        Kind::Aux => "плоскость проекций",
+        Kind::Epure => "построение",
+    };
+    format!("{what} {}", o.name)
+}
+
+pub fn task_from_scene(s: &Scene, title: &str, text: &str, hint: &str, given: &[Id], answers: &[Id]) -> TaskFile {
+    let name = |id: &Id| s.get(*id).map(|o| o.name.clone()).unwrap_or_default();
+    TaskFile {
+        title: title.into(),
+        text: text.into(),
+        hint: hint.into(),
+        scene: s.clone(),
+        given: given.iter().map(name).collect(),
+        answers: answers
+            .iter()
+            .map(|id| AnswerSpec { label: s.get(*id).map(|o| answer_label(s, o, given)).unwrap_or_default(), object: Some(name(id)), ..Default::default() })
+            .collect(),
+    }
 }
 
 #[cfg(test)]
@@ -441,5 +709,57 @@ mod tests {
         let u = s.add("Φ₀".into(), Def::Unfold { solid: p, at: [0.0, 0.0] });
         let _ = s.place_unfold(u);
         assert!(check(t, &s, &s.evaluate(), &giv)[0].ok);
+    }
+
+    #[test]
+    fn json_task_from_solution() {
+        // учитель строит решение и сохраняет его как задание
+        let mut s = line_plane();
+        let (d, a) = (id(&s, "d"), id(&s, "α"));
+        let sg = s.add("Σ".into(), Def::PlaneProj { kind: ProjKind::Horizontal, line: d });
+        let m = s.add("m".into(), Def::LinePP { a, b: sg });
+        let k = s.add("K".into(), Def::PointLL { a: d, b: m });
+        let giv: Vec<Id> = ["A", "B", "C", "α", "D", "E", "d"].iter().map(|n| id(&s, n)).collect();
+        let tf = task_from_scene(&s, "Пересечение", "Найдите K", "", &giv, &[k]);
+        let text = serde_json::to_string(&tf).unwrap();
+        let tasks = parse_tasks(&text).unwrap();
+        assert_eq!(tasks.len(), 1);
+        let t = &tasks[0];
+        // ученик получает только исходные данные
+        let mut st = t.student_scene();
+        assert_eq!(st.objects.len(), 7);
+        let given = t.given_ids();
+        let g = st.evaluate();
+        assert!(!check_answers(t.answers(&st), &st, &g, &given)[0].ok);
+        // ученик сдвинул точку D — ответ пересчитан; решает другим инструментом
+        if let Some(o) = st.objects.iter_mut().find(|o| o.name == "D") {
+            o.def = Def::Point { p: V3::new(95.0, 50.0, 60.0) };
+        }
+        let (d2, a2) = (id(&st, "d"), id(&st, "α"));
+        st.add("X".into(), Def::PointLP { line: d2, plane: a2 });
+        let g = st.evaluate();
+        let v = check_answers(t.answers(&st), &st, &g, &given);
+        assert!(v[0].ok, "{v:?}");
+    }
+
+    #[test]
+    fn json_formats() {
+        let scene = serde_json::to_value(true_length()).unwrap();
+        let one = serde_json::json!({
+            "title": "НВ", "scene": scene, "given": ["AB"],
+            "answers": [{"label": "|AB|", "length": 1.0}]
+        });
+        assert_eq!(parse_tasks(&one.to_string()).unwrap().len(), 1);
+        let many = serde_json::json!({"tasks": [one.clone(), one.clone()]});
+        assert_eq!(parse_tasks(&many.to_string()).unwrap().len(), 2);
+        assert_eq!(parse_tasks(&serde_json::json!([one]).to_string()).unwrap().len(), 1);
+        // ошибки: нет объекта, два вида ответа
+        let bad = serde_json::json!({"title": "x", "scene": scene, "given": ["Q"], "answers": [{"length": 1.0}]});
+        assert!(parse_tasks(&bad.to_string()).unwrap_err().contains("«Q»"));
+        let bad = serde_json::json!({"title": "x", "scene": scene, "answers": [{"length": 1.0, "area": 2.0}]});
+        assert!(parse_tasks(&bad.to_string()).is_err());
+        // исходные данные включают зависимости
+        let t = &parse_tasks(&one.to_string()).unwrap()[0];
+        assert_eq!(t.student_scene().objects.len(), 3);
     }
 }

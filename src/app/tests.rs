@@ -1,0 +1,914 @@
+//! Тесты главного окна: построения через инструменты.
+use super::*;
+
+fn id(app: &DgApp, name: &str) -> Id {
+    app.scene.objects.iter().find(|o| o.name == name).unwrap().id
+}
+
+/// Совпавшие проекции точек: понятный отказ; вырожденное ограничение не мешает остальным.
+#[test]
+fn dir_pts_coincident_projections() {
+    let mut app = DgApp { scene: Scene::demo_constraints(), ..Default::default() };
+    let (ke, a, c) = (id(&app, "KE"), id(&app, "A"), id(&app, "C"));
+    // C′ ≡ A′
+    let pa = app.scene.evaluate()[&a].as_point().unwrap();
+    if let Some(Object { def: Def::Point { p }, .. }) = app.scene.get_mut(c) {
+        p.x = pa.x;
+        p.y = pa.y;
+    }
+    let n = app.scene.constraints.len();
+    app.set_tool(Tool::Parallel);
+    for o in [ke, a, c] {
+        app.handle_pick(Some(o), Some(Proj::H));
+    }
+    assert_eq!(app.scene.constraints.len(), n);
+    assert!(app.form.message.as_ref().is_some_and(|m| m.1.contains("совпадают")));
+    // в π₂ проекции различны — ограничение создаётся
+    app.form.reset_input();
+    for o in [ke, a, c] {
+        app.handle_pick(Some(o), Some(Proj::V));
+    }
+    assert_eq!(app.scene.constraints.len(), n + 1, "{:?}", app.form.message);
+    // вырожденное ограничение (точки совпали в поле) не останавливает решатель
+    let mut s = Scene::demo_constraints();
+    let (a, c, ke) = (
+        s.objects.iter().find(|o| o.name == "A").unwrap().id,
+        s.objects.iter().find(|o| o.name == "C").unwrap().id,
+        s.objects.iter().find(|o| o.name == "KE").unwrap().id,
+    );
+    if let Some(Object { def: Def::Point { p }, .. }) = s.get_mut(c) {
+        p.x = pa.x;
+        p.y = pa.y;
+    }
+    s.constraints.clear();
+    s.add_constraint(CKind::DirPts { line: ke, p: a, q: c, perp: false }, Proj::H);
+    let ab = s.objects.iter().find(|o| o.name == "AB").unwrap().id;
+    let len = s.add_constraint(CKind::Length { seg: ab, value: 77.0 }, Proj::H);
+    constraints::solve(&mut s, &[]);
+    let g = s.evaluate();
+    let lc = s.constraints.iter().find(|x| x.id == len).unwrap();
+    assert!(constraints::error(lc, &g).unwrap() <= constraints::SATISFIED);
+}
+
+/// Точка щелчками при нескольких плоскостях: сначала исходная плоскость, затем
+/// вторая; второй щелчок переносится на линию связи.
+#[test]
+fn ordered_point_clicks() {
+    let click = |e: (f64, f64)| Click2D { obj: None, obj_proj: None, proj: Proj::H, uv: (0.0, 0.0), raw: (0.0, 0.0), epure: e };
+    let p = V3::new(37.0, 21.0, 14.0);
+    // пара π₁–π₄, текущая π₄: первый щелчок — в поле π₄
+    let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+    let geo = app.scene.evaluate();
+    let p4 = app.scene.objects.iter().find(|o| o.def.kind() == Kind::Aux).unwrap().id;
+    app.set_tool(Tool::Point);
+    app.set_cur_plane(PlaneRef::Aux(p4));
+    app.form.pt_axis = Some((PlaneRef::Main(Proj::H), PlaneRef::Aux(p4)));
+    let Some(Geo::Aux(a4)) = geo.get(&p4) else { panic!() };
+    let (f1, f4) = (a4.base_frame, a4.frame);
+    let n0 = app.scene.objects.len();
+    app.handle_click_2d(click(f4.epure_of(p)), &geo);
+    assert_eq!(app.scene.objects.len(), n0);
+    // второй щелчок — мимо линии связи (сдвиг вдоль оси): берётся только расстояние от оси
+    let e = f1.epure_of(p);
+    app.handle_click_2d(click((e.0 + f4.du.0 * 7.0, e.1 + f4.du.1 * 7.0)), &geo);
+    let q = app.scene.objects.last().unwrap();
+    let Def::Point { p: got } = q.def else { panic!() };
+    assert!((got - p).len() < 0.6, "{got:?}");
+    // пара π₁–π₂, текущая π₂: сначала π₂, затем π₁
+    app.set_cur_plane(PlaneRef::Main(Proj::V));
+    app.form.pt_axis = Some((PlaneRef::Main(Proj::H), PlaneRef::Main(Proj::V)));
+    let (fh, fv) = (crate::scene::Frame::main(Proj::H), crate::scene::Frame::main(Proj::V));
+    app.handle_click_2d(click(fv.epure_of(p)), &geo);
+    let e = fh.epure_of(p);
+    app.handle_click_2d(click((e.0 + 5.0, e.1)), &geo);
+    let Def::Point { p: got } = app.scene.objects.last().unwrap().def else { panic!() };
+    assert!((got - p).len() < 0.6, "{got:?}");
+}
+
+/// Способ вращения: отрезок AB вокруг горизонтально-проецирующей оси через A до
+/// положения ∥ оси x — во фронтальной проекции натуральная величина.
+#[test]
+fn rotate_segment_true_length() {
+    let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+    let (a, ab) = (id(&app, "A"), id(&app, "AB"));
+    app.set_tool(Tool::Rotate);
+    app.handle_pick(Some(a), Some(Proj::H));
+    app.handle_pick(Some(ab), Some(Proj::H));
+    assert_eq!(app.form.slots, vec![a, ab], "{:?}", app.form.message);
+    app.form.rot_angle = app.rot_align_angle().unwrap();
+    app.create_object();
+    let g = app.scene.evaluate();
+    let b1 = id(&app, "B₁");
+    let seg = app.scene.objects.iter().find(|o| o.name == "AB₁").expect("отрезок AB₁");
+    assert!(matches!(seg.def, Def::Segment { .. }));
+    let (pa, pb) = (g[&a].as_point().unwrap(), g[&b1].as_point().unwrap());
+    let pb0 = g[&id(&app, "B")].as_point().unwrap();
+    // y одинаковы (A′B₁′ ∥ x), z у B не изменилась, длина A″B₁″ = |AB|
+    assert!((pa.y - pb.y).abs() < 1e-6);
+    assert!((pb.z - pb0.z).abs() < 1e-9);
+    let front = (pa.x - pb.x).hypot(pa.z - pb.z);
+    assert!((front - (pb0 - pa).len()).abs() < 1e-6);
+    // повторный поворот даёт B₂
+    app.set_tool(Tool::Rotate);
+    app.handle_pick(Some(a), Some(Proj::H));
+    app.handle_pick(Some(b1), Some(Proj::H));
+    app.form.rot_angle = 30.0;
+    app.create_object();
+    assert!(app.scene.objects.iter().any(|o| o.name == "B₂"));
+}
+
+/// Метод прямоугольного треугольника: гипотенуза — натуральная величина отрезка,
+/// угол — наклон к плоскости проекций; построение не попадает в 3D.
+#[test]
+fn right_triangle_method() {
+    let (pa, pb) = (V3::new(10.0, 20.0, 5.0), V3::new(50.0, 40.0, 35.0));
+    let (mut app, v) = pts_scene(&[("A", pa), ("B", pb)]);
+    let ab = app.scene.add("AB".into(), Def::Segment { a: v[0], b: v[1] });
+    app.set_tool(Tool::TrueLen);
+    app.handle_pick(Some(ab), Some(Proj::H));
+    let t1 = app.scene.objects.last().unwrap();
+    assert!(matches!(t1.def, Def::TrueLen { field: RotPlane::Main(Proj::H), .. }), "{:?}", app.form.message);
+    assert_eq!(t1.name, "|AB|");
+    assert_eq!(t1.def.kind(), Kind::Epure);
+    let t1 = t1.id;
+    app.handle_pick(Some(ab), Some(Proj::V));
+    let t2 = app.scene.objects.last().unwrap().id;
+    assert_eq!(o_name(&app.scene, t2), "|AB|′");
+    let g = app.scene.evaluate();
+    let d2 = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+    let true_len = (pb - pa).len();
+    for (t, dz, ang) in [(t1, 30.0, 30f64.atan2(40f64.hypot(20.0))), (t2, 20.0, 20f64.atan2(40f64.hypot(30.0)))] {
+        let Some(Geo::Flat(segs, false)) = g.get(&t) else { panic!("{:?}", g.get(&t)) };
+        assert_eq!(segs.len(), 3);
+        // катет-проекция, катет Δ ⊥ ему, гипотенуза = |AB|
+        let (proj, leg, hyp) = (segs[0], segs[1], segs[2]);
+        assert!((d2(leg.0, leg.1) - dz).abs() < 1e-9);
+        assert!((d2(hyp.0, hyp.1) - true_len).abs() < 1e-9);
+        let (u, w) = ((proj.1.0 - proj.0.0, proj.1.1 - proj.0.1), (leg.1.0 - leg.0.0, leg.1.1 - leg.0.1));
+        assert!((u.0 * w.0 + u.1 * w.1).abs() < 1e-9);
+        let Def::TrueLen { seg, field, flip } = app.scene.get(t).unwrap().def else { panic!() };
+        let Some(Geo::Segment(a, b)) = g.get(&seg) else { panic!() };
+        let tri = true_len_tri(&field.frame(&g).unwrap(), *a, *b, flip);
+        assert!((tri.angle - ang.to_degrees()).abs() < 1e-9 && (tri.len - true_len).abs() < 1e-9);
+    }
+    // следует за точками
+    if let Def::Point { p } = &mut app.scene.get_mut(v[1]).unwrap().def {
+        p.z = 5.0; // AB ∥ π₁: Δz = 0, угол 0, гипотенуза = проекция
+    }
+    let g = app.scene.evaluate();
+    let Some(Geo::Flat(segs, _)) = g.get(&t1) else { panic!() };
+    assert!(d2(segs[1].0, segs[1].1) < 1e-9 && (d2(segs[2].0, segs[2].1) - d2(segs[0].0, segs[0].1)).abs() < 1e-9);
+}
+
+/// Линии построения: концы — проекции точек (следуют за ними) или места эпюра,
+/// цепочкой; в 3D не строятся. Флажок «только на эпюре» у обычных объектов.
+#[test]
+fn construction_lines_epure_only() {
+    let (mut app, v) = pts_scene(&[("A", V3::new(30.0, 20.0, 40.0)), ("B", V3::new(70.0, 10.0, 15.0))]);
+    app.set_tool(Tool::EpLine);
+    let click = |obj: Option<Id>, pr: Option<Proj>, w: (f64, f64)| Click2D {
+        obj,
+        obj_proj: pr,
+        proj: Proj::H,
+        uv: (0.0, 0.0),
+        raw: (0.0, 0.0),
+        epure: w,
+    };
+    app.handle_click_2d(click(Some(v[0]), Some(Proj::V), (0.0, 0.0)), &HashMap::new()); // A″
+    app.handle_click_2d(click(None, None, (12.3, 40.1)), &HashMap::new()); // место
+    app.handle_click_2d(click(Some(v[1]), Some(Proj::H), (0.0, 0.0)), &HashMap::new()); // B′
+    let lines: Vec<&Object> = app.scene.objects.iter().filter(|o| matches!(o.def, Def::EpLine { .. })).collect();
+    assert_eq!(lines.len(), 2, "{:?}", app.form.message);
+    assert!(lines.iter().all(|o| o.def.kind() == Kind::Epure));
+    assert!(matches!(lines[0].def, Def::EpLine { a: EpPt::On(x, RotPlane::Main(Proj::V)), b: EpPt::Fixed([12.5, 40.0]), .. } if x == v[0]));
+    assert!(matches!(lines[1].def, Def::EpLine { a: EpPt::Fixed(_), b: EpPt::On(x, RotPlane::Main(Proj::H)), .. } if x == v[1]));
+    let (l1, l2) = (lines[0].id, lines[1].id);
+    // A″ = (−x, −z) на эпюре
+    let g = app.scene.evaluate();
+    let Some(Geo::Flat(s1, _)) = g.get(&l1) else { panic!() };
+    assert_eq!(s1[0].0, (-30.0, -40.0));
+    // точку двигаем — конец линии следует
+    if let Def::Point { p } = &mut app.scene.get_mut(v[1]).unwrap().def {
+        p.x = 90.0;
+    }
+    let g = app.scene.evaluate();
+    let Some(Geo::Flat(s2, _)) = g.get(&l2) else { panic!() };
+    assert_eq!(s2[0].1, (-90.0, 10.0));
+    // Esc завершает цепочку
+    assert!(app.form.busy());
+    app.form.reset_input();
+    assert!(!app.form.busy());
+    // удаление точки удаляет привязанные линии
+    app.scene.remove_cascade(v[0]);
+    assert!(app.scene.get(l1).is_none() && app.scene.get(l2).is_some());
+    // флажок «только на эпюре» сохраняется, старые файлы без него читаются
+    app.scene.get_mut(v[1]).unwrap().hide3d = true;
+    let js = serde_json::to_string(&app.scene).unwrap();
+    let back: Scene = serde_json::from_str(&js).unwrap();
+    assert!(back.get(v[1]).unwrap().hide3d);
+    let old: Scene = serde_json::from_str(&js.replace(",\"hide3d\":true", "").replace(",\"hide3d\":false", "")).unwrap();
+    assert!(!old.get(v[1]).unwrap().hide3d);
+}
+
+/// Способ совмещения: треугольник ABC плоскости общего положения совмещается с π₁
+/// вокруг горизонтального следа — A₀B₀C₀ в натуральную величину; другая сторона,
+/// промежуточное положение, линия уровня, обратный поворот.
+#[test]
+fn alignment_true_shape() {
+    let (pa, pb, pc) = (V3::new(80.0, 10.0, 15.0), V3::new(40.0, 45.0, 50.0), V3::new(15.0, 20.0, 30.0));
+    let (mut app, v) = pts_scene(&[("A", pa), ("B", pb), ("C", pc)]);
+    let al = app.scene.add("α".into(), Def::Plane3P { a: v[0], b: v[1], c: v[2] });
+    let ab = app.scene.add("AB".into(), Def::Segment { a: v[0], b: v[1] });
+    app.set_tool(Tool::Align);
+    app.handle_pick(Some(al), Some(Proj::H)); // плоскость
+    app.handle_pick(Some(al), Some(Proj::H)); // и она же — объект
+    app.handle_pick(Some(ab), Some(Proj::H));
+    assert_eq!(app.form.slots, vec![al, al, ab], "{:?}", app.form.message);
+    app.create_object();
+    let g = app.scene.evaluate();
+    let p = |app: &DgApp, n: &str| app.scene.evaluate()[&id(app, n)].as_point().unwrap_or_else(|| panic!("{n}"));
+    for n in ["A₀", "B₀", "C₀"] {
+        assert!(p(&app, n).z.abs() < 1e-9, "{n} лежит в π₁");
+    }
+    let side = |app: &DgApp, x: &str, y: &str| (p(app, x) - p(app, y)).len();
+    assert!((side(&app, "A₀", "B₀") - (pa - pb).len()).abs() < 1e-9);
+    assert!((side(&app, "B₀", "C₀") - (pb - pc).len()).abs() < 1e-9);
+    assert!((side(&app, "C₀", "A₀") - (pc - pa).len()).abs() < 1e-9);
+    assert!(matches!(app.scene.get(id(&app, "α₀")).unwrap().def, Def::Plane3P { .. }));
+    assert!(matches!(app.scene.get(id(&app, "A₀B₀")).unwrap().def, Def::Segment { .. }));
+    assert!(matches!(g[&id(&app, "α₀")], Geo::Plane(pl, _) if pl.n.z.abs() > 1.0 - 1e-9));
+    // точка на горизонтальном следе остаётся на месте; путь точки ⊥ следу в π₁
+    let Geo::Plane(pl, _) = g[&al] else { panic!() };
+    let (axis, _) = crate::scene::align_axis(pl, Proj::H, 0.0, false).unwrap();
+    let a0 = p(&app, "A₀");
+    let d = a0 - pa;
+    assert!((d.x * axis.d.x + d.y * axis.d.y).abs() < 1e-9, "A′A₀′ ⊥ h₀");
+    // другая сторона — зеркально относительно следа, натуральная величина та же
+    let a0_small = a0;
+    app.select_one(id(&app, "A₀"), None);
+    for o in &mut app.scene.objects {
+        if let Def::PointAlign { flip, .. } = &mut o.def {
+            *flip = true;
+        }
+    }
+    let a0f = p(&app, "A₀");
+    assert!(a0f.z.abs() < 1e-9 && (a0f - a0_small).len() > 1.0);
+    assert!((side(&app, "A₀", "B₀") - (pa - pb).len()).abs() < 1e-9);
+    // половина поворота: точка на окружности вокруг следа, не в π₁
+    for o in &mut app.scene.objects {
+        if let Def::PointAlign { flip, frac, .. } = &mut o.def {
+            *flip = false;
+            *frac = 0.5;
+        }
+    }
+    let half = p(&app, "A₀");
+    let foot = axis.p + axis.d * axis.d.dot(pa - axis.p);
+    assert!(half.z.abs() > 1.0 && ((half - foot).len() - (pa - foot).len()).abs() < 1e-9);
+
+    // вокруг фронтали через B с π₂: совмещённые точки на фронтальной плоскости y = y_B
+    let (mut app, v) = pts_scene(&[("A", pa), ("B", pb), ("C", pc)]);
+    let al = app.scene.add("α".into(), Def::Plane3P { a: v[0], b: v[1], c: v[2] });
+    app.set_tool(Tool::Align);
+    app.form.align_onto = Proj::V;
+    app.form.align_level = true;
+    for id in [al, v[1], v[0], v[1], v[2]] {
+        app.handle_pick(Some(id), Some(Proj::V));
+    }
+    app.create_object();
+    assert!((p(&app, "B₀") - pb).len() < 1e-9, "B на оси — на месте");
+    for n in ["A₀", "B₀", "C₀"] {
+        assert!((p(&app, n).y - pb.y).abs() < 1e-9);
+    }
+    assert!(((p(&app, "A₀") - p(&app, "C₀")).len() - (pa - pc).len()).abs() < 1e-9);
+
+    // обратная задача: точка в совмещённой плоскости возвращается на α
+    let (mut app, v) = pts_scene(&[("A", pa), ("B", pb), ("C", pc), ("K", V3::new(50.0, 30.0, 0.0))]);
+    let al = app.scene.add("α".into(), Def::Plane3P { a: v[0], b: v[1], c: v[2] });
+    app.set_tool(Tool::Align);
+    app.form.align_back = true;
+    app.handle_pick(Some(al), Some(Proj::H));
+    app.handle_pick(Some(v[3]), Some(Proj::H));
+    app.create_object();
+    let k1 = p(&app, "K₁");
+    assert!(pl.signed_dist(k1).abs() < 1e-9, "K₁ на плоскости α");
+    // и совмещение K₁ снова даёт K
+    app.set_tool(Tool::Align);
+    app.form.align_back = false;
+    app.handle_pick(Some(al), Some(Proj::H));
+    app.handle_pick(Some(id(&app, "K₁")), Some(Proj::H));
+    app.create_object();
+    assert!((p(&app, "K₁₀") - V3::new(50.0, 30.0, 0.0)).len() < 1e-9);
+
+    // плоскость уровня совмещать не нужно
+    let (mut app, v) = pts_scene(&[("A", V3::new(0.0, 0.0, 10.0)), ("B", V3::new(10.0, 0.0, 10.0)), ("C", V3::new(0.0, 10.0, 10.0))]);
+    let al = app.scene.add("α".into(), Def::Plane3P { a: v[0], b: v[1], c: v[2] });
+    let a0 = app.scene.add("A₀".into(), Def::PointAlign { p: v[0], plane: al, onto: Proj::H, level: None, flip: false, frac: 1.0, back: false });
+    assert!(matches!(app.scene.evaluate().get(&a0), Some(Geo::Invalid(e)) if e.contains("параллельна")));
+}
+
+/// Инструменты позиционных задач: сечение, прямая ∩ поверхность (все точки сразу),
+/// пересечение поверхностей, натуральная величина сечения.
+#[test]
+fn surface_position_tools() {
+    let (mut app, p) = pts_scene(&[
+        ("O", V3::new(0.0, 0.0, 30.0)),
+        ("A", V3::new(-40.0, 0.0, 20.0)),
+        ("B", V3::new(40.0, 0.0, 40.0)),
+        ("C", V3::new(0.0, 30.0, 30.0)),
+        ("D", V3::new(-50.0, 2.0, 31.0)),
+        ("E", V3::new(50.0, 3.0, 29.0)),
+    ]);
+    app.scene.add("Σ".into(), Def::Sphere { c: p[0], r: 20.0 });
+    let sph = id(&app, "Σ");
+    let pl = build(&mut app, Tool::Plane3, &[p[1], p[2], p[3]]);
+    let sec = build(&mut app, Tool::SurfPlane, &[sph, pl]);
+    let g = app.scene.evaluate();
+    assert!(matches!(&g[&sec], Geo::Curves(v) if v.len() == 1 && v[0].1), "{:?}", app.form.message);
+    // прямая DE протыкает сферу — две точки
+    let de = build(&mut app, Tool::Segment, &[p[4], p[5]]);
+    let before = app.scene.objects.len();
+    build(&mut app, Tool::LineSurf, &[de, sph]);
+    assert_eq!(app.scene.objects.len(), before + 2, "{:?}", app.form.message);
+    let g = app.scene.evaluate();
+    for o in &app.scene.objects[before..] {
+        let q = g[&o.id].as_point().unwrap();
+        assert!(((q - V3::new(0.0, 0.0, 30.0)).len() - 20.0).abs() < 0.3);
+    }
+    // натуральная величина сечения из свойств: сечение большого круга сферы — окружность R = 20
+    app.scene.add("m₀".into(), Def::SectionTrue { sect: sec, onto: Proj::H, flip: false });
+    let g = app.scene.evaluate();
+    let Geo::Flat(segs, _) = &g[&id(&app, "m₀")] else { panic!() };
+    let len: f64 = segs.iter().map(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1)).sum();
+    let Geo::Curves(c) = &g[&sec] else { panic!() };
+    let r = len / std::f64::consts::TAU;
+    assert!((r - crate::sections::poly_len(&c[0].0, true) / std::f64::consts::TAU).abs() < 1e-6);
+}
+
+/// Призма и пирамида щелчками, развёртка: площадь развёртки = площадь поверхности тела;
+/// сечение пирамиды и точки на ней работают как с поверхностью.
+#[test]
+fn polyhedra_and_unfold() {
+    let (mut app, p) = pts_scene(&[
+        ("A", V3::new(0.0, 0.0, 0.0)),
+        ("B", V3::new(40.0, 0.0, 0.0)),
+        ("C", V3::new(20.0, 30.0, 0.0)),
+        ("S", V3::new(20.0, 10.0, 40.0)),
+        ("A₁", V3::new(5.0, 5.0, 30.0)),
+        ("D", V3::new(-10.0, 10.0, 20.0)),
+        ("E", V3::new(50.0, 12.0, 18.0)),
+    ]);
+    app.set_tool(Tool::Pyramid);
+    for id in [p[0], p[1], p[2], p[0], p[3]] {
+        app.handle_pick(Some(id), Some(Proj::H));
+    }
+    let pyr = app.scene.objects.last().unwrap().id;
+    let g = app.scene.evaluate();
+    let Some(Geo::Poly(pg)) = g.get(&pyr) else { panic!("{:?}", app.form.message) };
+    assert_eq!((pg.faces.len(), pg.edges().len()), (4, 6));
+    app.set_tool(Tool::Prism);
+    for id in [p[0], p[1], p[2], p[0], p[4]] {
+        app.handle_pick(Some(id), Some(Proj::H));
+    }
+    let pr = app.scene.objects.last().unwrap().id;
+    let g = app.scene.evaluate();
+    let Some(Geo::Poly(pp)) = g.get(&pr) else { panic!("{:?}", app.form.message) };
+    assert_eq!((pp.faces.len(), pp.edges().len()), (5, 9));
+    // развёртки
+    for solid in [pyr, pr] {
+        app.set_tool(Tool::Unfold);
+        app.handle_pick(Some(solid), Some(Proj::H));
+        let u = app.scene.objects.last().unwrap().id;
+        let g = app.scene.evaluate();
+        let (Some(Geo::Sheet(sh)), Some(Geo::Poly(pg))) = (g.get(&u), g.get(&solid)) else {
+            panic!("{:?}", app.form.message)
+        };
+        let area: f64 = pg.tris().iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).len() / 2.0).sum();
+        assert!((sh.area() - area).abs() < 1e-6 * area, "{} {area}", sh.area());
+        // под чертежом: ниже поля π₁
+        assert!(sh.outline.iter().all(|(a, b)| a.1 > 30.0 && b.1 > 30.0));
+    }
+    // прямая через пирамиду — две точки
+    let de = build(&mut app, Tool::Segment, &[p[5], p[6]]);
+    let before = app.scene.objects.len();
+    build(&mut app, Tool::LineSurf, &[de, pyr]);
+    assert_eq!(app.scene.objects.len(), before + 2, "{:?}", app.form.message);
+}
+
+fn pts_scene(pts: &[(&str, V3)]) -> (DgApp, Vec<Id>) {
+    let mut s = Scene::default();
+    let ids = pts.iter().map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p })).collect();
+    (DgApp { scene: s, ..Default::default() }, ids)
+}
+fn build(app: &mut DgApp, tool: Tool, picks: &[Id]) -> Id {
+    app.set_tool(tool);
+    for id in picks {
+        app.handle_pick(Some(*id), Some(Proj::H));
+    }
+    if !app.form.slots.is_empty() {
+        app.create_object();
+    }
+    let o = app.scene.objects.last().unwrap();
+    assert!(!picks.contains(&o.id), "объект не создан: {:?}", app.form.message);
+    o.id
+}
+
+/// Окружность по центру, точке и плоскости; дуги через три точки и по центру.
+#[test]
+fn circles_and_arcs() {
+    let (c, a, b) = (V3::new(50.0, 30.0, 20.0), V3::new(80.0, 30.0, 40.0), V3::new(50.0, 60.0, 20.0));
+    let (mut app, v) = pts_scene(&[("O", c), ("A", a), ("B", b)]);
+    let r = (a - c).len();
+    let nrm = (a - c).cross(b - c).normalized();
+    app.form.circle_mode = CircleMode::CenterPoint;
+    let k = build(&mut app, Tool::Circle, &v);
+    let g = app.scene.evaluate();
+    let (pts, closed) = g[&k].as_path().unwrap();
+    assert!(closed && (pts[0] - a).len() < 1e-9);
+    for p in &pts {
+        assert!(((*p - c).len() - r).abs() < 1e-9 && (*p - c).dot(nrm).abs() < 1e-9);
+    }
+    // дуга по центру: от A до луча OB — четверть окружности (OA ⊥ OB), большая — три четверти
+    app.form.arc_mode = ArcMode::Center;
+    let arc = build(&mut app, Tool::Arc, &v);
+    let len = |app: &DgApp, id: Id| {
+        let (p, _) = app.scene.evaluate()[&id].as_path().unwrap();
+        (p.windows(2).map(|w| (w[1] - w[0]).len()).sum::<f64>(), p[0], p[p.len() - 1])
+    };
+    let (l, p0, p1) = len(&app, arc);
+    assert!((l - r * std::f64::consts::FRAC_PI_2).abs() < 0.01 * r, "{l}");
+    assert!((p0 - a).len() < 1e-9 && (p1 - (c + (b - c).normalized() * r)).len() < 1e-9);
+    if let Def::ArcC { big, .. } = &mut app.scene.get_mut(arc).unwrap().def {
+        *big = true;
+    }
+    let (l2, _, p2) = len(&app, arc);
+    assert!((l2 - r * 1.5 * std::f64::consts::PI).abs() < 0.01 * r && (p2 - p1).len() < 1e-9, "{l2}");
+    // дуга через три точки проходит через среднюю
+    let m = c + ((a - c).normalized() * -1.0 + nrm * 0.0) * r; // диаметрально противоположная A
+    let (mut app, v) = pts_scene(&[("A", a), ("M", (a + m) * 0.5 + (b - c).normalized() * r), ("C", m)]);
+    app.form.arc_mode = ArcMode::ThreePoints;
+    let arc = build(&mut app, Tool::Arc, &v);
+    let g = app.scene.evaluate();
+    let (p, closed) = g[&arc].as_path().unwrap();
+    let mid = g[&v[1]].as_point().unwrap();
+    assert!(!closed && (p[0] - a).len() < 1e-9 && (p[p.len() - 1] - m).len() < 1e-9);
+    assert!(p.iter().map(|q| (*q - mid).len()).fold(f64::INFINITY, f64::min) < 0.05 * r);
+    // вторая точка с другой стороны — дуга идёт через неё (другая половина окружности)
+    if let Def::Point { p } = &mut app.scene.get_mut(v[1]).unwrap().def {
+        *p = (a + m) * 0.5 - (b - c).normalized() * r;
+    }
+    let g = app.scene.evaluate();
+    let (p, _) = g[&arc].as_path().unwrap();
+    let mid = g[&v[1]].as_point().unwrap();
+    assert!(p.iter().map(|q| (*q - mid).len()).fold(f64::INFINITY, f64::min) < 0.05 * r);
+}
+
+/// Сфера через точку и эллипсоид.
+#[test]
+fn sphere_through_point_and_ellipsoid() {
+    let (mut app, v) = pts_scene(&[("O", V3::new(50.0, 40.0, 30.0)), ("A", V3::new(50.0, 40.0, 55.0))]);
+    app.form.surf_mode = SurfMode::SphereCP;
+    let sph = build(&mut app, Tool::NonRuled, &v);
+    let g = app.scene.evaluate();
+    let Some(Geo::Surface(sg)) = g.get(&sph) else { panic!() };
+    assert!(sg.points().all(|p| ((*p - V3::new(50.0, 40.0, 30.0)).len() - 25.0).abs() < 1e-9));
+    app.form.surf_mode = SurfMode::Ellipsoid;
+    app.set_tool(Tool::NonRuled);
+    app.form.semi = [40.0, 20.0, 10.0];
+    app.handle_pick(Some(v[0]), Some(Proj::H));
+    let e = app.scene.objects.last().unwrap().id;
+    assert!(matches!(app.scene.get(e).unwrap().def, Def::Ellipsoid { .. }), "{:?}", app.form.message);
+    let g = app.scene.evaluate();
+    let Some(Geo::Surface(sg)) = g.get(&e) else { panic!() };
+    for p in sg.points() {
+        let d = *p - V3::new(50.0, 40.0, 30.0);
+        assert!(((d.x / 40.0).powi(2) + (d.y / 20.0).powi(2) + (d.z / 10.0).powi(2) - 1.0).abs() < 1e-9);
+    }
+}
+
+/// Поверхность по трём сечениям-окружностям и кинематическая поверхность
+/// по одной и по двум направляющим.
+#[test]
+fn loft_and_sweep() {
+    let mut s = Scene::default();
+    let mut circ = Vec::new();
+    for (i, (z, r)) in [(10.0, 20.0), (30.0, 35.0), (50.0, 15.0)].iter().enumerate() {
+        let c = s.add(format!("O{i}"), Def::Point { p: V3::new(50.0, 40.0, *z) });
+        circ.push(s.add(format!("k{i}"), Def::Circle { c, axis: Axis::Z, r: *r }));
+    }
+    let mut app = DgApp { scene: s, ..Default::default() };
+    let loft = build(&mut app, Tool::Loft, &circ);
+    let g = app.scene.evaluate();
+    let Some(Geo::Surface(sg)) = g.get(&loft) else { panic!("{:?}", g.get(&loft)) };
+    assert!(sg.closed_u && !sg.ruled);
+    let rad = |p: V3| (p.x - 50.0).hypot(p.y - 40.0);
+    let nv = sg.nv();
+    for col in &sg.grid {
+        assert!((rad(col[0]) - 20.0).abs() < 1e-6 && (col[0].z - 10.0).abs() < 1e-9);
+        assert!((rad(col[nv - 1]) - 15.0).abs() < 1e-6 && (col[nv - 1].z - 50.0).abs() < 1e-9);
+        // проходит через среднее сечение
+        assert!(col.iter().any(|p| (p.z - 30.0).abs() < 1e-9 && (rad(*p) - 35.0).abs() < 1e-6));
+    }
+    // повторный щелчок убирает сечение
+    app.set_tool(Tool::Loft);
+    app.handle_pick(Some(circ[0]), Some(Proj::H));
+    app.handle_pick(Some(circ[1]), Some(Proj::H));
+    app.handle_pick(Some(circ[0]), Some(Proj::H));
+    assert_eq!(app.form.slots, vec![circ[1]]);
+    app.create_object();
+    assert!(app.form.message.as_ref().is_some_and(|m| !m.0));
+
+    // кинематическая: сечение — отрезок AB, направляющие из A и из B
+    let (a, b) = (V3::new(80.0, 20.0, 10.0), V3::new(20.0, 20.0, 10.0));
+    let (a2, b2) = (V3::new(80.0, 60.0, 40.0), V3::new(30.0, 50.0, 20.0));
+    let (mut app, v) = pts_scene(&[("A", a), ("B", b), ("A₂", a2), ("B₂", b2)]);
+    app.scene.add("AB".into(), Def::Segment { a: v[0], b: v[1] });
+    let ab = app.scene.objects.last().unwrap().id;
+    let ga = app.scene.add("g".into(), Def::Segment { a: v[0], b: v[2] });
+    let gb = app.scene.add("h".into(), Def::Segment { a: v[3], b: v[1] }); // задом наперёд
+    // одна направляющая — параллельный перенос
+    app.set_tool(Tool::Sweep);
+    app.handle_pick(Some(ab), Some(Proj::H));
+    app.handle_pick(Some(ga), Some(Proj::H));
+    assert_eq!(app.form.slots.len(), 2, "не строится сразу — можно добавить направляющие");
+    app.create_object();
+    let sw1 = app.scene.objects.last().unwrap().id;
+    let g = app.scene.evaluate();
+    let Some(Geo::Surface(sg)) = g.get(&sw1) else { panic!("{:?}", app.form.message) };
+    let last = sg.nv() - 1;
+    assert!((sg.grid[0][last] - a2).len() < 1e-6);
+    assert!((sg.grid[sg.nu() - 1][last] - (b + (a2 - a))).len() < 1e-6);
+    // две направляющие: концы сечения скользят по обеим
+    let sw2 = build(&mut app, Tool::Sweep, &[ab, ga, gb]);
+    assert!(matches!(&app.scene.get(sw2).unwrap().def, Def::SurfSweep { guides, .. } if guides.len() == 2));
+    let g = app.scene.evaluate();
+    let Some(Geo::Surface(sg)) = g.get(&sw2) else { panic!() };
+    let (nu, last) = (sg.nu(), sg.nv() - 1);
+    assert!((sg.grid[0][last] - a2).len() < 1e-6 && (sg.grid[nu - 1][last] - b2).len() < 1e-6);
+    for j in 0..=last {
+        let t = j as f64 / last as f64;
+        assert!((sg.grid[0][j] - (a + (a2 - a) * t)).len() < 1e-6);
+        assert!((sg.grid[nu - 1][j] - (b + (b2 - b) * t)).len() < 1e-6);
+    }
+}
+
+/// Кривая Безье по щелчкам: проходит через крайние точки, касается опорной ломаной,
+/// следует за опорными точками; щелчок по первой точке замыкает кривую.
+#[test]
+fn bezier_by_clicks() {
+    let mut s = Scene::default();
+    let pa = V3::new(80.0, 10.0, 10.0);
+    let pb = V3::new(60.0, 50.0, 60.0);
+    let pc = V3::new(30.0, 50.0, 60.0);
+    let pd = V3::new(10.0, 10.0, 20.0);
+    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
+        .iter()
+        .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
+        .collect();
+    let mut app = DgApp { scene: s, ..Default::default() };
+    app.set_tool(Tool::Bezier);
+    for id in &v {
+        app.handle_pick(Some(*id), Some(Proj::V));
+    }
+    app.create_object();
+    let b = app.scene.objects.last().unwrap();
+    assert!(matches!(&b.def, Def::Bezier { pts } if *pts == v), "{:?}", app.form.message);
+    let bid = b.id;
+    let g = app.scene.evaluate();
+    let (pts, closed) = g[&bid].as_path().unwrap();
+    assert!(!closed);
+    assert!((pts[0] - pa).len() < 1e-9 && (pts[pts.len() - 1] - pd).len() < 1e-9);
+    // кубическая: B(1/2) = (A + 3B + 3C + D) / 8; касательная в начале ∥ AB
+    let mid = pts[pts.len() / 2];
+    assert!((mid - (pa + pb * 3.0 + pc * 3.0 + pd) * 0.125).len() < 1e-9);
+    let t0 = (pts[1] - pts[0]).normalized();
+    assert!((t0 - (pb - pa).normalized()).len() < 0.05);
+    // перемещение опорной точки меняет кривую
+    if let Def::Point { p } = &mut app.scene.get_mut(v[1]).unwrap().def {
+        p.z = 0.0;
+    }
+    let g2 = app.scene.evaluate();
+    assert!((g2[&bid].as_path().unwrap().0[pts.len() / 2] - mid).len() > 1.0);
+    // замыкание щелчком по первой точке
+    app.set_tool(Tool::Bezier);
+    for id in [v[0], v[1], v[2], v[0]] {
+        app.handle_pick(Some(id), Some(Proj::V));
+    }
+    let b2 = app.scene.objects.last().unwrap();
+    assert!(matches!(&b2.def, Def::Bezier { pts } if pts.len() == 4 && pts[3] == v[0]));
+    assert!(app.scene.evaluate()[&b2.id].as_path().is_some());
+    assert!(app.scene.describe(&b2.def).contains("Безье 3-й степени"), "{}", app.scene.describe(&b2.def));
+}
+
+/// Кривая по уравнениям: винтовая линия из готовых, проверка формул, отсчёт от точки.
+#[test]
+fn curve_by_equations() {
+    let mut app = DgApp { scene: Scene::default(), ..Default::default() };
+    app.set_tool(Tool::CurveEq);
+    assert_eq!(app.form.eq[0], EQ_PRESETS[0].1[0], "по умолчанию — винтовая линия");
+    app.create_object();
+    let h = app.scene.objects.last().expect("винтовая линия").id;
+    let g = app.scene.evaluate();
+    let (pts, closed) = g[&h].as_path().unwrap();
+    assert!(!closed);
+    // все точки на цилиндре R = 25 с осью (50, 40), шаг 4·2π
+    for p in &pts {
+        assert!(((p.x - 50.0).hypot(p.y - 40.0) - 25.0).abs() < 1e-9);
+    }
+    assert!((pts[0] - V3::new(75.0, 40.0, 10.0)).len() < 1e-9);
+    assert!((pts[pts.len() - 1].z - (10.0 + 16.0 * std::f64::consts::PI)).abs() < 1e-9);
+    // замкнутая окружность распознаётся
+    app.set_tool(Tool::CurveEq);
+    app.form.set_eq_preset(2);
+    app.create_object();
+    let c = app.scene.objects.last().unwrap().id;
+    assert!(app.scene.evaluate()[&c].as_path().unwrap().1, "окружность замкнута");
+    // ошибка в формуле — объект не создаётся
+    let n = app.scene.objects.len();
+    app.set_tool(Tool::CurveEq);
+    app.form.eq[1] = "40 + sin(".into();
+    app.create_object();
+    assert_eq!(app.scene.objects.len(), n);
+    assert!(app.form.message.as_ref().is_some_and(|m| !m.0 && m.1.starts_with("y(t)")), "{:?}", app.form.message);
+    app.form.eq_t = ["0".into(), "t".into()];
+    app.form.eq[1] = "0".into();
+    app.create_object();
+    assert_eq!(app.scene.objects.len(), n);
+    // отсчёт от точки: кривая следует за точкой
+    let o = app.scene.add("O".into(), Def::Point { p: V3::new(10.0, 20.0, 30.0) });
+    app.set_tool(Tool::CurveEq);
+    app.form.eq = ["10cos(t)".into(), "10sin(t)".into(), "2t".into()];
+    app.form.eq_t = ["0".into(), "2pi".into()];
+    app.form.eq_origin = true;
+    app.handle_pick(Some(o), Some(Proj::H));
+    let e = app.scene.objects.last().unwrap();
+    assert!(matches!(e.def, Def::CurveEq { origin: Some(x), .. } if x == o), "{:?}", app.form.message);
+    let e = e.id;
+    let first = |app: &DgApp| app.scene.evaluate()[&e].as_path().unwrap().0[0];
+    assert!((first(&app) - V3::new(20.0, 20.0, 30.0)).len() < 1e-9);
+    if let Def::Point { p } = &mut app.scene.get_mut(o).unwrap().def {
+        p.x = 0.0;
+    }
+    assert!((first(&app) - V3::new(10.0, 20.0, 30.0)).len() < 1e-9);
+    // удаление точки удаляет и кривую
+    app.scene.remove_cascade(o);
+    assert!(app.scene.get(e).is_none());
+}
+
+/// Несколько объектов вращаются вместе: параллелограмм ABCD из четырёх отрезков
+/// вокруг внешней точки O — общие вершины поворачиваются один раз, фигура остаётся
+/// параллелограммом; ограничение на одну сторону поворачивает всю фигуру.
+#[test]
+fn rotate_parallelogram_together() {
+    let mut s = Scene::default();
+    let pa = V3::new(20.0, 10.0, 30.0);
+    let pb = V3::new(60.0, 15.0, 40.0);
+    let pc = V3::new(80.0, 40.0, 25.0);
+    let pd = pa + pc - pb;
+    let o = s.add("O".into(), Def::Point { p: V3::new(5.0, 5.0, 5.0) });
+    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
+        .iter()
+        .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
+        .collect();
+    let sides: Vec<Id> = (0..4)
+        .map(|i| {
+            let (a, b) = (v[i], v[(i + 1) % 4]);
+            let n = format!("{}{}", o_name(&s, a), o_name(&s, b));
+            s.add(n, Def::Segment { a, b })
+        })
+        .collect();
+    let before = s.evaluate();
+    let n0 = s.objects.len();
+    let mut app = DgApp { scene: s, ..Default::default() };
+    app.set_tool(Tool::Rotate);
+    app.handle_pick(Some(o), Some(Proj::H));
+    for sd in &sides {
+        app.handle_pick(Some(*sd), Some(Proj::H));
+    }
+    // повторный щелчок убирает объект, ещё один — возвращает
+    app.handle_pick(Some(sides[2]), Some(Proj::H));
+    assert_eq!(app.form.slots.len(), 4);
+    app.handle_pick(Some(sides[2]), Some(Proj::H));
+    assert_eq!(app.form.slots.len(), 5, "{:?}", app.form.message);
+    assert_eq!(app.rot_preview(&before).len(), 4, "по дуге на каждую вершину");
+    app.form.rot_angle = 40.0;
+    app.create_object();
+    // 4 новые точки + 4 стороны
+    assert_eq!(app.scene.objects.len(), n0 + 8, "{:?}", app.form.message);
+    assert_eq!(app.sel.len(), 4);
+    let g = app.scene.evaluate();
+    let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+    for (sn, a, b) in [("A₁B₁", "A₁", "B₁"), ("B₁C₁", "B₁", "C₁"), ("C₁D₁", "C₁", "D₁"), ("D₁A₁", "D₁", "A₁")] {
+        let Def::Segment { a: sa, b: sb } = app.scene.get(id(&app, sn)).unwrap().def else { panic!("{sn}") };
+        assert_eq!((sa, sb), (id(&app, a), id(&app, b)), "{sn} соединяет общие повёрнутые вершины");
+    }
+    // форма сохранена: длины сторон, параллелограмм, высоты z не меняются (ось ⊥ π₁)
+    for (x, y) in [("A", "B"), ("B", "C"), ("C", "D"), ("D", "A")] {
+        let (x1, y1) = (format!("{x}₁"), format!("{y}₁"));
+        assert!(((p(&x1) - p(&y1)).len() - (p(x) - p(y)).len()).abs() < 1e-9);
+        assert!((p(&x1).z - p(x).z).abs() < 1e-9);
+    }
+    assert!((p("A₁") + p("C₁") - p("B₁") - p("D₁")).len() < 1e-9);
+    // одна сторона ∥ x в π₁ — поворачивается вся фигура одним углом
+    app.set_tool(Tool::Horizontal);
+    app.handle_pick(Some(id(&app, "A₁B₁")), Some(Proj::H));
+    constraints::solve(&mut app.scene, &[]);
+    let g = app.scene.evaluate();
+    let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+    assert!((p("A₁").y - p("B₁").y).abs() < 1e-6, "A′₁B′₁ ∥ x");
+    assert!((p("C₁").y - p("D₁").y).abs() < 1e-6, "C′₁D′₁ тоже ∥ x");
+    assert!((p("A₁") + p("C₁") - p("B₁") - p("D₁")).len() < 1e-6, "по-прежнему параллелограмм");
+    let angles: Vec<f64> = app
+        .scene
+        .objects
+        .iter()
+        .filter_map(|o| match o.def {
+            Def::PointRot { angle, .. } => Some(angle),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(angles.len(), 4);
+    assert!(angles.iter().all(|a| (a - angles[0]).abs() < 1e-9) && (angles[0] - 40.0).abs() > 1.0, "{angles:?}");
+    for n in ["O", "A", "B", "C", "D"] {
+        let i = id(&app, n);
+        assert!((g[&i].as_point().unwrap() - before[&i].as_point().unwrap()).len() < 1e-6, "{n} сдвинулась");
+    }
+}
+
+/// Треугольник ABC (три стороны и плоскость ABC) вокруг своей вершины A:
+/// A остаётся, B и C поворачиваются по одному разу, все объекты на общих вершинах.
+#[test]
+fn rotate_triangle_together() {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(70.0, 20.0, 10.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(30.0, 50.0, 45.0) });
+    let c = s.add("C".into(), Def::Point { p: V3::new(15.0, 15.0, 30.0) });
+    let ab = s.add("AB".into(), Def::Segment { a, b });
+    let bc = s.add("BC".into(), Def::Segment { a: b, b: c });
+    let ca = s.add("CA".into(), Def::Segment { a: c, b: a });
+    let abc = s.add("ABC".into(), Def::Plane3P { a, b, c });
+    let n0 = s.objects.len();
+    let before = s.evaluate();
+    let mut app = DgApp { scene: s, ..Default::default() };
+    app.set_tool(Tool::Rotate);
+    app.set_cur_plane(PlaneRef::Main(Proj::V)); // ось ⊥ π₂
+    app.handle_pick(Some(a), Some(Proj::V));
+    for o in [ab, bc, ca, abc] {
+        app.handle_pick(Some(o), Some(Proj::V));
+    }
+    app.handle_pick(Some(a), Some(Proj::V)); // центр не становится объектом
+    assert_eq!(app.form.slots, vec![a, ab, bc, ca, abc]);
+    app.form.rot_angle = -65.0;
+    app.create_object();
+    assert_eq!(app.scene.objects.len(), n0 + 2 + 4, "B₁, C₁ и четыре объекта: {:?}", app.form.message);
+    assert!(!app.scene.objects.iter().any(|o| o.name == "A₁"), "центр не поворачивается");
+    let (b1, c1) = (id(&app, "B₁"), id(&app, "C₁"));
+    let def = |n: &str| app.scene.get(id(&app, n)).unwrap().def.clone();
+    assert!(matches!(def("AB₁"), Def::Segment { a: x, b: y } if x == a && y == b1));
+    assert!(matches!(def("B₁C₁"), Def::Segment { a: x, b: y } if x == b1 && y == c1));
+    assert!(matches!(def("C₁A"), Def::Segment { a: x, b: y } if x == c1 && y == a));
+    assert!(matches!(def("AB₁C₁"), Def::Plane3P { a: x, b: y, c: z } if x == a && y == b1 && z == c1));
+    let g = app.scene.evaluate();
+    let p = |i: Id| g[&i].as_point().unwrap();
+    // треугольник конгруэнтен, y (удаление от π₂) не изменились
+    let side = |x: Id, y: Id| (p(x) - p(y)).len();
+    assert!((side(a, b1) - side(a, b)).abs() < 1e-9);
+    assert!((side(b1, c1) - side(b, c)).abs() < 1e-9);
+    assert!((side(c1, a) - side(c, a)).abs() < 1e-9);
+    assert!((p(b1).y - p(b).y).abs() < 1e-9 && (p(c1).y - p(c).y).abs() < 1e-9);
+    // фронтальная проекция повёрнута на один угол для обеих вершин
+    let ang = |x: V3| (x.z - p(a).z).atan2(x.x - p(a).x);
+    let d1 = ang(p(b1)) - ang(p(b));
+    let d2 = ang(p(c1)) - ang(p(c));
+    let w = |d: f64| (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+    assert!((w(d1 - d2)).abs() < 1e-9 && w(d1).abs() > 0.5);
+    assert!(g.contains_key(&id(&app, "AB₁C₁")));
+    let _ = before;
+}
+
+/// Угол поворота подбирается решателем по ограничениям ∥ / ⊥ / ∥ оси на повёрнутый
+/// отрезок; исходные точки остаются на месте.
+#[test]
+fn rotation_angle_by_constraints() {
+    let setup = || {
+        let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+        let (a, ab) = (id(&app, "A"), id(&app, "AB"));
+        app.set_tool(Tool::Rotate);
+        app.handle_pick(Some(a), Some(Proj::H));
+        app.handle_pick(Some(ab), Some(Proj::H));
+        app.form.rot_angle = 10.0;
+        app.create_object();
+        app
+    };
+    let dir_h = |app: &DgApp, n: &str| {
+        let g = app.scene.evaluate();
+        let l = g[&id(app, n)].as_line().unwrap();
+        let (u, v) = Proj::H.uv(l.d);
+        let k = u.hypot(v);
+        (u / k, v / k)
+    };
+    let angle = |app: &DgApp| match app.scene.get(id(app, "B₁")).unwrap().def {
+        Def::PointRot { angle, .. } => angle,
+        _ => panic!(),
+    };
+    let before = Scene::demo_aux().evaluate();
+    let still = |app: &DgApp| {
+        let g = app.scene.evaluate();
+        for n in ["A", "B"] {
+            let i = id(app, n);
+            assert!((g[&i].as_point().unwrap() - before[&i].as_point().unwrap()).len() < 1e-6, "{n} сдвинулась");
+        }
+    };
+    // ∥ оси x (горизонтальность в π₁)
+    let mut app = setup();
+    let ab1 = id(&app, "AB₁");
+    app.set_tool(Tool::Horizontal);
+    app.handle_pick(Some(ab1), Some(Proj::H));
+    constraints::solve(&mut app.scene, &[]);
+    assert!(dir_h(&app, "AB₁").1.abs() < 1e-6, "{:?} {:?}", dir_h(&app, "AB₁"), app.form.message);
+    assert!((angle(&app) - 10.0).abs() > 1.0);
+    still(&app);
+    // ⊥ исходному отрезку в π₁: поворот на ±90°
+    let mut app = setup();
+    let (ab, ab1) = (id(&app, "AB"), id(&app, "AB₁"));
+    app.set_tool(Tool::Perp);
+    app.handle_pick(Some(ab1), Some(Proj::H));
+    app.handle_pick(Some(ab), Some(Proj::H));
+    constraints::solve(&mut app.scene, &[]);
+    let (d0, d1) = (dir_h(&app, "AB"), dir_h(&app, "AB₁"));
+    assert!((d0.0 * d1.0 + d0.1 * d1.1).abs() < 1e-6, "{:?}", app.form.message);
+    assert!((angle(&app).abs() - 90.0).abs() < 1e-3, "{}", angle(&app));
+    still(&app);
+    // ∥ исходному: угол 0 (или 180)
+    let mut app = setup();
+    let (ab, ab1) = (id(&app, "AB"), id(&app, "AB₁"));
+    app.set_tool(Tool::Parallel);
+    app.handle_pick(Some(ab1), Some(Proj::H));
+    app.handle_pick(Some(ab), Some(Proj::H));
+    constraints::solve(&mut app.scene, &[]);
+    let a = angle(&app).rem_euclid(180.0);
+    assert!(!(1e-3..=180.0 - 1e-3).contains(&a), "{}", angle(&app));
+    still(&app);
+}
+
+/// Меню замены плоскостей: оси всех пар смежных плоскостей, выбор делает плоскость текущей.
+#[test]
+fn plane_menu_axes() {
+    let mut app = DgApp { scene: Scene::demo_aux(), ..Default::default() };
+    let geo = app.scene.evaluate();
+    let axes = app.all_axes(&geo);
+    assert_eq!(axes.len(), 3); // x₁₂, x₁₄, x₄₅
+    let p4 = app.scene.objects.iter().find(|o| o.def.kind() == Kind::Aux).unwrap().id;
+    assert_eq!(axes[1], (PlaneRef::Main(Proj::H), PlaneRef::Aux(p4)));
+    app.open_plane_menu(&geo);
+    assert_eq!(app.plane_menu, Some((0, 0)));
+    app.apply_plane_menu(axes[2], 0);
+    assert_eq!(app.cur_plane(), PlaneRef::Aux(p4));
+    assert_eq!(app.form.pt_axis, Some(axes[2]));
+    assert!(app.plane_menu.is_none());
+    app.open_plane_menu(&geo);
+    assert_eq!(app.plane_menu, Some((2, 0)));
+    let ov = app.overlay(&geo, &work_box(&geo));
+    assert_eq!(ov.hl_planes.len(), 2);
+    assert!(ov.hl_planes[0].1 && !ov.hl_planes[1].1);
+}
+
+/// ∥ / ⊥ по прямой и двум точкам — щелчками в разном порядке и через предвыбор.
+#[test]
+fn dir_pts_via_clicks() {
+    for perp in [false, true] {
+        let tool = if perp { Tool::Perp } else { Tool::Parallel };
+        for order in [[0usize, 1, 2], [1, 2, 0], [1, 0, 2]] {
+            for pre in [false, true] {
+                let mut app = DgApp { scene: Scene::demo_constraints(), ..Default::default() };
+                app.scene.constraints.clear();
+                let objs = [id(&app, "KE"), id(&app, "A"), id(&app, "C")];
+                if pre {
+                    app.set_tool(Tool::Select);
+                    for i in order {
+                        app.handle_pick(Some(objs[i]), Some(Proj::H));
+                    }
+                    app.tool_clicked(tool);
+                } else {
+                    app.set_tool(tool);
+                    for i in order {
+                        app.handle_pick(Some(objs[i]), Some(Proj::H));
+                    }
+                }
+                let msg = app.form.message.clone();
+                let c = app.scene.constraints.iter().find(|c| matches!(c.kind, CKind::DirPts { .. })).cloned();
+                assert!(c.is_some(), "perp={perp} order={order:?} pre={pre}: {msg:?}");
+                constraints::solve(&mut app.scene, &[]);
+                let g = app.scene.evaluate();
+                let e = constraints::error(&c.unwrap(), &g).unwrap();
+                assert!(e <= constraints::SATISFIED, "perp={perp} order={order:?}: невязка {e}");
+                // точки A и C остаются на месте — поворачивается прямая
+                let before = Scene::demo_constraints().evaluate();
+                for n in ["A", "C"] {
+                    let i = id(&app, n);
+                    let d = (g[&i].as_point().unwrap() - before[&i].as_point().unwrap()).len();
+                    assert!(d < 1.0, "{n} сдвинулась на {d}");
+                }
+            }
+        }
+    }
+}

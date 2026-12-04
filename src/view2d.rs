@@ -1396,12 +1396,26 @@ impl View2D {
                 .min_by(|x, y| x.0.total_cmp(&y.0))
                 .map(|x| x.1)
         };
-        if resp.drag_started() {
+        // жесты двумя пальцами (планшет): щипок — масштаб, сдвиг — панорама
+        let touch = ui.input(|i| i.multi_touch()).filter(|t| rect.contains(t.center_pos));
+        if let Some(t) = touch {
+            self.drag_point = None;
+            self.drag_axis = None;
+            self.offset += t.translation_delta;
+            let new_scale = (self.scale * t.zoom_delta).clamp(0.2, 60.0);
+            let k = new_scale / self.scale;
+            let o = rect.center() + self.offset;
+            self.offset = t.center_pos + (o - t.center_pos) * k - rect.center();
+            self.scale = new_scale;
+        }
+        if resp.drag_started() && touch.is_none() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             self.drag_point = origin.and_then(|p| pick(p, true));
             self.drag_axis = if self.drag_point.is_none() { origin.and_then(aux_axis_at) } else { None };
         }
-        if resp.dragged()
+        if touch.is_some() {
+            // во время жеста одиночное перетаскивание не действует
+        } else if resp.dragged()
             && let Some(id) = self.drag_axis
         {
             if let Some(Geo::Aux(ag)) = geo.get(&id) {
@@ -1450,7 +1464,7 @@ impl View2D {
         if let Some(hp) = hover {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let k = (scroll * 0.0015).exp() * zoom;
-            if (k - 1.0).abs() > 1e-4 {
+            if touch.is_none() && (k - 1.0).abs() > 1e-4 {
                 let new_scale = (self.scale * k).clamp(0.2, 60.0);
                 let k = new_scale / self.scale;
                 let o = rect.center() + self.offset;

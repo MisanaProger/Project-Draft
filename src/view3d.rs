@@ -148,10 +148,20 @@ impl View3D {
         let resp = ui.interact(rect, ui.scope_id().with("view3d"), Sense::click_and_drag());
 
         // --- ввод: вращение, панорамирование, масштаб
+        // два пальца (планшет): щипок — приближение, сдвиг — панорама
+        let touch = ui.input(|i| i.multi_touch()).filter(|t| rect.contains(t.center_pos));
+        if let Some(t) = touch {
+            let k = self.dist * (self.fov * 0.5).tan() * 2.0 / rect.height() as f64;
+            let (r, u, _) = self.basis();
+            let d = t.translation_delta;
+            self.target = self.target - r * (d.x as f64 * k) + u * (d.y as f64 * k);
+            self.dist = (self.dist / t.zoom_delta as f64).clamp(5.0, 50_000.0);
+        }
         let pan = resp.dragged_by(egui::PointerButton::Secondary)
             || resp.dragged_by(egui::PointerButton::Middle)
             || (resp.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift));
-        if pan {
+        if touch.is_some() {
+        } else if pan {
             let d = resp.drag_delta();
             let k = self.dist * (self.fov * 0.5).tan() * 2.0 / rect.height() as f64;
             let (r, u, _) = self.basis();
@@ -161,7 +171,7 @@ impl View3D {
             self.yaw -= d.x as f64 * 0.008;
             self.pitch = (self.pitch + d.y as f64 * 0.008).clamp(-1.55, 1.55);
         }
-        if resp.hovered() {
+        if resp.hovered() && touch.is_none() {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let k = (-scroll as f64 * 0.0015).exp() / zoom as f64;
             self.dist = (self.dist * k).clamp(5.0, 50_000.0);
