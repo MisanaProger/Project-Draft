@@ -376,6 +376,16 @@ impl DgApp {
                     {
                         o.visible = !o.visible;
                     }
+                    if !o.comments.is_empty() {
+                        let ai = o.comments.iter().filter(|c| c.ai).count();
+                        let list: Vec<String> = o
+                            .comments
+                            .iter()
+                            .map(|c| format!("{}{}: {}", if c.author.is_empty() { "без имени" } else { &c.author }, if c.ai { " (ИИ)" } else { "" }, c.text))
+                            .collect();
+                        ui.label(RichText::new(format!("✉ {}", o.comments.len())).small().color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))))
+                            .on_hover_text(format!("Комментарии к шагу ({ai} от ИИ):\n{}", list.join("\n")));
+                    }
                 });
                 r
             });

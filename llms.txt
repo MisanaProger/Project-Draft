@@ -32,6 +32,9 @@
 - `projectDraft.setScene(json)` — открыть сцену.
 - `projectDraft.loadTasks(json)` — импорт заданий.
 - `projectDraft.open("example=hw2")` — то же, что фрагмент адреса.
+- `projectDraft.addComment(шаг, текст, автор)` — комментарий к шагу учебного режима
+  (шаг — номер, 0 — условие, или имя объекта); помечается как оставленный ИИ.
+- `projectDraft.getComments()` — все комментарии к шагам (JSON: step, object, author, text, ai, time).
 
 ## Минимальная сцена
 

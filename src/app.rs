@@ -105,6 +105,9 @@ pub struct DgApp {
     task_import: Option<(String, Option<(bool, String)>)>,
     #[serde(skip)]
     task_author: Option<learning::Author>,
+    /// Набираемый комментарий к шагу пошагового просмотра.
+    #[serde(skip)]
+    comment_draft: String,
 }
 
 /// Пошаговый просмотр: сколько шагов (видимых объектов в порядке построения) показано.
@@ -172,6 +175,7 @@ impl Default for DgApp {
             custom_tasks: Vec::new(),
             task_import: None,
             task_author: None,
+            comment_draft: String::new(),
             plane_menu: None,
         }
     }

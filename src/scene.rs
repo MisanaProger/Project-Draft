@@ -514,6 +514,58 @@ pub struct Object {
     /// Пояснение к шагу построения (показывается при пошаговом просмотре).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Комментарии пользователей и ИИ-агентов к этому шагу построения.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+}
+
+/// Комментарий к шагу учебного разбора.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Comment {
+    /// Автор (имя пользователя или агента).
+    pub author: String,
+    pub text: String,
+    /// Оставлен ИИ-агентом (через `window.projectDraft` или в JSON сцены).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ai: bool,
+    /// Время (UTC, ISO 8601), если известно.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub time: String,
+}
+
+/// Текущее время UTC в виде «2026-12-10T09:30:00Z».
+pub fn now_iso() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let s: String = js_sys::Date::new_0().to_iso_string().into();
+        // без миллисекунд
+        match s.split_once('.') {
+            Some((a, _)) => format!("{a}Z"),
+            None => s,
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+        iso_from_unix(t)
+    }
+}
+
+/// Дата и время UTC по секундам от 1970-01-01 (алгоритм «civil from days»).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn iso_from_unix(t: i64) -> String {
+    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
 /// Вычисленная геометрия объекта.
@@ -750,6 +802,9 @@ pub struct Scene {
     /// Условие задачи / описание примера (показывается в начале пошагового просмотра).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
+    /// Комментарии к условию (нулевому шагу пошагового просмотра).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
 }
 
 fn default_color() -> [u8; 3] {
@@ -777,6 +832,36 @@ impl Scene {
     pub fn get(&self, id: Id) -> Option<&Object> {
         self.objects.iter().find(|o| o.id == id)
     }
+    /// Шаги пошагового просмотра: видимые объекты в порядке построения.
+    pub fn steps(&self) -> Vec<Id> {
+        self.objects.iter().filter(|o| o.visible).map(|o| o.id).collect()
+    }
+
+    /// Комментарии шага: `None` — условие (шаг 0), иначе объект.
+    pub fn comments_mut(&mut self, step: Option<Id>) -> Option<&mut Vec<Comment>> {
+        match step {
+            None => Some(&mut self.comments),
+            Some(id) => self.get_mut(id).map(|o| &mut o.comments),
+        }
+    }
+
+    /// Найти шаг по обозначению: номер шага («0» — условие, «3» — третий шаг) или имя объекта.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn step_by_label(&self, label: &str) -> Result<Option<Id>, String> {
+        let l = label.trim();
+        if l.is_empty() || l == "about" || l == "условие" {
+            return Ok(None);
+        }
+        if let Ok(k) = l.parse::<usize>() {
+            let steps = self.steps();
+            return match k {
+                0 => Ok(None),
+                _ => steps.get(k - 1).map(|id| Some(*id)).ok_or_else(|| format!("нет шага {k} (всего {})", steps.len())),
+            };
+        }
+        self.objects.iter().find(|o| o.name == l).map(|o| Some(o.id)).ok_or_else(|| format!("нет объекта «{l}»"))
+    }
+
     pub fn get_mut(&mut self, id: Id) -> Option<&mut Object> {
         self.objects.iter_mut().find(|o| o.id == id)
     }
@@ -862,6 +947,7 @@ impl Scene {
             visible: true,
             hide3d: false,
             note: String::new(),
+            comments: Vec::new(),
         });
         id
     }

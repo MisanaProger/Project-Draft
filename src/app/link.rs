@@ -9,7 +9,8 @@
 //!
 //! В браузере также доступен объект `window.projectDraft`:
 //! `getScene()` → JSON текущей сцены, `setScene(json)`, `loadTasks(json)`,
-//! `open(fragment)` — то же, что адрес `#…`, `help` — ссылка на описание.
+//! `open(fragment)` — то же, что адрес `#…`, `addComment(шаг, текст, автор)` и
+//! `getComments()` — комментарии к шагам, `help` — ссылка на описание.
 //! Это интерфейс для ИИ-агентов и скриптов (см. llms.txt).
 //! Настольная версия принимает фрагмент или путь к .json первым аргументом.
 
@@ -95,6 +96,40 @@ pub fn parse(fragment: &str) -> Option<Link> {
     })
 }
 
+/// Добавить комментарий к шагу `target` (номер шага: 0 — условие; или имя объекта).
+/// Возвращает описание шага для сообщения.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn add_comment(scene: &mut Scene, target: &str, text: &str, author: &str, ai: bool) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("пустой комментарий".into());
+    }
+    let step = scene.step_by_label(target)?;
+    let what = match step.and_then(|id| scene.get(id)) {
+        Some(o) => format!("шаг «{}»", o.name),
+        None => "условие".to_string(),
+    };
+    let c = Comment { author: author.trim().to_string(), text: text.to_string(), ai, time: now_iso() };
+    scene.comments_mut(step).ok_or("шаг не найден")?.push(c);
+    Ok(what)
+}
+
+/// Все комментарии сцены списком: номер шага (0 — условие, null — скрытый объект),
+/// имя объекта, автор, текст, признак ИИ, время.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn comments_json(scene: &Scene) -> serde_json::Value {
+    let steps = scene.steps();
+    let row = |step: Option<usize>, obj: Option<&str>, c: &Comment| {
+        serde_json::json!({ "step": step, "object": obj, "author": c.author, "text": c.text, "ai": c.ai, "time": c.time })
+    };
+    let mut out: Vec<serde_json::Value> = scene.comments.iter().map(|c| row(Some(0), None, c)).collect();
+    for o in &scene.objects {
+        let k = steps.iter().position(|id| *id == o.id).map(|i| i + 1);
+        out.extend(o.comments.iter().map(|c| row(k, Some(&o.name), c)));
+    }
+    serde_json::Value::Array(out)
+}
+
 impl DgApp {
     pub(super) fn open_link(&mut self, ctx: &egui::Context, link: Link) {
         match link {
@@ -121,10 +156,24 @@ impl DgApp {
             {
                 self.open_link(ctx, link);
             }
-            if let Some(f) = web::take_request()
-                && let Some(link) = parse(&f)
-            {
-                self.open_link(ctx, link);
+            for r in web::take_requests() {
+                match r {
+                    web::Req::Open(f) => {
+                        if let Some(link) = parse(&f) {
+                            self.open_link(ctx, link);
+                        }
+                    }
+                    web::Req::Comment { target, text, author } => {
+                        let author = if author.trim().is_empty() { "ИИ-агент".to_string() } else { author };
+                        match add_comment(&mut self.scene, &target, &text, &author, true) {
+                            Ok(what) => {
+                                self.dirty = true;
+                                self.form.message = Some((true, format!("{author}: комментарий — {what}")));
+                            }
+                            Err(e) => self.form.message = Some((false, format!("Комментарий не добавлен: {e}"))),
+                        }
+                    }
+                }
             }
             web::publish_scene(ctx, &self.scene);
         }
@@ -162,8 +211,22 @@ mod web {
     thread_local! {
         static INSTALLED: RefCell<bool> = const { RefCell::new(false) };
         static LAST_HASH: RefCell<String> = const { RefCell::new(String::new()) };
-        static REQUEST: RefCell<Option<String>> = const { RefCell::new(None) };
-        static SCENE: RefCell<(f64, String)> = const { RefCell::new((-1.0, String::new())) };
+        static REQUEST: RefCell<Vec<Req>> = const { RefCell::new(Vec::new()) };
+        /// Время обновления, JSON сцены, JSON комментариев.
+        static SCENE: RefCell<(f64, String, String)> = const { RefCell::new((-1.0, String::new(), String::new())) };
+    }
+
+    /// Запрос из JavaScript, выполняемый в следующем кадре.
+    pub enum Req {
+        Open(String),
+        Comment { target: String, text: String, author: String },
+    }
+
+    fn push(r: Req, ctx: &egui::Context) {
+        REQUEST.with(|q| q.borrow_mut().push(r));
+        // getScene() сразу после изменения должен вернуть новую сцену
+        SCENE.with(|c| c.borrow_mut().0 = -1.0);
+        ctx.request_repaint();
     }
 
     /// Новый фрагмент адреса (если изменился с прошлого кадра).
@@ -178,8 +241,8 @@ mod web {
         })
     }
 
-    pub fn take_request() -> Option<String> {
-        REQUEST.with(|r| r.borrow_mut().take())
+    pub fn take_requests() -> Vec<Req> {
+        REQUEST.with(|r| std::mem::take(&mut *r.borrow_mut()))
     }
 
     /// Обновлять JSON сцены для `getScene()` не чаще двух раз в секунду.
@@ -188,7 +251,7 @@ mod web {
         SCENE.with(|c| {
             let mut c = c.borrow_mut();
             if now - c.0 >= 0.5 || c.0 < 0.0 {
-                *c = (now, serde_json::to_string(s).unwrap_or_default());
+                *c = (now, serde_json::to_string(s).unwrap_or_default(), super::comments_json(s).to_string());
             }
         });
     }
@@ -208,13 +271,22 @@ mod web {
         let request = |prefix: &'static str, ctx: egui::Context| {
             Closure::<dyn Fn(String)>::new(move |text: String| {
                 let f = if prefix.is_empty() { text } else { format!("{prefix}={}", text) };
-                REQUEST.with(|r| *r.borrow_mut() = Some(f));
-                // getScene() сразу после setScene() должен вернуть новую сцену
-                SCENE.with(|c| c.borrow_mut().0 = -1.0);
-                ctx.request_repaint();
+                push(Req::Open(f), &ctx);
             })
             .into_js_value()
         };
+        let comments = Closure::<dyn Fn() -> String>::new(|| SCENE.with(|c| c.borrow().2.clone()));
+        set("getComments", comments.into_js_value());
+        let c2 = ctx.clone();
+        // addComment(шаг, текст, автор?): шаг — номер (0 — условие) или имя объекта
+        let add = Closure::<dyn Fn(JsValue, String, Option<String>)>::new(move |target: JsValue, text: String, author: Option<String>| {
+            let target = match target.as_f64() {
+                Some(k) => format!("{}", k.max(0.0).round() as u64),
+                None => target.as_string().unwrap_or_default(),
+            };
+            push(Req::Comment { target, text, author: author.unwrap_or_default() }, &c2);
+        });
+        set("addComment", add.into_js_value());
         set("setScene", request("scene", ctx.clone()));
         set("loadTasks", request("tasks", ctx.clone()));
         set("open", request("", ctx.clone()));
@@ -259,6 +331,29 @@ mod tests {
         for e in crate::homework::EXAMPLES.iter() {
             assert!(matches!(parse(&format!("example={}", e.id)), Some(Link::Scene(..))));
         }
+    }
+
+    #[test]
+    fn comments_to_steps() {
+        let mut s = (crate::homework::EXAMPLES[0].build)();
+        assert_eq!(add_comment(&mut s, "0", "Почему MN — горизонталь?", "Аня", false).unwrap(), "условие");
+        let second = s.get(s.steps()[1]).unwrap().name.clone();
+        assert!(add_comment(&mut s, "2", "проверьте координаты", "", true).unwrap().contains(&second));
+        add_comment(&mut s, "β", "β ⊥ π₁", "Claude", true).unwrap();
+        assert!(add_comment(&mut s, "999", "x", "", true).is_err());
+        assert!(add_comment(&mut s, "нет такого", "x", "", true).is_err());
+        assert!(add_comment(&mut s, "1", "  ", "", true).is_err());
+        let j = comments_json(&s);
+        let a = j.as_array().unwrap();
+        assert_eq!(a.len(), 3);
+        assert_eq!(a[0]["step"], 0);
+        assert_eq!(a[1]["step"], 2);
+        assert_eq!(a[2]["object"], "β");
+        assert!(a[2]["ai"].as_bool().unwrap());
+        // комментарии сохраняются в файле сцены
+        let back: Scene = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(comments_json(&back), j);
+        assert_eq!(crate::scene::iso_from_unix(1_796_910_600), "2026-12-10T13:50:00Z");
     }
 
     /// Примеры сцен в llms.txt и SKILL.md должны открываться без ошибок.

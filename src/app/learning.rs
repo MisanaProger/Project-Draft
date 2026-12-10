@@ -6,7 +6,7 @@ impl DgApp {
     /// Объекты, подсвечиваемые в видах.
     /// Шаги просмотра: видимые объекты в порядке построения.
     pub(super) fn play_steps(&self) -> Vec<Id> {
-        self.scene.objects.iter().filter(|o| o.visible).map(|o| o.id).collect()
+        self.scene.steps()
     }
 
     /// Панель пошагового просмотра (над строкой состояния).
@@ -68,12 +68,67 @@ impl DgApp {
         });
         // пояснение к шагу (у учебных примеров — своё, иначе — описание объекта)
         let text = match p.step.checked_sub(1).and_then(|i| steps.get(i)).and_then(|id| self.scene.get(*id)) {
+            // пояснение, начинающееся с имени объекта («H = MN ∩ β…»), — без повтора имени
+            Some(o) if o.note.starts_with(&o.name) => o.note.clone(),
             Some(o) if !o.note.trim().is_empty() => format!("{} — {}", o.name, o.note),
             Some(o) => format!("{} — {}", o.name, self.scene.describe(&o.def)),
             None if !self.scene.about.trim().is_empty() => self.scene.about.clone(),
             None => "исходное состояние: пустой эпюр".into(),
         };
         ui.add(egui::Label::new(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240)))).wrap());
+        // комментарии к шагу: пользователей (здесь) и ИИ-агентов (window.projectDraft.addComment)
+        let step_id = p.step.checked_sub(1).and_then(|i| steps.get(i)).copied();
+        let list = self.scene.comments_mut(step_id).map(|c| c.clone()).unwrap_or_default();
+        let mut remove = None;
+        for (i, c) in list.iter().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                let who = if c.author.trim().is_empty() { "без имени" } else { c.author.as_str() };
+                let tag = RichText::new(if c.ai { format!("{who} · ИИ") } else { who.to_string() }).small().strong();
+                ui.label(if c.ai { tag.color(themed(Color32::from_rgb(120, 70, 170), Color32::from_rgb(190, 150, 240))) } else { tag });
+                if !c.time.is_empty() {
+                    ui.label(RichText::new(short_time(&c.time)).small().weak());
+                }
+                ui.label(&c.text);
+                if ui.small_button("×").on_hover_text("Удалить комментарий").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        let mut add = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Комментарий").small());
+            ui.add(egui::TextEdit::singleline(&mut self.settings.author).hint_text("ваше имя").desired_width(100.0))
+                .on_hover_text("Имя автора комментариев (запоминается)");
+            let w = (ui.available_width() - 90.0).max(120.0);
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.comment_draft)
+                    .hint_text(if p.step == 0 { "вопрос или замечание к условию…" } else { "вопрос или замечание к этому шагу…" })
+                    .desired_width(w),
+            );
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(!self.comment_draft.trim().is_empty(), egui::Button::new("Добавить")).clicked() || enter {
+                add = true;
+            }
+        });
+        if add && !self.comment_draft.trim().is_empty() {
+            let c = Comment {
+                author: self.settings.author.trim().to_string(),
+                text: std::mem::take(&mut self.comment_draft).trim().to_string(),
+                ai: false,
+                time: now_iso(),
+            };
+            if let Some(v) = self.scene.comments_mut(step_id) {
+                v.push(c);
+                self.dirty = true;
+            }
+        }
+        if let Some(i) = remove
+            && let Some(v) = self.scene.comments_mut(step_id)
+            && i < v.len()
+        {
+            v.remove(i);
+            self.dirty = true;
+        }
         // клавиши: ← → и пробел
         let (left, right, space) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space)));
         if ui.ctx().memory(|m| m.focused().is_none()) {
@@ -435,4 +490,10 @@ impl Author {
         }
         Self { title: "Новое задание".into(), text: String::new(), hint: String::new(), roles, msg: None }
     }
+}
+
+/// «2026-12-10T09:30:00Z» → «2026-12-10 09:30».
+fn short_time(t: &str) -> String {
+    let t = t.replace('T', " ");
+    t.get(..16).unwrap_or(&t).to_string()
 }
