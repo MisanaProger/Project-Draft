@@ -954,6 +954,20 @@ fn bench_frame() {
             let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
         };
         run(&mut app);
+        if std::env::var("BENCH_ZOOM_ONLY").is_ok() {
+            let t = std::time::Instant::now();
+            let k = std::env::var("BENCH_K").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+            let fast = std::env::var("BENCH_NOFAST").is_err();
+            for i in 0..k {
+                app.view2d.scale *= if i % 2 == 0 { 1.03 } else { 1.0 / 1.02 };
+                if fast {
+                    app.view2d.last_zoom = ctx.input(|i| i.time);
+                }
+                run(&mut app);
+            }
+            println!("n={n:4} zoom only (fast={fast}): {:8.2} ms", t.elapsed().as_secs_f64() * 1000.0 / k as f64);
+            continue;
+        }
         let t = std::time::Instant::now();
         let k = std::env::var("BENCH_K").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
         for _ in 0..k {
@@ -978,12 +992,20 @@ fn bench_frame() {
             run(&mut app);
         }
         let pan = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        // «масштабирование»: масштаб меняется каждый кадр
+        let t = std::time::Instant::now();
+        for i in 0..k {
+            app.view2d.scale *= if i % 2 == 0 { 1.03 } else { 1.0 / 1.02 };
+            app.view2d.last_zoom = ctx.input(|i| i.time);
+            run(&mut app);
+        }
+        let zoom = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
         let t = std::time::Instant::now();
         for _ in 0..k {
             let _ = app.scene.evaluate();
         }
         let ev = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
-        println!("n={n:4}  objects={:5}  idle={ms:8.2} ms  drag={drag:8.2} ms  pan={pan:8.2} ms  evaluate={ev:7.2} ms", app.scene.objects.len());
+        println!("n={n:4}  objects={:5}  idle={ms:8.2} ms  drag={drag:8.2} ms  pan={pan:8.2} ms  zoom={zoom:8.2} ms  evaluate={ev:7.2} ms", app.scene.objects.len());
     }
 }
 
@@ -1125,3 +1147,25 @@ fn tangent_plane_and_normal() {
     assert!(matches!(&g[&bad], Geo::Invalid(e) if e.contains("не лежит")));
 }
 
+
+/// Плоскость по точкам → та же плоскость следами.
+#[test]
+fn plane_to_traces_roundtrip() {
+    use crate::geom::Plane3;
+    use crate::scene::{plane_to_traces, traces_plane};
+    for (n, p) in [
+        (V3::new(1.0, 2.0, 3.0), V3::new(10.0, 5.0, 7.0)),
+        (V3::new(-2.0, 1.0, 0.5), V3::new(-30.0, 20.0, 4.0)),
+        (V3::new(1.0, 0.0, 1.0), V3::new(0.0, 0.0, 40.0)),
+        (V3::new(1.0, 1.0, 0.0), V3::new(15.0, 0.0, 0.0)),
+    ] {
+        let pl = Plane3::from_point_normal(p, n).unwrap();
+        let (x, ah, af) = plane_to_traces(pl).unwrap();
+        assert!((0.0..=180.0).contains(&ah) && (0.0..=180.0).contains(&af));
+        let q = traces_plane(x, ah, af).unwrap();
+        assert!(q.n.cross(pl.n).len() < 1e-9, "та же нормаль");
+        assert!(q.signed_dist(p).abs() < 1e-6, "та же плоскость");
+    }
+    // плоскость ∥ оси x — точки схода нет
+    assert!(plane_to_traces(Plane3::from_point_normal(V3::new(0.0, 5.0, 5.0), V3::new(0.0, 1.0, 1.0)).unwrap()).is_none());
+}

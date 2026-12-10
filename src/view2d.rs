@@ -40,6 +40,10 @@ pub struct View2D {
     /// пересчитывается (наведение мыши, перерисовка без изменений).
     #[serde(skip)]
     label_cache: Option<LabelCache>,
+    /// Время последнего изменения масштаба: пока масштаб меняется, подписи
+    /// сдвигаются вместе с якорями, а полная раскладка — после паузы.
+    #[serde(skip)]
+    pub(crate) last_zoom: f64,
 }
 
 impl Default for View2D {
@@ -55,6 +59,7 @@ impl Default for View2D {
             last_p3: None,
             last_sheet: None,
             label_cache: None,
+            last_zoom: f64::NEG_INFINITY,
         }
     }
 }
@@ -1481,7 +1486,15 @@ impl View2D {
             all.push(Lbl::at(q, Vec2::new(1.0, -1.0), names.join(" ≡ "), font.clone(), c));
         }
         all.extend(labels);
-        let mut placed = place_labels(&painter, all, &mut obstacles, cap.as_mut().map(|c| &mut c.texts), &style, (m.o, self.busy()), &mut self.label_cache);
+        // пока масштаб меняется, подписи едут за якорями; полная раскладка — после паузы
+        let zooming = {
+            let since = ui.input(|i| i.time) - self.last_zoom;
+            since < 0.3 && !self.capture
+        };
+        if zooming {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(320));
+        }
+        let mut placed = place_labels(&painter, all, &mut obstacles, cap.as_mut().map(|c| &mut c.texts), &style, (m.o, self.busy(), zooming), &mut self.label_cache);
         if cap.is_some() {
             self.captured = cap;
         }
@@ -1604,6 +1617,9 @@ impl View2D {
             let k = new_scale / self.scale;
             let o = rect.center() + self.offset;
             self.offset = t.center_pos + (o - t.center_pos) * k - rect.center();
+            if new_scale != self.scale {
+                self.last_zoom = ui.input(|i| i.time);
+            }
             self.scale = new_scale;
         }
         if resp.drag_started() && touch.is_none() {
@@ -1668,6 +1684,9 @@ impl View2D {
                 let o = rect.center() + self.offset;
                 let o2 = hp + (o - hp) * k;
                 self.offset = o2 - rect.center();
+                if new_scale != self.scale {
+                    self.last_zoom = ui.input(|i| i.time);
+                }
                 self.scale = new_scale;
             }
             if pick(hp, true).is_some() || self.drag_point.is_some() {
@@ -2102,11 +2121,14 @@ fn q(v: f32) -> u32 {
 struct LabelCache {
     /// Отпечаток всех подписей и препятствий (относительно начала координат эпюра).
     key: u64,
-    /// Раскладка полная (не быстрая, сделанная при перетаскивании).
+    /// Раскладка полная (не быстрая, сделанная при перетаскивании или масштабировании).
     full: bool,
     /// Для каждой подписи: её отпечаток, место относительно начала координат и
     /// нужна ли подложка (`None` — подпись не размещена).
     items: Vec<(u64, Option<(Rect, bool)>)>,
+    /// Отпечатки текстов подписей и их смещения от якорей (для быстрой раскладки
+    /// при масштабировании).
+    offs: Vec<(u64, Option<(Vec2, bool)>)>,
 }
 
 /// Разместить подписи по очереди: каждая — в ближайшем к якорю месте, где она не
@@ -2117,14 +2139,15 @@ struct LabelCache {
 /// координат `view.0`): если подписи и линии те же — при наведении мыши, сдвиге
 /// вида, — она не пересчитывается. При перетаскивании (`view.1`) на месте остаются
 /// подписи, которые не изменились, а заново размещаются только сдвинутые; полная
-/// раскладка — когда перетаскивание закончено.
+/// раскладка — когда перетаскивание закончено. При масштабировании (`view.2`)
+/// подписи остаются на тех же смещениях от своих якорей.
 fn place_labels(
     painter: &egui::Painter,
     labels: Vec<Lbl>,
     obst: &mut Obstacles,
     mut out: Option<&mut Vec<CapText>>,
     style: &Style,
-    (o, dragging): (Pos2, bool),
+    (o, dragging, zooming): (Pos2, bool, bool),
     cache: &mut Option<LabelCache>,
 ) -> Vec<Rect> {
     use std::hash::{Hash, Hasher};
@@ -2165,21 +2188,69 @@ fn place_labels(
         obst.fingerprint(o, &mut h);
         h.finish()
     };
+    let texts: Vec<u64> = labels
+        .iter()
+        .map(|l| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            l.text.hash(&mut h);
+            h.finish()
+        })
+        .collect();
     let off = o.to_vec2();
+    let mut fast = dragging || zooming;
     let items: Vec<(u64, Option<(Rect, bool)>)> = match cache.take() {
-        Some(c) if c.key == key && (c.full || dragging) => c.items,
+        Some(c) if c.key == key && (c.full || fast) => {
+            fast = !c.full;
+            c.items
+        }
         prev => {
-            // препятствия раскладываются по сетке только при пересчёте
-            obst.build();
-            // при перетаскивании — места неизменившихся подписей из прошлого кадра
-            let keep: Option<HashMap<u64, Vec<Option<(Rect, bool)>>>> = prev.filter(|_| dragging).map(|c| {
-                let mut m: HashMap<u64, Vec<_>> = HashMap::new();
-                for (k, r) in c.items.into_iter().rev() {
-                    m.entry(k).or_default().push(r.map(|(r, b)| (r.translate(off), b)));
+            // при масштабировании подписи с теми же текстами остаются на прежних
+            // смещениях от своих якорей; заново размещаются только новые (вошедшие в вид)
+            let mut zoom_keep: Option<Vec<Option<Option<(Rect, bool)>>>> = None;
+            if let Some(c) = prev.as_ref().filter(|_| zooming) {
+                let mut m: HashMap<u64, Vec<Option<(Vec2, bool)>>> = HashMap::new();
+                for (t, d) in c.offs.iter().rev() {
+                    m.entry(*t).or_default().push(*d);
                 }
-                m
-            });
-            let laid = layout_labels(&labels, &sizes, obst, style, keep, &lkeys);
+                zoom_keep = Some(
+                    labels
+                        .iter()
+                        .zip(&sizes)
+                        .zip(&texts)
+                        .map(|((l, sz), t)| {
+                            let d = m.get_mut(t).and_then(|v| v.pop())?;
+                            Some(d.map(|(d, u)| (Rect::from_min_size(l.anchor + d, *sz), u)))
+                        })
+                        .collect(),
+                );
+            }
+            let laid: Vec<Option<(Rect, bool)>> = match zoom_keep {
+                Some(z) if z.iter().all(|x| x.is_some()) => z.into_iter().flatten().collect(),
+                z => {
+                    // препятствия раскладываются по сетке только при пересчёте
+                    obst.build();
+                    // при перетаскивании — места неизменившихся подписей из прошлого кадра
+                    let keep: Option<HashMap<u64, Vec<Option<(Rect, bool)>>>> = match z {
+                        Some(z) => {
+                            let mut m: HashMap<u64, Vec<_>> = HashMap::new();
+                            for (k, r) in lkeys.iter().zip(z).rev() {
+                                if let Some(r) = r {
+                                    m.entry(*k).or_default().push(r);
+                                }
+                            }
+                            Some(m)
+                        }
+                        None => prev.filter(|_| dragging).map(|c| {
+                            let mut m: HashMap<u64, Vec<_>> = HashMap::new();
+                            for (k, r) in c.items.into_iter().rev() {
+                                m.entry(k).or_default().push(r.map(|(r, b)| (r.translate(off), b)));
+                            }
+                            m
+                        }),
+                    };
+                    layout_labels(&labels, &sizes, obst, style, keep, &lkeys)
+                }
+            };
             lkeys.iter().copied().zip(laid.into_iter().map(|x| x.map(|(r, b)| (r.translate(-off), b)))).collect()
         }
     };
@@ -2209,7 +2280,8 @@ fn place_labels(
         }
         rects.push(r);
     }
-    *cache = Some(LabelCache { key, full: !dragging, items });
+    let offs = labels.iter().zip(&items).zip(texts).map(|((l, (_, s)), t)| (t, s.map(|(r, u)| (r.min + off - l.anchor, u)))).collect();
+    *cache = Some(LabelCache { key, full: !fast, items, offs });
     rects
 }
 

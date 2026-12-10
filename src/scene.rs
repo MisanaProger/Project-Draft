@@ -2682,6 +2682,29 @@ pub fn traces_plane(x: f64, ah: f64, af: f64) -> Option<Plane3> {
     Plane3::from_point_normal(V3::new(x, 0.0, 0.0), n)
 }
 
+/// Обратное к `traces_plane`: точка схода следов на оси x и углы следов h₀ (в π₁,
+/// y ≥ 0) и f₀ (в π₂, z ≥ 0) с осью x в градусах. `None` — плоскость ∥ оси x (точки
+/// схода нет) или сама плоскость проекций π₁/π₂.
+pub fn plane_to_traces(pl: Plane3) -> Option<(f64, f64, f64)> {
+    let n = pl.n.normalized();
+    if n.x.abs() < 1e-9 {
+        return None;
+    }
+    let x = pl.d / pl.n.x;
+    let mut dh = V3::new(n.y, -n.x, 0.0);
+    let mut df = V3::new(n.z, 0.0, -n.x);
+    if dh.y < 0.0 || (dh.y == 0.0 && dh.x < 0.0) {
+        dh = -dh;
+    }
+    if df.z < 0.0 || (df.z == 0.0 && df.x < 0.0) {
+        df = -df;
+    }
+    let ah = dh.y.atan2(dh.x).to_degrees();
+    let af = df.z.atan2(df.x).to_degrees();
+    traces_plane(x, ah, af)?;
+    Some((x, ah, af))
+}
+
 /// Линия плоскости `pl` вида `kind` через точку `p` (точка вне плоскости
 /// сначала проецируется на неё по нормали; для горизонтали — на высоте точки).
 pub fn plane_line(pl: Plane3, p: V3, kind: PlaneLineKind) -> Result<Line3, String> {

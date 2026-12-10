@@ -130,6 +130,7 @@ impl DgApp {
         let mut rot_edit: Option<(f64, f64)> = None;
         let mut align_edit: Option<(bool, f64)> = None;
         let mut true_shape: Option<Proj> = None;
+        let mut to_traces: Option<(f64, f64, f64)> = None;
         egui::Grid::new("props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Имя");
             reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(150.0)));
@@ -513,6 +514,24 @@ impl DgApp {
                     ui.label("Угол с π₁, π₂, π₃");
                     ui.label(format!("{}°, {}°, {}°", ang(V3::Z), ang(V3::Y), ang(V3::X)));
                     ui.end_row();
+                    if !matches!(o.def, Def::PlaneTraces { .. }) {
+                        ui.label("Следы");
+                        match crate::scene::plane_to_traces(*pl) {
+                            Some(t) => {
+                                if ui
+                                    .small_button("задать плоскость следами")
+                                    .on_hover_text("Построить ту же плоскость, заданную следами h₀, f₀ и точкой схода X")
+                                    .clicked()
+                                {
+                                    to_traces = Some(t);
+                                }
+                            }
+                            None => {
+                                ui.label(RichText::new("плоскость ∥ оси x — точки схода нет").weak());
+                            }
+                        }
+                        ui.end_row();
+                    }
                 }
                 Some(Geo::Line(l)) => {
                     let dn = l.d.normalized();
@@ -543,6 +562,12 @@ impl DgApp {
                 ui.label(RichText::new(n).small().weak());
             }
             ui.add_space(4.0);
+        }
+        if let Some((x, ah, af)) = to_traces {
+            let name = self.scene.suggest_name(Kind::Plane);
+            self.scene.add(name.clone(), Def::PlaneTraces { x, ah, af });
+            self.form.message = Some((true, format!("Плоскость {name} задана следами: X = {}, h₀ — {}°, f₀ — {}°", fmt(x), fmt(ah), fmt(af))));
+            self.dirty = true;
         }
         if let Some(onto) = true_shape {
             let name = format!("{}₀", o_name(&self.scene, id));
