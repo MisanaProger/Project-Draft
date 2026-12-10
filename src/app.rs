@@ -648,12 +648,17 @@ impl DgApp {
         });
 
         // экспорт: снимок эпюра сделан при отрисовке
-        if let Some(cap) = self.view2d.captured.take() {
-            let (text, name, mime) = match self.export_kind {
-                "svg" => (crate::export::to_svg(&cap), "epure.svg", "image/svg+xml"),
-                "pdf" => (crate::export::to_pdf(&cap), "epure.pdf", "application/pdf"),
-                _ => (crate::dxf::to_dxf(&cap), "epure.dxf", "application/dxf"),
+        let cap = match self.view2d.captured.take() {
+            Some(c) => Some((c, "epure")),
+            None => self.view3d.captured.take().map(|c| (c, "axonometry")),
+        };
+        if let Some((cap, base)) = cap {
+            let (text, ext, mime) = match self.export_kind {
+                "svg" => (crate::export::to_svg(&cap), "svg", "image/svg+xml"),
+                "pdf" => (crate::export::to_pdf(&cap), "pdf", "application/pdf"),
+                _ => (crate::dxf::to_dxf(&cap), "dxf", "application/dxf"),
             };
+            let name = &format!("{base}.{ext}");
             self.form.message = Some(match save_text_file(name, mime, &text) {
                 Ok(m) => (true, m),
                 Err(e) => (false, format!("Не удалось сохранить {}: {e}", self.export_kind.to_uppercase())),

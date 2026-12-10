@@ -1261,3 +1261,30 @@ fn dimensions_and_notes() {
     assert!(texts.iter().any(|(t, _)| t == "Пл. α"));
     assert!(svg.contains("<title>50</title>"));
 }
+
+/// Снимок 3D-вида в изометрии: линии и подписи попадают в SVG.
+#[test]
+fn axonometry_export() {
+    let scene = Scene::demo_poly();
+    let g = scene.evaluate();
+    let bx = work_box(&g);
+    let mut v = crate::view3d::View3D::default();
+    v.axo = crate::view3d::Axo::Iso;
+    v.capture = true;
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let r = ui.max_rect();
+            let _ = v.show(ui, r, &scene, &g, &bx, &crate::common::Settings::default(), &[], &[]);
+        },
+    );
+    let cap = v.captured.take().expect("снимок 3D");
+    assert!(cap.shapes.len() > 20, "{}", cap.shapes.len());
+    assert!(cap.texts.iter().any(|t| t.text == "Z"), "подписи осей");
+    let svg = crate::export::to_svg(&cap);
+    assert!(svg.matches("<polyline").count() + svg.matches("<path").count() > 20);
+}

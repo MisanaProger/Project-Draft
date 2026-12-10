@@ -100,6 +100,17 @@ impl DgApp {
                     self.view2d.capture = true;
                     ui.close();
                 }
+                for (kind, title) in [("svg", "Экспорт 3D-вида (аксонометрии) в SVG…"), ("pdf", "Экспорт 3D-вида (аксонометрии) в PDF…")] {
+                    if ui
+                        .button(title)
+                        .on_hover_text("Линии и подписи 3D-вида в векторном виде; 1 единица сцены = 1 мм. Для аксонометрии по ГОСТ 2.317 выберите «Вид → 3D-вид: изометрия / диметрия».")
+                        .clicked()
+                    {
+                        self.export_kind = kind;
+                        self.view3d.capture = true;
+                        ui.close();
+                    }
+                }
                 if ui.button("Лист и основная надпись…").clicked() {
                     self.sheet_win = true;
                     ui.close();
@@ -161,6 +172,10 @@ impl DgApp {
                 ui.separator();
                 ui.checkbox(&mut s.show_3d_projections, "3D: проекции объектов");
                 ui.checkbox(&mut s.show_hidden, "3D: невидимые линии пунктиром");
+                ui.label("3D-вид:");
+                for a in crate::view3d::Axo::ALL {
+                    ui.radio_value(&mut self.view3d.axo, a, a.title());
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Шаг привязки:");

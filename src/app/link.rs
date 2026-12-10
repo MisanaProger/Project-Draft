@@ -5,7 +5,9 @@
 //! - `#demo=<имя>` — встроенный пример (`DEMOS`);
 //! - `#scene=<JSON>` — сцена в формате файла `.json` (в URL-кодировке);
 //! - `#tasks=<JSON>` — задания (открывается окно импорта заданий);
-//! - добавка `&play` — открыть сцену в пошаговом просмотре.
+//! - добавка `&play` — открыть сцену в пошаговом просмотре;
+//! - `axo=iso|dim|persp` (или добавка `&axo=…`) — 3D-вид: изометрия, диметрия
+//!   (ГОСТ 2.317) или перспектива.
 //!
 //! В браузере также доступен объект `window.projectDraft`:
 //! `getScene()` → JSON текущей сцены, `setScene(json)`, `loadTasks(json)`,
@@ -43,6 +45,8 @@ pub enum Link {
     Tasks(String),
     /// Ошибка разбора.
     Bad(String),
+    /// Вид 3D (`axo=iso|dim|persp`) и, возможно, ещё ссылка.
+    View(crate::view3d::Axo, Option<Box<Link>>),
 }
 
 /// Раскодировать %XX (UTF-8).
@@ -70,6 +74,22 @@ pub fn parse(fragment: &str) -> Option<Link> {
     let f = fragment.trim_start_matches('#').trim();
     if f.is_empty() {
         return None;
+    }
+    // вид 3D: `axo=…` отдельно или добавкой `&axo=…`
+    if let Some(i) = f.find("axo=")
+        && (i == 0 || f[..i].ends_with('&'))
+    {
+        let rest = &f[i + 4..];
+        let (val, tail) = rest.split_once('&').unwrap_or((rest, ""));
+        let axo = match val {
+            "iso" => crate::view3d::Axo::Iso,
+            "dim" => crate::view3d::Axo::Dim,
+            "persp" => crate::view3d::Axo::Persp,
+            _ => return Some(Link::Bad(format!("нет вида 3D «{val}» (iso, dim, persp)"))),
+        };
+        let head = f[..i].trim_end_matches('&');
+        let other = if tail.is_empty() { head.to_string() } else if head.is_empty() { tail.to_string() } else { format!("{head}&{tail}") };
+        return Some(Link::View(axo, parse(&other).map(Box::new)));
     }
     let (body, play) = match f.strip_suffix("&play") {
         Some(b) => (b, true),
@@ -145,6 +165,12 @@ impl DgApp {
                 self.tasks_win = true;
             }
             Link::Bad(e) => self.form.message = Some((false, e)),
+            Link::View(axo, rest) => {
+                if let Some(l) = rest {
+                    self.open_link(ctx, *l);
+                }
+                self.view3d.axo = axo;
+            }
         }
     }
 
@@ -306,6 +332,9 @@ mod tests {
         assert!(matches!(parse("#example=hw3"), Some(Link::Scene(_, true, _))));
         assert!(matches!(parse("demo=poly&play"), Some(Link::Scene(_, true, _))));
         assert!(matches!(parse("demo=aux"), Some(Link::Scene(_, false, _))));
+        assert!(matches!(parse("demo=move&axo=iso"), Some(Link::View(crate::view3d::Axo::Iso, Some(l))) if matches!(*l, Link::Scene(_, false, _))));
+        assert!(matches!(parse("demo=poly&axo=dim&play"), Some(Link::View(crate::view3d::Axo::Dim, Some(l))) if matches!(*l, Link::Scene(_, true, _))));
+        assert!(matches!(parse("axo=persp"), Some(Link::View(crate::view3d::Axo::Persp, None))));
         assert!(matches!(parse("demo=nope"), Some(Link::Bad(_))));
         assert!(parse("").is_none() && parse("#top").is_none());
         let json = serde_json::to_string(&Scene::demo()).unwrap();

@@ -19,8 +19,50 @@ pub struct View3D {
     pub dist: f64,
     pub target: V3,
     pub fov: f64,
+    /// Вид: перспектива или аксонометрия по ГОСТ 2.317 (параллельная проекция).
+    pub axo: Axo,
     #[serde(skip)]
     needs_fit: bool,
+    /// Запрошен снимок 3D-вида для экспорта и сам снимок.
+    #[serde(skip)]
+    pub capture: bool,
+    #[serde(skip)]
+    pub captured: Option<crate::dxf::Capture>,
+}
+
+/// Вид в 3D.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Axo {
+    /// Центральная проекция — свободное вращение.
+    #[default]
+    Persp,
+    /// Прямоугольная изометрия (ГОСТ 2.317): оси x и y под 30° к горизонтали,
+    /// коэффициенты искажения по всем осям равны (≈ 0,82).
+    Iso,
+    /// Прямоугольная диметрия (ГОСТ 2.317): ось x под 7°10′, ось y под 41°25′ к
+    /// горизонтали; коэффициенты искажения x, z ≈ 0,94, y ≈ 0,47.
+    Dim,
+}
+
+impl Axo {
+    pub const ALL: [Axo; 3] = [Axo::Persp, Axo::Iso, Axo::Dim];
+    pub fn title(self) -> &'static str {
+        match self {
+            Axo::Persp => "перспектива (вращение)",
+            Axo::Iso => "изометрия (ГОСТ 2.317)",
+            Axo::Dim => "диметрия (ГОСТ 2.317)",
+        }
+    }
+    /// Направление взгляда (от наблюдателя к сцене) для аксонометрии. Ось x на
+    /// изображении уходит влево вниз, y — вправо вниз, z — вверх.
+    fn dir(self) -> Option<V3> {
+        match self {
+            Axo::Persp => None,
+            Axo::Iso => Some(V3::new(-1.0, -1.0, -1.0).normalized()),
+            // |f_x| = |f_z| = 1/3, |f_y| = √7/3: коэффициенты √(1 − f²) = 0,94 и 0,47
+            Axo::Dim => Some(V3::new(-1.0, -(7f64).sqrt(), -1.0) / 3.0),
+        }
+    }
 }
 
 impl Default for View3D {
@@ -31,7 +73,10 @@ impl Default for View3D {
             dist: 300.0,
             target: V3::new(40.0, 30.0, 30.0),
             fov: 40f64.to_radians(),
+            axo: Axo::Persp,
             needs_fit: true,
+            capture: false,
+            captured: None,
         }
     }
 }
@@ -122,9 +167,11 @@ impl Occluder {
 
 impl View3D {
     pub fn fit(&mut self, bx: &Aabb) {
-        let fov = self.fov;
+        let (fov, axo, capture) = (self.fov, self.axo, self.capture);
         *self = Self::default();
         self.fov = fov;
+        self.axo = axo;
+        self.capture = capture;
         self.target = (bx.min + bx.max) * 0.5;
         self.dist = (bx.max - bx.min).len() * 1.45;
         self.needs_fit = false;
@@ -166,6 +213,12 @@ impl View3D {
             let k = self.dist * (self.fov * 0.5).tan() * 2.0 / rect.height() as f64;
             let (r, u, _) = self.basis();
             self.target = self.target - r * (d.x as f64 * k) + u * (d.y as f64 * k);
+        } else if resp.dragged_by(egui::PointerButton::Primary) && self.axo != Axo::Persp {
+            // в аксонометрии направление взгляда задано — ЛКМ сдвигает вид
+            let d = resp.drag_delta();
+            let k = self.dist * (self.fov * 0.5).tan() * 2.0 / rect.height() as f64;
+            let (r, u, _) = self.basis();
+            self.target = self.target - r * (d.x as f64 * k) + u * (d.y as f64 * k);
         } else if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
             self.yaw -= d.x as f64 * 0.008;
@@ -181,16 +234,19 @@ impl View3D {
         }
 
         let (r, u, f) = self.basis();
-        let cam = Cam {
-            eye: self.target - f * self.dist,
-            r,
-            u,
-            f,
-            focal: rect.height() as f64 * 0.5 / (self.fov * 0.5).tan(),
-            center: rect.center(),
+        // аксонометрия — параллельная проекция: наблюдатель очень далеко, масштаб — как
+        // у перспективы в точке цели
+        let px_per_unit = rect.height() as f64 * 0.5 / ((self.fov * 0.5).tan() * self.dist);
+        let far = 1e5;
+        let cam = if self.axo == Axo::Persp {
+            Cam { eye: self.target - f * self.dist, r, u, f, focal: rect.height() as f64 * 0.5 / (self.fov * 0.5).tan(), center: rect.center() }
+        } else {
+            Cam { eye: self.target - f * far, r, u, f, focal: px_per_unit * far, center: rect.center() }
         };
 
         let painter = ui.painter_at(rect);
+        let layer = painter.layer_id();
+        let first_shape = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
         painter.rect_filled(rect, 0.0, themed(Color32::from_rgb(244, 246, 250), Color32::from_rgb(26, 28, 34)));
         let font = FontId::proportional(14.0);
         let text = |pos: Pos2, anchor: Align2, t: String, font: FontId, col: Color32| {
@@ -679,10 +735,48 @@ impl View3D {
             }
         }
 
+        // снимок для экспорта: всё нарисованное в 3D (кроме фона и подсказки)
+        if std::mem::take(&mut self.capture) {
+            let last = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+            let mut shapes = Vec::new();
+            let mut texts = Vec::new();
+            ui.ctx().graphics_mut(|g| {
+                let list = g.entry(layer);
+                for i in first_shape.0 + 1..last.0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |cs| match &cs.shape {
+                        Shape::Text(t) => {
+                            let size = t.galley.job.sections.first().map_or(14.0, |s| s.format.font_id.size);
+                            let color = t.galley.job.sections.first().map_or(t.fallback_color, |s| s.format.color);
+                            texts.push(crate::gost::CapText {
+                                pos: t.pos + Vec2::new(0.0, size * 0.85),
+                                h: size * 0.68,
+                                text: t.galley.job.text.clone(),
+                                color,
+                                angle: 0.0,
+                            });
+                        }
+                        sh => shapes.push(sh.clone()),
+                    });
+                }
+            });
+            self.captured = Some(crate::dxf::Capture {
+                o: rect.center(),
+                // 1 единица сцены = 1 мм бумаги
+                s: px_per_unit as f32,
+                page: None,
+                color: true,
+                shapes,
+                texts,
+            });
+        }
         painter.text(
             rect.left_top() + Vec2::new(8.0, 6.0),
             Align2::LEFT_TOP,
-            "3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб, двойной щелчок — сброс",
+            match self.axo {
+                Axo::Persp => "3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб, двойной щелчок — сброс",
+                Axo::Iso => "3D: изометрия (ГОСТ 2.317) — ЛКМ/ПКМ — сдвиг, колесо — масштаб",
+                Axo::Dim => "3D: диметрия (ГОСТ 2.317) — ЛКМ/ПКМ — сдвиг, колесо — масштаб",
+            },
             FontId::proportional(12.0),
             gray(90),
         );
@@ -706,6 +800,15 @@ impl View3D {
     }
 
     fn basis(&self) -> (V3, V3, V3) {
+        if let Some(f) = self.axo.dir() {
+            // вертикаль — ось z; ось y на изображении — вправо
+            let u = (V3::Z - f * f.dot(V3::Z)).normalized();
+            let mut r = f.cross(u).normalized();
+            if r.dot(V3::Y) < 0.0 {
+                r = -r;
+            }
+            return (r, u, f);
+        }
         let (cp, sp) = (self.pitch.cos(), self.pitch.sin());
         let (cy, sy) = (self.yaw.cos(), self.yaw.sin());
         let back = V3::new(cp * cy, cp * sy, sp); // от цели к камере
@@ -884,4 +987,40 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     }
     let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
     (p - (a + ab * t)).length()
+}
+
+#[cfg(test)]
+mod axo_tests {
+    use super::*;
+
+    /// Угол проекции оси с горизонталью (градусы, вниз — положительный) и её коэффициент.
+    fn axis(v: &View3D, e: V3) -> (f64, f64, f64) {
+        let (r, u, _) = v.basis();
+        let (x, y) = (e.dot(r), e.dot(u));
+        ((-y).atan2(x.abs()).to_degrees(), x.hypot(y), x)
+    }
+
+    /// Направления осей и коэффициенты искажения по ГОСТ 2.317.
+    #[test]
+    fn gost_axonometry() {
+        let v = View3D { axo: Axo::Iso, ..Default::default() };
+        let (ax, kx, sx) = axis(&v, V3::X);
+        let (ay, ky, sy) = axis(&v, V3::Y);
+        let (az, kz, _) = axis(&v, V3::Z);
+        assert!((ax - 30.0).abs() < 1e-9 && (ay - 30.0).abs() < 1e-9, "{ax} {ay}");
+        assert!(sx < 0.0 && sy > 0.0, "x — влево, y — вправо");
+        assert!((az + 90.0).abs() < 1e-9, "z — вверх");
+        for k in [kx, ky, kz] {
+            assert!((k - (2.0f64 / 3.0).sqrt()).abs() < 1e-9);
+        }
+        let v = View3D { axo: Axo::Dim, ..Default::default() };
+        let (ax, kx, sx) = axis(&v, V3::X);
+        let (ay, ky, sy) = axis(&v, V3::Y);
+        let (_, kz, _) = axis(&v, V3::Z);
+        // 7°10′ и 41°25′
+        assert!((ax - (7.0 + 10.0 / 60.0)).abs() < 0.05, "{ax}");
+        assert!((ay - (41.0 + 25.0 / 60.0)).abs() < 0.05, "{ay}");
+        assert!(sx < 0.0 && sy > 0.0);
+        assert!((kx - 0.943).abs() < 1e-3 && (kz - 0.943).abs() < 1e-3 && (ky - 0.471).abs() < 1e-3);
+    }
 }

@@ -172,6 +172,8 @@ projectDraft.getComments()       // → JSON всех комментариев �
 | `PointAlign` | `p, plane, onto: Proj, level: id/null, flip, frac: 1, back: false` | совмещение / вращение вокруг линии уровня через точку `level` |
 | `TrueLen` | `seg, field: RotPlane, flip` | метод прямоугольного треугольника: натуральная величина отрезка и угол наклона |
 | `EpLine` | `a: EpPt, b: EpPt, dashed, ext` | линия построения на эпюре |
+| `Dim` | `a: EpPt, b: EpPt, off, text` | линейный размер по ГОСТ 2.307 между точками эпюра; `off` — относ размерной линии (знак — сторона), `text` — своя надпись (`""` — длина) |
+| `Note` | `at: EpPt, text, leader: EpPt \| null` | надпись на чертеже; с `leader` — линия-выноска с полкой (ГОСТ 2.316) |
 
 ## Типовые приёмы
 
