@@ -46,6 +46,8 @@ pub struct Settings {
     /// Тёмная тема.
     #[serde(default)]
     pub dark: bool,
+    /// Английский интерфейс (перевод частичный).
+    pub english: bool,
     /// Доля эпюра в рабочей области (остальное — 3D); 0 — 3D на всё поле, 1 — эпюр.
     pub split: f32,
     /// Имя автора комментариев к шагам.
@@ -72,6 +74,7 @@ impl Default for Settings {
             sheet_color: false,
             full_toolbar: false,
             dark: false,
+            english: false,
             split: 0.5,
             author: String::new(),
         }

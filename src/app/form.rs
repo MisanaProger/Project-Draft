@@ -183,7 +183,7 @@ impl Tool {
     }
 
     pub(super) fn title(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             Tool::Select => "Выбор",
             Tool::Point => "Точка",
             Tool::Segment => "Отрезок",
@@ -231,7 +231,7 @@ impl Tool {
                 Some(k) => k.title(),
                 None => "",
             },
-        }
+        })
     }
 
     pub(super) fn tip(self) -> &'static str {
@@ -395,7 +395,7 @@ impl PlaneMode {
         PlaneMode::Traces,
     ];
     pub(super) fn title(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             PlaneMode::ThreePoints => "по трём точкам",
             PlaneMode::PointLine => "через точку и прямую",
             PlaneMode::TwoLines => "через две прямые",
@@ -404,7 +404,7 @@ impl PlaneMode {
             PlaneMode::Perp => "через точку ⊥ прямой",
             PlaneMode::Parallel => "через точку ∥ плоскости",
             PlaneMode::Traces => "следами (h₀, f₀, точка схода X)",
-        }
+        })
     }
 }
 
@@ -440,12 +440,12 @@ impl RuledMode {
         RuledMode::TwoDirectrices,
     ];
     pub(super) fn title(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             RuledMode::Cylinder => "цилиндрическая (направляющая + образующая)",
             RuledMode::CylinderToPlane => "цилиндрическая до плоскости",
             RuledMode::Cone => "коническая (направляющая + вершина)",
             RuledMode::TwoDirectrices => "с двумя направляющими (цилиндроид, косая пл.)",
-        }
+        })
     }
 }
 
@@ -463,13 +463,13 @@ impl SurfMode {
     pub(super) const ALL: [SurfMode; 5] =
         [SurfMode::Revolution, SurfMode::Sphere, SurfMode::SphereCP, SurfMode::Ellipsoid, SurfMode::Torus];
     pub(super) fn title(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             SurfMode::Revolution => "вращения (ось + образующая)",
             SurfMode::Sphere => "сфера / шар (центр, R)",
             SurfMode::SphereCP => "сфера (центр + точка на ней)",
             SurfMode::Ellipsoid => "эллипсоид (центр, полуоси)",
             SurfMode::Torus => "тор",
-        }
+        })
     }
 }
 
@@ -491,12 +491,12 @@ impl ThroughMode {
     pub(super) const ALL: [ThroughMode; 4] =
         [ThroughMode::PerpPlane, ThroughMode::PerpLine, ThroughMode::Normal, ThroughMode::Parallel];
     pub(super) fn title(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             ThroughMode::PerpPlane => "перпендикуляр к плоскости (с основанием)",
             ThroughMode::PerpLine => "перпендикуляр к прямой (с основанием)",
             ThroughMode::Normal => "прямая ⊥ плоскости",
             ThroughMode::Parallel => "прямая ∥ прямой",
-        }
+        })
     }
 }
 
@@ -529,11 +529,11 @@ pub(super) enum AnnotMode {
 impl AnnotMode {
     pub(super) const ALL: [AnnotMode; 3] = [AnnotMode::Dim, AnnotMode::Note, AnnotMode::Leader];
     pub(super) fn title(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             AnnotMode::Dim => "размер",
             AnnotMode::Note => "надпись",
             AnnotMode::Leader => "надпись с выноской",
-        }
+        })
     }
 }
 

@@ -86,7 +86,7 @@ impl DgApp {
                         icons::small_mono(ui, i);
                     }
                     ui.label(
-                        RichText::new(if tool == Tool::Select { "Свойства" } else { "Построение" }).weak(),
+                        RichText::new(if tool == Tool::Select { crate::i18n::tr("Свойства") } else { crate::i18n::tr("Построение") }).weak(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -164,7 +164,7 @@ impl DgApp {
             .response;
         let (w, c) = if active && !filled { (1.5, accent) } else { (1.0, gray(190)) };
         ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 0.5, egui::Stroke::new(w, c));
-        if filled && resp.interact(egui::Sense::click()).on_hover_text("Щёлкните, чтобы очистить").clicked() {
+        if filled && resp.interact(egui::Sense::click()).on_hover_text(crate::i18n::tr("Щёлкните, чтобы очистить")).clicked() {
             if (matches!(self.form.tool, Tool::Rotate | Tool::Move | Tool::Sweep) && idx >= 2)
                 || self.form.tool == Tool::Loft
                 || (self.form.tool == Tool::Align && idx >= self.form.slot_spec().len())
@@ -281,7 +281,7 @@ impl DgApp {
             let cur = self.cur_plane();
             let mut pick = cur;
             ui.horizontal(|ui| {
-                ui.label("Новая плоскость ⊥");
+                ui.label(crate::i18n::tr("Новая плоскость ⊥"));
                 underline(&egui::ComboBox::from_id_salt("dlg_aux_base")
                     .width(150.0)
                     .selected_text(match cur {
@@ -301,7 +301,7 @@ impl DgApp {
         }
         if tool == Tool::PointSurf {
             ui.checkbox(&mut self.form.surf_back, "невидимая точка (дальняя от наблюдателя)")
-                .on_hover_text("Одной проекции соответствуют две точки поверхности: ближняя (видимая) и дальняя");
+                .on_hover_text(crate::i18n::tr("Одной проекции соответствуют две точки поверхности: ближняя (видимая) и дальняя"));
         }
         if tool == Tool::Annot {
             let before = self.form.annot_mode;
@@ -339,13 +339,13 @@ impl DgApp {
         if tool == Tool::Align {
             let before = (self.form.align_level, self.form.align_onto);
             ui.horizontal(|ui| {
-                ui.label("Совместить с");
+                ui.label(crate::i18n::tr("Совместить с"));
                 for pr in [Proj::H, Proj::V, Proj::W] {
                     ui.selectable_value(&mut self.form.align_onto, pr, pr.name());
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Ось");
+                ui.label(crate::i18n::tr("Ось"));
                 let lvl = match self.form.align_onto {
                     Proj::H => "горизонталь через точку",
                     Proj::V => "фронталь через точку",
@@ -362,7 +362,7 @@ impl DgApp {
                 .on_hover_text("Точки, построенные в совмещённой плоскости (например, правильный многоугольник), \
                                 возвращаются на исходную плоскость");
             ui.horizontal(|ui| {
-                ui.label("Положение");
+                ui.label(crate::i18n::tr("Положение"));
                 let mut pct = self.form.align_frac * 100.0;
                 if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix(" %")).changed() {
                     self.form.align_frac = pct / 100.0;
@@ -388,14 +388,14 @@ impl DgApp {
                 self.form.rot_plane = Some(pick);
             }
             ui.horizontal(|ui| {
-                ui.label("Угол, °");
+                ui.label(crate::i18n::tr("Угол, °"));
                 reg(
                     &mut self.form.fields,
                     true,
                     ui.add(egui::DragValue::new(&mut self.form.rot_angle).speed(1.0).range(-360.0..=360.0)),
                 );
                 if ui
-                    .add_enabled(align.is_some(), egui::Button::new("∥ оси"))
+                    .add_enabled(align.is_some(), egui::Button::new(crate::i18n::tr("∥ оси")))
                     .on_hover_text(
                         "Угол, при котором проекция отрезка (прямой) станет параллельной оси проекций — \
                          на другой плоскости отрезок будет в натуральную величину",
@@ -408,7 +408,7 @@ impl DgApp {
             });
             if tool == Tool::Move {
                 ui.horizontal(|ui| {
-                    ui.label("Сдвиг на эпюре: →");
+                    ui.label(crate::i18n::tr("Сдвиг на эпюре: →"));
                     reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.move_shift.0).speed(0.5)));
                     ui.label("↓");
                     reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.move_shift.1).speed(0.5)));
@@ -421,7 +421,7 @@ impl DgApp {
                 let cur = self.form.pt_axis.filter(|a| axes.contains(a)).unwrap_or(axes[0]);
                 let mut pick = cur;
                 ui.horizontal(|ui| {
-                    ui.label("Ось перехода");
+                    ui.label(crate::i18n::tr("Ось перехода"));
                     underline(&egui::ComboBox::from_id_salt("dlg_pt_axis")
                         .width(170.0)
                         .selected_text(self.axis_label(cur.0, cur.1))
@@ -445,12 +445,12 @@ impl DgApp {
         egui::Grid::new("dlg_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             // у вращения имена даются по исходным: A → A₁
             if !matches!(tool, Tool::Rotate | Tool::Move | Tool::Align | Tool::EpLine | Tool::TrueLen) {
-                ui.label("Имя");
+                ui.label(crate::i18n::tr("Имя"));
                 reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0)));
                 ui.end_row();
             }
             if tool == Tool::CurveEq {
-                ui.label("Готовая");
+                ui.label(crate::i18n::tr("Готовая"));
                 let mut pick = None;
                 underline(&egui::ComboBox::from_id_salt("dlg_eq_preset")
                     .width(170.0)
@@ -481,7 +481,7 @@ impl DgApp {
                     );
                     ui.end_row();
                 }
-                ui.label("t от … до");
+                ui.label(crate::i18n::tr("t от … до"));
                 ui.horizontal(|ui| {
                     for i in 0..2 {
                         reg(
@@ -527,7 +527,7 @@ impl DgApp {
                 }
             }
             if level_axis {
-                ui.label("Плоскость");
+                ui.label(crate::i18n::tr("Плоскость"));
                 let axis = self.form.axis.get_or_insert(Axis::Z);
                 ui.vertical(|ui| {
                     ui.radio_value(axis, Axis::Z, "горизонтальная ∥ π₁");
@@ -557,12 +557,12 @@ impl DgApp {
                 }
             }
             if tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Torus {
-                ui.label("r (трубки)");
+                ui.label(crate::i18n::tr("r (трубки)"));
                 reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.small).speed(0.25).range(0.1..=1000.0)));
                 ui.end_row();
             }
             if tool == Tool::Plane && self.form.plane_mode == PlaneMode::Level {
-                ui.label("Вид");
+                ui.label(crate::i18n::tr("Вид"));
                 let axis = self.form.axis.get_or_insert(Axis::Z);
                 ui.vertical(|ui| {
                     ui.radio_value(axis, Axis::Z, "горизонтальная ∥ π₁");
@@ -588,7 +588,7 @@ impl DgApp {
                 }
             }
             if tool == Tool::Plane && self.form.plane_mode == PlaneMode::Projecting {
-                ui.label("Вид");
+                ui.label(crate::i18n::tr("Вид"));
                 let k = self.form.proj.get_or_insert(ProjKind::Horizontal);
                 ui.vertical(|ui| {
                     ui.radio_value(k, ProjKind::Horizontal, "горизонтально-проецирующая");

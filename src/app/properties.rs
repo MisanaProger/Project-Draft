@@ -57,7 +57,7 @@ impl DgApp {
             ui.horizontal(|ui| {
                 let mut en = c.enabled;
                 toggle = ui.checkbox(&mut en, "Включено").changed();
-                if ui.button("Удалить").clicked() {
+                if ui.button(crate::i18n::tr("Удалить")).clicked() {
                     delete = true;
                 }
             });
@@ -135,7 +135,7 @@ impl DgApp {
         type MoveParams = (f64, (f64, f64));
         let mut move_edit: Option<(MoveParams, MoveParams)> = None;
         egui::Grid::new("props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-            ui.label("Имя");
+            ui.label(crate::i18n::tr("Имя"));
             reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(150.0)));
             ui.end_row();
             ui.label("Цвет");
@@ -196,7 +196,7 @@ impl DgApp {
                 Def::SurfInter { method, meds, step, .. } => {
                     use crate::mediators::{describe_monge, describe_step, method_title, METHODS};
                     use crate::scene::InterMethod;
-                    ui.label("Построение");
+                    ui.label(crate::i18n::tr("Построение"));
                     let r = egui::ComboBox::from_id_salt("inter_method")
                         .selected_text(method_title(*method))
                         .width(190.0)
@@ -311,7 +311,7 @@ impl DgApp {
                 }
                 Def::PointAlign { flip, frac, .. } => {
                     let old = (*flip, *frac);
-                    ui.label("Положение");
+                    ui.label(crate::i18n::tr("Положение"));
                     let mut pct = *frac * 100.0;
                     if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix(" %")).changed() {
                         *frac = pct / 100.0;
@@ -326,7 +326,7 @@ impl DgApp {
                     }
                 }
                 Def::PointRot { angle, .. } if !rot_driven.is_empty() => {
-                    ui.label("Угол, °");
+                    ui.label(crate::i18n::tr("Угол, °"));
                     ui.vertical(|ui| {
                         ui.label(RichText::new(fmt(*angle)).strong());
                         ui.label(
@@ -338,7 +338,7 @@ impl DgApp {
                     ui.end_row();
                 }
                 Def::PointRot { angle, .. } => {
-                    ui.label("Угол, °");
+                    ui.label(crate::i18n::tr("Угол, °"));
                     let old = *angle;
                     if reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(angle).speed(1.0).range(-360.0..=360.0))).changed() {
                         changed = true;
@@ -422,7 +422,7 @@ impl DgApp {
                 }
                 Def::AuxProj { base, parent, p, q, side, align } => {
                     if let Some((lname, perp, fp, fq)) = &align_info {
-                        ui.label("Ось");
+                        ui.label(crate::i18n::tr("Ось"));
                         ui.horizontal(|ui| {
                             ui.label(format!("{} проекции {lname}", if *perp { "⊥" } else { "∥" }));
                             if ui.small_button("Снять").on_hover_text("Оставить ось в текущем положении").clicked() {
@@ -474,7 +474,7 @@ impl DgApp {
                         .changed();
                         ui.end_row();
                     }
-                    ui.label("t от … до");
+                    ui.label(crate::i18n::tr("t от … до"));
                     ui.horizontal(|ui| {
                         changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(t0).speed(0.05))).changed();
                         changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(t1).speed(0.05))).changed();

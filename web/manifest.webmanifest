@@ -1,0 +1,16 @@
+{
+  "name": "Project Draft — начертательная геометрия",
+  "short_name": "Project Draft",
+  "description": "Эпюр Монжа и 3D: точки, прямые, плоскости, поверхности, пересечения, способы преобразования чертежа, задания с автопроверкой.",
+  "lang": "ru",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f6f2",
+  "theme_color": "#f6f6f2",
+  "categories": ["education"],
+  "icons": [
+    { "src": "logo-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

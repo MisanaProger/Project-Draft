@@ -95,7 +95,7 @@ impl DgApp {
                 }
                 ui.horizontal(|ui| {
                     done |= ui.button("OK").clicked();
-                    cancel = ui.button("Отмена").clicked();
+                    cancel = ui.button(crate::i18n::tr("Отмена")).clicked();
                 });
             });
         if done {

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 mod actions;
+mod clipboard;
 mod dialog;
 mod form;
 mod learning;
@@ -88,6 +89,15 @@ pub struct DgApp {
     /// Формат запрошенного экспорта: "dxf", "svg" или "pdf".
     #[serde(skip)]
     export_kind: &'static str,
+    /// Запрошен снимок в PNG: эпюра (`true`) или 3D-вида.
+    #[serde(skip)]
+    png_req: Option<bool>,
+    /// Готовый снимок (приходит из обработчика снимка экрана) и имя файла.
+    #[serde(skip)]
+    png_shot: std::sync::Arc<std::sync::Mutex<Option<(egui::ColorImage, &'static str)>>>,
+    /// Последние скопированные объекты (для «Правка → Вставить»).
+    #[serde(skip)]
+    clip: Option<String>,
     /// Пошаговый просмотр построения.
     #[serde(skip)]
     play: Option<Play>,
@@ -174,6 +184,9 @@ impl Default for DgApp {
             history: None,
             sheet_win: false,
             export_kind: "dxf",
+            png_req: None,
+            png_shot: Default::default(),
+            clip: None,
             play: None,
             task: None,
             tasks_win: false,
@@ -278,6 +291,7 @@ impl DgApp {
         install_fonts(&cc.egui_ctx);
         app.scene.migrate_plane_names();
         set_dark(app.settings.dark);
+        crate::i18n::set_english(app.settings.english);
         cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         app.form.name = app.scene.suggest_name(Kind::Point);
         app.dirty = true;
@@ -314,15 +328,20 @@ fn install_fonts(ctx: &egui::Context) {
 /// Сохранить текстовый файл: в браузере — скачиванием, в настольной версии —
 /// в текущую папку.
 fn save_text_file(name: &str, mime: &str, text: &str) -> Result<String, String> {
+    save_file(name, mime, text.as_bytes())
+}
+
+/// Сохранить файл: в браузере — загрузкой, на компьютере — в текущую папку.
+fn save_file(name: &str, mime: &str, data: &[u8]) -> Result<String, String> {
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
         let err = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let parts = js_sys::Array::new();
-        parts.push(&wasm_bindgen::JsValue::from_str(text));
+        parts.push(&js_sys::Uint8Array::from(data));
         let opts = web_sys::BlobPropertyBag::new();
         opts.set_type(mime);
-        let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts).map_err(err)?;
+        let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(err)?;
         let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(err)?;
         let doc = web_sys::window().and_then(|w| w.document()).ok_or("нет документа")?;
         let a: web_sys::HtmlAnchorElement = doc.create_element("a").map_err(err)?.dyn_into().map_err(|_| "нет ссылки")?;
@@ -330,15 +349,29 @@ fn save_text_file(name: &str, mime: &str, text: &str) -> Result<String, String> 
         a.set_download(name);
         a.click();
         let _ = web_sys::Url::revoke_object_url(&url);
-        Ok(format!("Эпюр сохранён в {name} (папка загрузок браузера)"))
+        Ok(format!("Сохранено в {name} (папка загрузок браузера)"))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = mime;
-        std::fs::write(name, text).map_err(|e| e.to_string())?;
+        std::fs::write(name, data).map_err(|e| e.to_string())?;
         let path = std::fs::canonicalize(name).map(|p| p.display().to_string()).unwrap_or(name.into());
-        Ok(format!("Эпюр сохранён в {path}"))
+        Ok(format!("Сохранено в {path}"))
     }
+}
+
+/// Изображение в формате PNG (RGBA, 8 бит).
+pub(crate) fn encode_png(img: &egui::ColorImage) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, img.resolution()[0] as u32, img.resolution()[1] as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        let data: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+        w.write_image_data(&data).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
 }
 
 thread_local! {
@@ -459,6 +492,30 @@ impl DgApp {
                         self.delete_object(id);
                     }
                 }
+            }
+            let (copy, cut, pasted) = ctx.input(|i| {
+                let (mut c, mut x) = (false, false);
+                let mut p = None;
+                for e in &i.events {
+                    match e {
+                        egui::Event::Copy => c = true,
+                        egui::Event::Cut => x = true,
+                        egui::Event::Paste(t) => p = Some(t.clone()),
+                        _ => {}
+                    }
+                }
+                (c, x, p)
+            });
+            if copy || cut {
+                self.copy_sel(&ctx);
+            }
+            if cut {
+                for (id, _) in std::mem::take(&mut self.sel) {
+                    self.delete_object(id);
+                }
+            }
+            if let Some(t) = pasted {
+                self.paste_text(&t);
             }
             let (redo, undo) = ctx.input_mut(|i| {
                 let r = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z)
@@ -594,6 +651,16 @@ impl DgApp {
                 )
             };
             ui.painter().rect_filled(rect, 0.0, gray(180));
+            if let Some(is2d) = self.png_req.take() {
+                let (r, name) = if is2d { (r2d, "epure.png") } else { (r3d, "view3d.png") };
+                let (slot, ppp, c) = (self.png_shot.clone(), ctx.pixels_per_point(), ctx.clone());
+                ctx.request_screenshot(move |img| {
+                    if let Ok(mut s) = slot.lock() {
+                        *s = Some((img.region(&r, Some(ppp)), name));
+                    }
+                    c.request_repaint();
+                });
+            }
             // пошаговый просмотр: ещё не построенное временно скрыто
             for id in &play_hidden {
                 if let Some(o) = self.scene.get_mut(*id) {
@@ -653,6 +720,14 @@ impl DgApp {
                 self.handle_pick(p, None);
             }
         });
+
+        let shot = self.png_shot.lock().ok().and_then(|mut s| s.take());
+        if let Some((img, name)) = shot {
+            self.form.message = Some(match encode_png(&img).and_then(|b| save_file(name, "image/png", &b)) {
+                Ok(m) => (true, m),
+                Err(e) => (false, format!("Не удалось сохранить PNG: {e}")),
+            });
+        }
 
         // экспорт: снимок эпюра сделан при отрисовке
         let cap = match self.view2d.captured.take() {

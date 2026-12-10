@@ -47,6 +47,8 @@ pub enum Link {
     Bad(String),
     /// Вид 3D (`axo=iso|dim|persp`) и, возможно, ещё ссылка.
     View(crate::view3d::Axo, Option<Box<Link>>),
+    /// Язык интерфейса (`lang=en|ru`; `true` — английский) и, возможно, ещё ссылка.
+    Lang(bool, Option<Box<Link>>),
 }
 
 /// Раскодировать %XX (UTF-8).
@@ -69,27 +71,41 @@ pub fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Выделить из фрагмента параметр `key=…` (в начале или после `&`): значение и остаток.
+fn take_param(f: &str, key: &str) -> Option<(String, String)> {
+    let pat = format!("{key}=");
+    let i = f.match_indices(&pat).map(|(i, _)| i).find(|&i| i == 0 || f[..i].ends_with('&'))?;
+    let rest = &f[i + pat.len()..];
+    let (val, tail) = rest.split_once('&').unwrap_or((rest, ""));
+    let head = f[..i].trim_end_matches('&');
+    let other = if tail.is_empty() {
+        head.to_string()
+    } else if head.is_empty() {
+        tail.to_string()
+    } else {
+        format!("{head}&{tail}")
+    };
+    Some((val.to_string(), other))
+}
+
 /// Разобрать фрагмент адреса (без `#`).
 pub fn parse(fragment: &str) -> Option<Link> {
     let f = fragment.trim_start_matches('#').trim();
     if f.is_empty() {
         return None;
     }
-    // вид 3D: `axo=…` отдельно или добавкой `&axo=…`
-    if let Some(i) = f.find("axo=")
-        && (i == 0 || f[..i].ends_with('&'))
-    {
-        let rest = &f[i + 4..];
-        let (val, tail) = rest.split_once('&').unwrap_or((rest, ""));
-        let axo = match val {
+    // вид 3D: `axo=…`, язык: `lang=en|ru` — отдельно или добавкой `&…`
+    if let Some((val, other)) = take_param(f, "axo") {
+        let axo = match val.as_str() {
             "iso" => crate::view3d::Axo::Iso,
             "dim" => crate::view3d::Axo::Dim,
             "persp" => crate::view3d::Axo::Persp,
             _ => return Some(Link::Bad(format!("нет вида 3D «{val}» (iso, dim, persp)"))),
         };
-        let head = f[..i].trim_end_matches('&');
-        let other = if tail.is_empty() { head.to_string() } else if head.is_empty() { tail.to_string() } else { format!("{head}&{tail}") };
         return Some(Link::View(axo, parse(&other).map(Box::new)));
+    }
+    if let Some((val, other)) = take_param(f, "lang") {
+        return Some(Link::Lang(val == "en", parse(&other).map(Box::new)));
     }
     let (body, play) = match f.strip_suffix("&play") {
         Some(b) => (b, true),
@@ -170,6 +186,13 @@ impl DgApp {
                     self.open_link(ctx, *l);
                 }
                 self.view3d.axo = axo;
+            }
+            Link::Lang(en, rest) => {
+                self.settings.english = en;
+                crate::i18n::set_english(en);
+                if let Some(l) = rest {
+                    self.open_link(ctx, *l);
+                }
             }
         }
     }
@@ -335,6 +358,8 @@ mod tests {
         assert!(matches!(parse("demo=move&axo=iso"), Some(Link::View(crate::view3d::Axo::Iso, Some(l))) if matches!(*l, Link::Scene(_, false, _))));
         assert!(matches!(parse("demo=poly&axo=dim&play"), Some(Link::View(crate::view3d::Axo::Dim, Some(l))) if matches!(*l, Link::Scene(_, true, _))));
         assert!(matches!(parse("axo=persp"), Some(Link::View(crate::view3d::Axo::Persp, None))));
+        assert!(matches!(parse("demo=move&lang=en"), Some(Link::Lang(true, Some(l))) if matches!(*l, Link::Scene(..))));
+        assert!(matches!(parse("lang=ru"), Some(Link::Lang(false, None))));
         assert!(matches!(parse("demo=nope"), Some(Link::Bad(_))));
         assert!(parse("").is_none() && parse("#top").is_none());
         let json = serde_json::to_string(&Scene::demo()).unwrap();

@@ -1818,7 +1818,7 @@ impl View2D {
         painter.text(
             rect.left_top() + Vec2::new(8.0, 6.0),
             Align2::LEFT_TOP,
-            "Эпюр (комплексный чертёж)",
+            crate::i18n::tr("Эпюр (комплексный чертёж)"),
             FontId::proportional(14.0),
             gray(70),
         );

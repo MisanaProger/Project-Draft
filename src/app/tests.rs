@@ -1313,3 +1313,75 @@ fn task_window_steps() {
     }
     assert!(app.task.as_ref().unwrap().steps.as_ref().unwrap()[0].1 == Some(false));
 }
+
+/// Снимок эпюра (как при экспорте) для сцены `scene`.
+fn epure_capture(mut scene: Scene, sheet: bool) -> crate::dxf::Capture {
+    let g = scene.evaluate();
+    let bx = work_box(&g);
+    let mut v = crate::view2d::View2D::default();
+    v.capture = true;
+    let st = crate::common::Settings { sheet_mode: sheet, ..Default::default() };
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let r = ui.max_rect();
+            let _ = v.show(ui, r, &mut scene, &g, &bx, &st, &[], &crate::common::Overlay::default());
+        },
+    );
+    v.captured.take().expect("снимок эпюра")
+}
+
+/// Сравнить экспорт с эталоном из `tests/golden`: числа — с допуском 0,01, остальное —
+/// дословно. `UPDATE_GOLDEN=1 cargo test golden` переписывает эталоны.
+fn check_golden(name: &str, text: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name);
+    if std::env::var_os("UPDATE_GOLDEN").is_some() || !path.exists() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path).unwrap();
+    let tokens = |s: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut num = false;
+        for ch in s.chars() {
+            let is_num = ch.is_ascii_digit() || ch == '.' || (ch == '-' && cur.is_empty());
+            if is_num != num && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            if !ch.is_whitespace() {
+                num = is_num;
+                cur.push(ch);
+            } else if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        }
+        out.push(cur);
+        out
+    };
+    let (a, b) = (tokens(text), tokens(&want));
+    assert_eq!(a.len(), b.len(), "{name}: другое число элементов, чем в эталоне (UPDATE_GOLDEN=1 — обновить)");
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        let same = match (x.parse::<f64>(), y.parse::<f64>()) {
+            (Ok(p), Ok(q)) => (p - q).abs() <= 0.011,
+            _ => x == y,
+        };
+        assert!(same, "{name}: элемент {i}: «{x}» вместо «{y}» (UPDATE_GOLDEN=1 — обновить эталон)");
+    }
+}
+
+/// Экспорт в SVG, DXF и PDF совпадает с эталонами.
+#[test]
+fn golden_exports() {
+    let cap = epure_capture(Scene::demo(), false);
+    check_golden("demo-epure.svg", &crate::export::to_svg(&cap));
+    check_golden("demo-epure.dxf", &crate::dxf::to_dxf(&cap));
+    let sheet = epure_capture(Scene::demo_move(), true);
+    check_golden("move-sheet.svg", &crate::export::to_svg(&sheet));
+    check_golden("move-sheet.pdf", &crate::export::to_pdf(&sheet));
+}

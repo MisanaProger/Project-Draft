@@ -37,6 +37,11 @@
     <link data-trunk rel="rust" data-wasm-opt="z" />
     <link data-trunk rel="icon" href="assets/logo-32.png" />
     <link data-trunk rel="copy-file" href="assets/logo-192.png" />
+    <link data-trunk rel="copy-file" href="assets/logo.png" />
+    <link data-trunk rel="copy-file" href="web/manifest.webmanifest" />
+    <link data-trunk rel="copy-file" href="web/sw.js" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <meta name="theme-color" content="#f6f6f2" />
     <link data-trunk rel="copy-file" href="llms.txt" />
     <link data-trunk rel="copy-file" href="skills/project-draft/SKILL.md" />
     <link rel="apple-touch-icon" href="logo-192.png" />
@@ -64,6 +69,14 @@
         <p style="font-size:16px">Project Draft<br>Загрузка…</p>
         <div class="lds-dual-ring"></div>
     </div>
+    <script>
+        // Установка как приложения (PWA) и работа без сети.
+        if ("serviceWorker" in navigator && location.protocol !== "file:") {
+            window.addEventListener("load", function () {
+                navigator.serviceWorker.register("sw.js").catch(function () {});
+            });
+        }
+    </script>
     <script>
         // Если приложение так и не запустилось — подсказать причину.
         // (Без сборки trunk в странице нет wasm: так бывает, когда GitHub Pages

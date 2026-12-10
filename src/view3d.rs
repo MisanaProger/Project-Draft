@@ -47,11 +47,11 @@ pub enum Axo {
 impl Axo {
     pub const ALL: [Axo; 3] = [Axo::Persp, Axo::Iso, Axo::Dim];
     pub fn title(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             Axo::Persp => "перспектива (вращение)",
             Axo::Iso => "изометрия (ГОСТ 2.317)",
             Axo::Dim => "диметрия (ГОСТ 2.317)",
-        }
+        })
     }
     /// Направление взгляда (от наблюдателя к сцене) для аксонометрии. Ось x на
     /// изображении уходит влево вниз, y — вправо вниз, z — вверх.
@@ -772,11 +772,11 @@ impl View3D {
         painter.text(
             rect.left_top() + Vec2::new(8.0, 6.0),
             Align2::LEFT_TOP,
-            match self.axo {
+            crate::i18n::tr(match self.axo {
                 Axo::Persp => "3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб, двойной щелчок — сброс",
                 Axo::Iso => "3D: изометрия (ГОСТ 2.317) — ЛКМ/ПКМ — сдвиг, колесо — масштаб",
                 Axo::Dim => "3D: диметрия (ГОСТ 2.317) — ЛКМ/ПКМ — сдвиг, колесо — масштаб",
-            },
+            }),
             FontId::proportional(12.0),
             gray(90),
         );
