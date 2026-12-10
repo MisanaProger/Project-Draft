@@ -1124,3 +1124,4 @@ fn tangent_plane_and_normal() {
     assert!(pc_pl.signed_dist(V3::new(150.0, 40.0, 60.0)).abs() < 1.5);
     assert!(matches!(&g[&bad], Geo::Invalid(e) if e.contains("не лежит")));
 }
+

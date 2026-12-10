@@ -15,6 +15,9 @@ pub struct Settings {
     pub show_links: bool,
     /// Следы плоскостей.
     pub show_traces: bool,
+    /// Штриховка фигур сечения (ГОСТ 2.306): сечения поверхностей плоскостью и их
+    /// натуральная величина.
+    pub hatch: bool,
     /// Проекции объектов на плоскости π1/π2/π3 в 3D-виде.
     pub show_3d_projections: bool,
     /// Подписи.
@@ -55,6 +58,7 @@ impl Default for Settings {
             show_p3: false,
             show_links: true,
             show_traces: true,
+            hatch: true,
             show_3d_projections: true,
             show_labels: true,
             show_grid: false,

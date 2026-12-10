@@ -258,6 +258,8 @@ impl View2D {
         } else {
             Style::screen()
         };
+        // шаг штриховки: на листе 2,5 мм бумаги, на экране — 7 пикселей
+        let hatch_step = if style.sheet { (2.5 * style.mm).max(2.0) } else { 7.0 };
         let sheet_pos = sheet.pos.unwrap_or((0.0, 0.0));
         let pap = |x: f32, y: f32| m.map2((sheet_pos.0 + x as f64 / k_sheet, sheet_pos.1 + y as f64 / k_sheet));
         let (paper_w, paper_h) = sheet.format.size();
@@ -570,6 +572,20 @@ impl View2D {
                                 labels.push(Lbl::along(q[j], q[j + 1] - q[j], sub(&o.name, i as u8 + 1), font.clone(), col));
                             }
                         }
+                        // фигура сечения — штриховка (замкнутые части, все вместе: чёт-нечет)
+                        if st.hatch && matches!(o.def, Def::SurfSection { .. }) {
+                            let edges: Vec<(Pos2, Pos2)> = parts
+                                .iter()
+                                .filter(|(p, closed)| *closed && p.len() > 2)
+                                .flat_map(|(p, _)| {
+                                    let q: Vec<Pos2> = p.iter().map(|x| m.map(*pr, *x)).collect();
+                                    (0..q.len()).map(move |j| (q[j], q[(j + 1) % q.len()]))
+                                })
+                                .collect();
+                            for (a, b) in hatch(&edges, hatch_step, m.o) {
+                                shapes.push(tagged(Ln::Thin, vec![a, b], Stroke::new(0.8, col)));
+                            }
+                        }
                     }
                 }
                 Geo::Surface(sg) => {
@@ -736,6 +752,13 @@ impl View2D {
                             shapes.push(Shape::line_segment([qa, qb], st2));
                         }
                         hits.push(Hit::Seg(qa, qb, o.id, Proj::H));
+                    }
+                    // натуральная величина сечения — штриховка
+                    if st.hatch && matches!(o.def, Def::SectionTrue { .. }) {
+                        let edges: Vec<(Pos2, Pos2)> = segs.iter().map(|(a, b)| (m.map2(*a), m.map2(*b))).collect();
+                        for (a, b) in hatch(&edges, hatch_step, m.o) {
+                            shapes.push(tagged(Ln::Thin, vec![a, b], Stroke::new(0.8, col)));
+                        }
                     }
                     // натуральная величина сечения: подпись у верхней точки
                     if matches!(o.def, Def::SectionTrue { .. })
@@ -1745,6 +1768,49 @@ pub fn subscript(n: u8) -> char {
 }
 
 /// Отсечь отрезок прямоугольником (Лианг–Барски).
+/// Штриховка по ГОСТ 2.306: тонкие параллельные линии под 45° к рамке с шагом
+/// `step` внутри фигуры, ограниченной рёбрами `edges` (правило чёт-нечет — годится
+/// и для нескольких контуров, и для «дырок»). Линии привязаны к точке `origin`,
+/// чтобы штриховка не «плыла» при сдвиге вида.
+fn hatch(edges: &[(Pos2, Pos2)], step: f32, origin: Pos2) -> Vec<(Pos2, Pos2)> {
+    if edges.is_empty() || step <= 0.5 {
+        return vec![];
+    }
+    // u — вдоль штриха (вверх-вправо на экране), w — поперёк
+    let r = std::f32::consts::FRAC_1_SQRT_2;
+    let (u, w) = (Vec2::new(r, -r), Vec2::new(r, r));
+    let sw = |p: Pos2| (p - origin).dot(w);
+    let (lo, hi) = edges.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (a, b)| {
+        (lo.min(sw(*a)).min(sw(*b)), hi.max(sw(*a)).max(sw(*b)))
+    });
+    let (k0, k1) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+    if k1 < k0 || k1 - k0 > 3000 {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    let mut ts: Vec<f32> = Vec::new();
+    for k in k0..=k1 {
+        let s = k as f32 * step;
+        ts.clear();
+        for (a, b) in edges {
+            let (sa, sb) = (sw(*a), sw(*b));
+            // полуоткрытый интервал: вершина на линии считается один раз
+            if (sa <= s && s < sb) || (sb <= s && s < sa) {
+                let p = *a + (*b - *a) * ((s - sa) / (sb - sa));
+                ts.push((p - origin).dot(u));
+            }
+        }
+        ts.sort_by(f32::total_cmp);
+        for pair in ts.chunks_exact(2) {
+            if pair[1] - pair[0] > 0.5 {
+                let at = |t: f32| origin + w * s + u * t;
+                out.push((at(pair[0]), at(pair[1])));
+            }
+        }
+    }
+    out
+}
+
 fn clip_to_rect(a: Pos2, b: Pos2, r: Rect) -> Option<(Pos2, Pos2)> {
     let d = b - a;
     let (mut t0, mut t1) = (0.0f32, 1.0f32);
@@ -2348,4 +2414,29 @@ fn figure_points(geo: &HashMap<Id, Geo>) -> Vec<V3> {
         }
     }
     v
+}
+
+#[cfg(test)]
+mod hatch_tests {
+    use super::*;
+
+    /// Штриховка круга: линии под 45°, внутри круга, с заданным шагом.
+    #[test]
+    fn hatch_circle() {
+        let c = Pos2::new(100.0, 100.0);
+        let q: Vec<Pos2> = (0..64).map(|k| c + Vec2::angled(k as f32 / 64.0 * std::f32::consts::TAU) * 40.0).collect();
+        let edges: Vec<(Pos2, Pos2)> = (0..q.len()).map(|j| (q[j], q[(j + 1) % q.len()])).collect();
+        let h = hatch(&edges, 7.0, Pos2::ZERO);
+        assert!((10..=13).contains(&h.len()), "{}", h.len());
+        for (a, b) in &h {
+            assert!(((b.x - a.x) + (b.y - a.y)).abs() < 1e-3, "под 45°");
+            assert!((*a - c).length() < 40.5 && (*b - c).length() < 40.5);
+        }
+        // кольцо (две окружности) — середина не штрихуется
+        let inner: Vec<Pos2> = (0..64).map(|k| c + Vec2::angled(k as f32 / 64.0 * std::f32::consts::TAU) * 15.0).collect();
+        let mut e2 = edges.clone();
+        e2.extend((0..64).map(|j| (inner[j], inner[(j + 1) % 64])));
+        let h2 = hatch(&e2, 7.0, Pos2::ZERO);
+        assert!(h2.iter().all(|(a, b)| ((*a + (*b - *a) * 0.5) - c).length() > 14.0));
+    }
 }

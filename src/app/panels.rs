@@ -146,6 +146,8 @@ impl DgApp {
                 ui.checkbox(&mut s.show_p3, "Профильная плоскость π₃");
                 ui.checkbox(&mut s.show_links, "Линии связи");
                 ui.checkbox(&mut s.show_traces, "Следы плоскостей");
+                ui.checkbox(&mut s.hatch, "Штриховка сечений (ГОСТ 2.306)")
+                    .on_hover_text("Фигуры сечения поверхностей плоскостью и их натуральная величина штрихуются тонкими линиями под 45°");
                 ui.checkbox(&mut s.show_labels, "Подписи");
                 ui.checkbox(&mut s.show_constraints, "Значки ограничений");
                 ui.checkbox(&mut s.show_grid, "Сетка на эпюре");
