@@ -34,6 +34,17 @@ pub enum InterMethod {
     /// Вспомогательные концентрические сферы с центром в точке пересечения осей
     /// поверхностей вращения.
     Spheres,
+    /// Эксцентрические сферы: тор и поверхность вращения с осью в плоскости
+    /// симметрии тора; сфера проходит через окружность тора, центр — на оси.
+    Eccentric,
+    /// Частный случай: одна поверхность проецирующая — проекция линии на одно
+    /// поле совпадает с её очерком, остальные — по принадлежности другой поверхности.
+    Projecting,
+    /// Пучок плоскостей через прямую, соединяющую вершины конусов (пирамид),
+    /// или плоскости, параллельные образующим цилиндров (призм).
+    Pencil,
+    /// Многогранники: точки пересечения рёбер одного тела с другим.
+    Edges,
 }
 
 pub fn default_meds() -> usize {
@@ -1304,6 +1315,89 @@ impl Scene {
         s
     }
 
+    /// Частный случай (проецирующий цилиндр) и теорема Монжа.
+    pub fn demo_mediators2() -> Scene {
+        let mut s = Scene::default();
+        // цилиндр ⊥ π₁ и конус с горизонтальной осью: на π₁ линия — дуга окружности
+        // цилиндра, высоты точек — по параллелям конуса (профильные плоскости)
+        let n = s.add("N".into(), Def::Point { p: V3::new(80.0, 45.0, 0.0) });
+        let k1 = s.add("k₁".into(), Def::Circle { c: n, axis: Axis::Z, r: 14.0 });
+        let g1 = s.add("G".into(), Def::Point { p: V3::new(80.0, 45.0, 60.0) });
+        let g = s.add("g".into(), Def::Segment { a: n, b: g1 });
+        let cyl = s.add("Φ".into(), Def::SurfCyl { dir: k1, genr: g, bound: None });
+        let q = s.add("Q".into(), Def::Point { p: V3::new(40.0, 45.0, 30.0) });
+        let k2 = s.add("k₂".into(), Def::Circle { c: q, axis: Axis::X, r: 25.0 });
+        let t = s.add("T".into(), Def::Point { p: V3::new(130.0, 45.0, 30.0) });
+        let cone = s.add("Λ".into(), Def::SurfCone { dir: k2, apex: t });
+        s.add("l".into(), Def::SurfInter { a: cyl, b: cone, method: InterMethod::Projecting, meds: 3, step: 0 });
+        // теорема Монжа: конус и цилиндр описаны около одной сферы
+        let m = s.add("M".into(), Def::Point { p: V3::new(230.0, 45.0, 0.0) });
+        let k3 = s.add("k₃".into(), Def::Circle { c: m, axis: Axis::Z, r: 30.0 });
+        let sp = s.add("S".into(), Def::Point { p: V3::new(230.0, 45.0, 60.0) });
+        let cone2 = s.add("Ω".into(), Def::SurfCone { dir: k3, apex: sp });
+        // сфера с центром (230; 45; 25) касается конуса: r = 35·sin α, tg α = 0,5
+        let r = 35.0 / 5f64.sqrt();
+        let c1 = s.add("P".into(), Def::Point { p: V3::new(185.0, 45.0, 25.0) });
+        let k4 = s.add("k₄".into(), Def::Circle { c: c1, axis: Axis::X, r });
+        let c2 = s.add("R".into(), Def::Point { p: V3::new(275.0, 45.0, 25.0) });
+        let h = s.add("h".into(), Def::Segment { a: c1, b: c2 });
+        let cyl2 = s.add("Ψ".into(), Def::SurfCyl { dir: k4, genr: h, bound: None });
+        s.add("m".into(), Def::SurfInter { a: cone2, b: cyl2, method: InterMethod::Spheres, meds: 2, step: 0 });
+        for (id, col) in [(cyl, [220, 140, 60]), (cone, [70, 150, 220]), (cone2, [70, 150, 220]), (cyl2, [220, 140, 60])] {
+            if let Some(o) = s.get_mut(id) {
+                o.color = col;
+            }
+        }
+        for id in [g, h] {
+            if let Some(o) = s.get_mut(id) {
+                o.visible = false;
+            }
+        }
+        s
+    }
+
+    /// Пучок плоскостей (два наклонных конуса), эксцентрические сферы (тор и конус),
+    /// способ рёбер (пирамида и призма).
+    pub fn demo_mediators3() -> Scene {
+        let mut s = Scene::default();
+        // два наклонных конуса: плоскости через прямую S₁S₂ рассекают их по образующим
+        let n1 = s.add("N".into(), Def::Point { p: V3::new(70.0, 40.0, 0.0) });
+        let k1 = s.add("k₁".into(), Def::Circle { c: n1, axis: Axis::Z, r: 22.0 });
+        let s1 = s.add("S".into(), Def::Point { p: V3::new(40.0, 30.0, 70.0) });
+        let cone1 = s.add("Λ".into(), Def::SurfCone { dir: k1, apex: s1 });
+        let n2 = s.add("K".into(), Def::Point { p: V3::new(100.0, 50.0, 0.0) });
+        let k2 = s.add("k₂".into(), Def::Circle { c: n2, axis: Axis::Z, r: 20.0 });
+        let s2 = s.add("T".into(), Def::Point { p: V3::new(110.0, 60.0, 40.0) });
+        let cone2 = s.add("Ω".into(), Def::SurfCone { dir: k2, apex: s2 });
+        s.add("l".into(), Def::SurfInter { a: cone1, b: cone2, method: InterMethod::Pencil, meds: 4, step: 0 });
+        // тор (ось ⊥ π₂) и конус, ось которого — в плоскости симметрии тора
+        let o = s.add("O".into(), Def::Point { p: V3::new(210.0, 45.0, 32.0) });
+        let tor = s.add("Θ".into(), Def::Torus { c: o, axis: Axis::Y, big: 24.0, small: 9.0 });
+        let m = s.add("M".into(), Def::Point { p: V3::new(232.0, 45.0, 0.0) });
+        let k3 = s.add("k₃".into(), Def::Circle { c: m, axis: Axis::Z, r: 16.0 });
+        let sp = s.add("P".into(), Def::Point { p: V3::new(232.0, 45.0, 75.0) });
+        let cone3 = s.add("Δ".into(), Def::SurfCone { dir: k3, apex: sp });
+        s.add("m".into(), Def::SurfInter { a: tor, b: cone3, method: InterMethod::Eccentric, meds: 3, step: 0 });
+        // пирамида и горизонтальная призма (проницание): рёбра пересекают грани
+        let a = s.add("A".into(), Def::Point { p: V3::new(310.0, 15.0, 0.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(375.0, 30.0, 0.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(335.0, 80.0, 0.0) });
+        let apex = s.add("E".into(), Def::Point { p: V3::new(340.0, 42.0, 75.0) });
+        let pyr = s.add("Π".into(), Def::Pyramid { base: vec![a, b, c], apex });
+        let d = s.add("D".into(), Def::Point { p: V3::new(290.0, 32.0, 14.0) });
+        let e = s.add("F".into(), Def::Point { p: V3::new(290.0, 58.0, 20.0) });
+        let f = s.add("H".into(), Def::Point { p: V3::new(290.0, 42.0, 40.0) });
+        let d1 = s.add("D₁".into(), Def::Point { p: V3::new(400.0, 32.0, 14.0) });
+        let pr = s.add("Ψ".into(), Def::Prism { base: vec![d, e, f], top: d1 });
+        s.add("n".into(), Def::SurfInter { a: pyr, b: pr, method: InterMethod::Edges, meds: 5, step: 0 });
+        for (id, col) in [(cone1, [70, 150, 220]), (cone2, [220, 140, 60]), (tor, [120, 180, 90]), (cone3, [70, 150, 220]), (pyr, [70, 150, 220]), (pr, [220, 140, 60])] {
+            if let Some(o) = s.get_mut(id) {
+                o.color = col;
+            }
+        }
+        s
+    }
+
     pub fn demo_loft() -> Scene {
         let mut s = Scene::default();
         // по сечениям: окружность, эллипс (дугами не задать — окружность через 3 точки), окружность
@@ -2237,7 +2331,15 @@ mod tests {
 
     #[test]
     fn demo_surfaces_valid() {
-        for s in [Scene::demo_surfaces(), Scene::demo_loft(), Scene::demo_sections(), Scene::demo_poly(), Scene::demo_mediators()] {
+        for s in [
+            Scene::demo_surfaces(),
+            Scene::demo_loft(),
+            Scene::demo_sections(),
+            Scene::demo_poly(),
+            Scene::demo_mediators(),
+            Scene::demo_mediators2(),
+            Scene::demo_mediators3(),
+        ] {
             let g = s.evaluate();
             for o in &s.objects {
                 assert!(

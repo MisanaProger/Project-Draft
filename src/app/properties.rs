@@ -190,7 +190,7 @@ impl DgApp {
                     ui.end_row();
                 }
                 Def::SurfInter { method, meds, step, .. } => {
-                    use crate::mediators::{describe_step, method_title, METHODS};
+                    use crate::mediators::{describe_monge, describe_step, method_title, METHODS};
                     use crate::scene::InterMethod;
                     ui.label("Построение");
                     let r = egui::ComboBox::from_id_salt("inter_method")
@@ -205,7 +205,7 @@ impl DgApp {
                         .on_hover_text("Способ посредников, которым строится линия пересечения");
                     underline(&r);
                     ui.end_row();
-                    match &inter {
+                    match inter.as_ref().map(|(r, na, nb)| (r.as_ref(), na, nb)) {
                         Some((Ok(bd), na, nb)) => {
                             if *method == InterMethod::Auto {
                                 ui.label("Выбран способ");
@@ -246,9 +246,10 @@ impl DgApp {
                                     na, nb, n
                                 )
                             } else {
-                                format!("Шаг {cur}. {}", describe_step(bd, cur - 1, na, nb))
+                                format!("Шаг {cur}. {}", describe_step(bd, cur - 1))
                             };
-                            inter_text = Some((text, bd.note.clone()));
+                            let note = [bd.note.clone(), bd.monge.as_ref().map(describe_monge)].into_iter().flatten().collect::<Vec<_>>();
+                            inter_text = Some((text, (!note.is_empty()).then(|| note.join("\n"))));
                         }
                         Some((Err(e), _, _)) => {
                             ui.label("Способ");

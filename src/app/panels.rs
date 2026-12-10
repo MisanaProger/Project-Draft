@@ -33,8 +33,14 @@ impl DgApp {
                 if ui.button("Пример: сечения и пересечения поверхностей").clicked() {
                     self.load_scene(Scene::demo_sections());
                 }
-                if ui.button("Пример: способы посредников (плоскости, сферы)").clicked() {
+                if ui.button("Пример: посредники — плоскости уровня, концентрические сферы").clicked() {
                     self.load_scene(Scene::demo_mediators());
+                }
+                if ui.button("Пример: посредники — проецирующая поверхность, теорема Монжа").clicked() {
+                    self.load_scene(Scene::demo_mediators2());
+                }
+                if ui.button("Пример: посредники — пучок плоскостей, эксцентрические сферы, рёбра").clicked() {
+                    self.load_scene(Scene::demo_mediators3());
                 }
                 if ui.button("Пример: многогранники и развёртки").clicked() {
                     self.load_scene(Scene::demo_poly());

@@ -734,7 +734,22 @@ fn mediators(
     let font = FontId::proportional(12.0);
     for o in scene.objects.iter().filter(|o| o.visible && !o.hide3d) {
         let crate::scene::Def::SurfInter { a, b, step, .. } = o.def else { continue };
-        let Some(Ok(bd)) = crate::mediators::for_object(scene, geo, o.id) else { continue };
+        let Some(r) = crate::mediators::for_object(scene, geo, o.id) else { continue };
+        let Ok(bd) = r.as_ref() else { continue };
+        let thin = Stroke::new(1.0, with_alpha(acc, 200));
+        for (p, q) in &bd.aux {
+            if let Some((qa, qb)) = cam.seg(*p, *q) {
+                shapes.push(Shape::line_segment([qa, qb], thin));
+            }
+        }
+        for (p, nm) in &bd.marks {
+            if let Some(q) = cam.point(*p) {
+                top.push(Shape::circle_filled(q, 3.0, acc));
+                if st.show_labels {
+                    top.push(text(q + Vec2::new(5.0, 4.0), Align2::LEFT_TOP, nm.clone(), font.clone(), acc));
+                }
+            }
+        }
         let oc = |id: Id| color(scene.get(id).map(|x| x.color).unwrap_or([0; 3]));
         let n = bd.steps.len();
         let cnt = if step == 0 || step > n { n } else { step };
@@ -746,7 +761,17 @@ fn mediators(
                 if st.show_labels
                     && let Some(at) = label_at
                 {
-                    top.push(text(at, Align2::LEFT_BOTTOM, bd.med_name(k), font.clone(), acc));
+                    top.push(text(at, Align2::LEFT_BOTTOM, s.name.clone(), font.clone(), acc));
+                }
+                for (p, q) in &s.aux {
+                    if let Some((qa, qb)) = cam.seg(*p, *q) {
+                        shapes.push(Shape::line_segment([qa, qb], Stroke::new(if cur { 1.5 } else { 0.9 }, with_alpha(acc, 210))));
+                    }
+                }
+                if let Some(c) = s.center
+                    && let Some(q) = cam.point(c)
+                {
+                    top.push(Shape::circle_stroke(q, 3.0, Stroke::new(1.3, acc)));
                 }
                 for (parts, col) in [(&s.sec_a, oc(a)), (&s.sec_b, oc(b))] {
                     for (pts, closed) in parts {
@@ -758,8 +783,12 @@ fn mediators(
                     }
                 }
             }
+            let outline = matches!(s.med, crate::mediators::Med::Outline(_));
             for p in &s.pts {
                 if let Some(q) = cam.point(*p) {
+                    if outline {
+                        top.push(Shape::circle_stroke(q, 5.0, Stroke::new(1.5, acc)));
+                    }
                     top.push(Shape::circle_filled(q, if s.key { 4.2 } else { 3.4 }, acc));
                     if st.show_labels {
                         top.push(text(q + Vec2::new(5.0, -4.0), Align2::LEFT_BOTTOM, num.to_string(), font.clone(), acc));
@@ -807,6 +836,7 @@ fn mediator(cam: &Cam, s: &crate::mediators::Step, cur: bool, acc: Color32, shap
             shapes.push(Shape::convex_polygon(sp, with_alpha(acc, if cur { 55 } else { 14 }), edge));
             Some(at)
         }
+        Med::Outline(_) => None,
         Med::Sphere(c, r) => {
             let mut at = None;
             for (nrm, w) in [(cam.f, 1.0), (V3::Z, 0.6)] {
