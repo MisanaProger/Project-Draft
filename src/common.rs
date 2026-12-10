@@ -45,6 +45,8 @@ pub struct Settings {
     pub dark: bool,
     /// Доля эпюра в рабочей области (остальное — 3D); 0 — 3D на всё поле, 1 — эпюр.
     pub split: f32,
+    /// Имя автора комментариев к шагам.
+    pub author: String,
 }
 
 impl Default for Settings {
@@ -67,6 +69,7 @@ impl Default for Settings {
             full_toolbar: false,
             dark: false,
             split: 0.5,
+            author: String::new(),
         }
     }
 }

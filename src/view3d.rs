@@ -652,6 +652,7 @@ impl View3D {
                 Geo::Invalid(_) | Geo::Flat(..) => {}
             }
         }
+        mediators(&cam, scene, geo, st, &text, &mut shapes, &mut top);
         painter.extend(shapes);
         painter.extend(top);
 
@@ -717,6 +718,143 @@ impl View3D {
 
 /// Прямоугольник дополнительной плоскости проекций в пределах рабочего объёма:
 /// вдоль новой оси и от базовой плоскости (новая ось) до наибольшей «высоты».
+/// Способ посредников: плоскости и сферы-посредники, их сечения обеих
+/// поверхностей и найденные точки линии пересечения. Все шаги сразу — посредники
+/// бледно; по шагам — текущий посредник целиком, от прежних только точки.
+fn mediators(
+    cam: &Cam,
+    scene: &Scene,
+    geo: &HashMap<Id, Geo>,
+    st: &Settings,
+    text: &dyn Fn(Pos2, Align2, String, FontId, Color32) -> Shape,
+    shapes: &mut Vec<Shape>,
+    top: &mut Vec<Shape>,
+) {
+    let acc = Color32::from_rgb(214, 120, 30);
+    let font = FontId::proportional(12.0);
+    for o in scene.objects.iter().filter(|o| o.visible && !o.hide3d) {
+        let crate::scene::Def::SurfInter { a, b, step, .. } = o.def else { continue };
+        let Some(r) = crate::mediators::for_object(scene, geo, o.id) else { continue };
+        let Ok(bd) = r.as_ref() else { continue };
+        let thin = Stroke::new(1.0, with_alpha(acc, 200));
+        for (p, q) in &bd.aux {
+            if let Some((qa, qb)) = cam.seg(*p, *q) {
+                shapes.push(Shape::line_segment([qa, qb], thin));
+            }
+        }
+        for (p, nm) in &bd.marks {
+            if let Some(q) = cam.point(*p) {
+                top.push(Shape::circle_filled(q, 3.0, acc));
+                if st.show_labels {
+                    top.push(text(q + Vec2::new(5.0, 4.0), Align2::LEFT_TOP, nm.clone(), font.clone(), acc));
+                }
+            }
+        }
+        let oc = |id: Id| color(scene.get(id).map(|x| x.color).unwrap_or([0; 3]));
+        let n = bd.steps.len();
+        let cnt = if step == 0 || step > n { n } else { step };
+        let mut num = 1;
+        for (k, s) in bd.steps.iter().take(cnt).enumerate() {
+            let cur = step != 0 && k + 1 == cnt;
+            if step == 0 || cur {
+                let label_at = mediator(cam, s, cur, acc, shapes);
+                if st.show_labels
+                    && let Some(at) = label_at
+                {
+                    top.push(text(at, Align2::LEFT_BOTTOM, s.name.clone(), font.clone(), acc));
+                }
+                for (p, q) in &s.aux {
+                    if let Some((qa, qb)) = cam.seg(*p, *q) {
+                        shapes.push(Shape::line_segment([qa, qb], Stroke::new(if cur { 1.5 } else { 0.9 }, with_alpha(acc, 210))));
+                    }
+                }
+                if let Some(c) = s.center
+                    && let Some(q) = cam.point(c)
+                {
+                    top.push(Shape::circle_stroke(q, 3.0, Stroke::new(1.3, acc)));
+                }
+                for (parts, col) in [(&s.sec_a, oc(a)), (&s.sec_b, oc(b))] {
+                    for (pts, closed) in parts {
+                        let mut q: Vec<Pos2> = pts.iter().filter_map(|p| cam.point(*p)).collect();
+                        if *closed && !q.is_empty() {
+                            q.push(q[0]);
+                        }
+                        shapes.push(Shape::line(q, Stroke::new(if cur { 2.0 } else { 1.0 }, with_alpha(col, if cur { 255 } else { 170 }))));
+                    }
+                }
+            }
+            let outline = matches!(s.med, crate::mediators::Med::Outline(_));
+            for p in &s.pts {
+                if let Some(q) = cam.point(*p) {
+                    if outline {
+                        top.push(Shape::circle_stroke(q, 5.0, Stroke::new(1.5, acc)));
+                    }
+                    top.push(Shape::circle_filled(q, if s.key { 4.2 } else { 3.4 }, acc));
+                    if st.show_labels {
+                        top.push(text(q + Vec2::new(5.0, -4.0), Align2::LEFT_BOTTOM, num.to_string(), font.clone(), acc));
+                    }
+                }
+                num += 1;
+            }
+        }
+        if let Some(c) = bd.center
+            && let Some(q) = cam.point(c)
+        {
+            top.push(Shape::circle_stroke(q, 3.6, Stroke::new(1.5, acc)));
+            if st.show_labels {
+                top.push(text(q + Vec2::new(-5.0, 4.0), Align2::RIGHT_TOP, "O".into(), font.clone(), acc));
+            }
+        }
+    }
+}
+
+/// Посредник в 3D: прямоугольник плоскости по габариту сечений или очерк и экватор
+/// сферы. Возвращает место подписи.
+fn mediator(cam: &Cam, s: &crate::mediators::Step, cur: bool, acc: Color32, shapes: &mut Vec<Shape>) -> Option<Pos2> {
+    use crate::mediators::Med;
+    let edge = Stroke::new(if cur { 1.6 } else { 0.8 }, with_alpha(acc, if cur { 230 } else { 110 }));
+    match s.med {
+        Med::Plane(pl) => {
+            let pts: Vec<V3> = s.sec_a.iter().chain(&s.sec_b).flat_map(|x| x.0.iter().copied()).chain(s.pts.iter().copied()).collect();
+            if pts.is_empty() {
+                return None;
+            }
+            let up = if pl.n.z.abs() < 0.9 { V3::Z } else { V3::X };
+            let u = (up - pl.n * up.dot(pl.n)).normalized();
+            let v = pl.n.cross(u);
+            let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for p in &pts {
+                let (x, y) = (p.dot(u), p.dot(v));
+                (u0, u1, v0, v1) = (u0.min(x), u1.max(x), v0.min(y), v1.max(y));
+            }
+            let pad = 6.0;
+            let base = pl.n * pl.d;
+            let corners = [(u0 - pad, v0 - pad), (u1 + pad, v0 - pad), (u1 + pad, v1 + pad), (u0 - pad, v1 + pad)]
+                .map(|(x, y)| base + u * x + v * y);
+            let sp = cam.poly(&corners)?;
+            let at = sp[2];
+            shapes.push(Shape::convex_polygon(sp, with_alpha(acc, if cur { 55 } else { 14 }), edge));
+            Some(at)
+        }
+        Med::Outline(_) => None,
+        Med::Sphere(c, r) => {
+            let mut at = None;
+            for (nrm, w) in [(cam.f, 1.0), (V3::Z, 0.6)] {
+                let mut q: Vec<Pos2> = crate::surfaces::circle(c, nrm, r, 96).iter().filter_map(|p| cam.point(*p)).collect();
+                if q.is_empty() {
+                    continue;
+                }
+                if at.is_none() {
+                    at = q.iter().copied().max_by(|a, b| (a.x - a.y).total_cmp(&(b.x - b.y)));
+                }
+                q.push(q[0]);
+                shapes.push(Shape::line(q, Stroke::new(edge.width * w, edge.color)));
+            }
+            at
+        }
+    }
+}
+
 fn aux_rect(ag: &AuxGeo, bx: &Aabb) -> Vec<V3> {
     let f = ag.frame;
     let (mut s0, mut s1) = (f64::INFINITY, f64::NEG_INFINITY);

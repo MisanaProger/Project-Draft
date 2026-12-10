@@ -668,7 +668,7 @@ impl View2D {
                     for other in scene.objects.iter().filter(|x| x.visible) {
                         let on = match other.def {
                             Def::SurfSection { surf, .. } | Def::PointLS { surf, .. } | Def::PointSurf { surf, .. } => surf == solid,
-                            Def::SurfInter { a, b } => a == solid || b == solid,
+                            Def::SurfInter { a, b, .. } => a == solid || b == solid,
                             _ => false,
                         };
                         if !on {
@@ -973,7 +973,170 @@ impl View2D {
                     }
                 }
             };
-            let greek = ["Γ", "Δ", "Θ", "Ξ", "Π", "Ψ", "Ω"];
+            let obj_color = |id: Id| color(scene.get(id).map(|x| x.color).unwrap_or([0; 3]));
+            // способ посредников: посредники, их сечения обеих поверхностей, общие точки;
+            // `upto` — сколько шагов показать (0 — все), последний показанный выделяется
+            let draw_build = |shapes: &mut Vec<Shape>,
+                              top: &mut Vec<Shape>,
+                              labels: &mut Vec<Lbl>,
+                              bd: &crate::mediators::Build,
+                              ca: Color32,
+                              cb: Color32,
+                              upto: usize| {
+                use crate::mediators::Med;
+                let cnt = if upto == 0 { bd.steps.len() } else { upto.min(bd.steps.len()) };
+                // построение шага — только в своём поле (сферы — где плоскость осей ему параллельна)
+                let in_field = |f: Option<V3>, pr: Proj| f.is_none_or(|n| crate::scene::Frame::main(pr).n.cross(n).len() < 1e-6);
+                let seg = |shapes: &mut Vec<Shape>, pr: Proj, (p, q): (V3, V3), st: Stroke| {
+                    shapes.push(tagged(Ln::Construct, vec![m.map(pr, p), m.map(pr, q)], st));
+                };
+                let thin = Stroke::new(0.9, with_alpha(acc, 200));
+                for pr in projs {
+                    for sg in &bd.aux {
+                        seg(shapes, *pr, *sg, thin);
+                    }
+                    for (p, name) in &bd.marks {
+                        let q = m.map(*pr, *p);
+                        top.push(Shape::circle_filled(q, 2.6, acc));
+                        if st.show_labels {
+                            labels.push(Lbl::at(q, Vec2::new(1.0, 1.0), sub(name, pr.index()), font.clone(), acc));
+                        }
+                    }
+                }
+                // теорема Монжа: общая вписанная сфера, плоские кривые — отрезками
+                if let Some(mg) = &bd.monge {
+                    for pr in projs.iter().filter(|pr| in_field(Some(mg.field), **pr)) {
+                        let f = crate::scene::Frame::main(*pr);
+                        let mut q: Vec<Pos2> = crate::surfaces::circle(mg.c, f.n, mg.r, 96).iter().map(|p| m.map(*pr, *p)).collect();
+                        q.push(q[0]);
+                        shapes.extend(Shape::dashed_line(&q, Stroke::new(1.0, acc), 5.0, 3.0));
+                        for sg in &mg.segs {
+                            seg(shapes, *pr, *sg, Stroke::new(2.2, with_alpha(acc, 230)));
+                        }
+                    }
+                }
+                let mut num = 1;
+                for (k, s) in bd.steps.iter().take(cnt).enumerate() {
+                    let cur = upto != 0 && k + 1 == cnt;
+                    // по шагам: от прежних посредников остаются только найденные точки
+                    let full = upto == 0 || cur;
+                    let outline = matches!(s.med, Med::Outline(_));
+                    let w = if cur || outline { 1.6 } else { 0.8 };
+                    let mst = Stroke::new(if cur { 1.6 } else { 1.0 }, with_alpha(acc, if cur { 255 } else { 190 }));
+                    if full {
+                        // сфера-посредник своей окружностью — во всех полях; остальное — в своём
+                        let plane = matches!(s.med, Med::Plane(_)) && s.field.is_none();
+                        for pr in projs.iter().filter(|pr| plane || in_field(s.field, **pr)) {
+                            for (parts, col) in [(&s.sec_a, ca), (&s.sec_b, cb)] {
+                                for (pts, closed) in parts {
+                                    let mut q: Vec<Pos2> = pts.iter().map(|p| m.map(*pr, *p)).collect();
+                                    if *closed && !q.is_empty() {
+                                        q.push(q[0]);
+                                    }
+                                    shapes.push(tagged(Ln::Construct, q, Stroke::new(w, with_alpha(col, 220))));
+                                }
+                            }
+                            for sg in &s.aux {
+                                seg(shapes, *pr, *sg, mst);
+                            }
+                        }
+                    }
+                    match s.med {
+                        _ if !full => {}
+                        Med::Outline(_) => {}
+                        // след плоскости в полях, где она проецирующая, — по габариту сечений
+                        Med::Plane(pl) => {
+                            let pts: Vec<V3> = s
+                                .sec_a
+                                .iter()
+                                .chain(&s.sec_b)
+                                .flat_map(|x| x.0.iter().copied())
+                                .chain(s.pts.iter().copied())
+                                .collect();
+                            for pr in projs {
+                                let f = crate::scene::Frame::main(*pr);
+                                if pl.n.dot(f.n).abs() > 1e-9 || pts.is_empty() {
+                                    continue;
+                                }
+                                let dir = pl.n.cross(f.n).normalized();
+                                let (t0, t1) = pts
+                                    .iter()
+                                    .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.dot(dir)), h.max(p.dot(dir))));
+                                let base = pl.n * pl.d;
+                                let (qa, qb) = (m.map(*pr, base + dir * (t0 - 8.0)), m.map(*pr, base + dir * (t1 + 8.0)));
+                                shapes.push(Shape::line_segment([qa, qb], mst));
+                                if st.show_labels {
+                                    // у левого конца горизонтального следа, у верхнего — вертикального
+                                    let d = qb - qa;
+                                    let (end, dir) = if d.x.abs() >= d.y.abs() {
+                                        (if qa.x < qb.x { qa } else { qb }, Vec2::new(-1.0, 0.0))
+                                    } else {
+                                        (if qa.y < qb.y { qa } else { qb }, Vec2::new(0.0, -1.0))
+                                    };
+                                    labels.push(Lbl::at(end, dir, sub(&s.name, pr.index()), font.clone(), acc));
+                                }
+                            }
+                        }
+                        // сфера — окружность (в поле, где плоскость осей ему параллельна)
+                        Med::Sphere(c, r) => {
+                            for pr in projs.iter().filter(|pr| in_field(s.field, **pr)) {
+                                let f = crate::scene::Frame::main(*pr);
+                                let mut q: Vec<Pos2> =
+                                    crate::surfaces::circle(c, f.n, r, 96).iter().map(|p| m.map(*pr, *p)).collect();
+                                let Some(at) = q.iter().copied().max_by(|a, b| (a.x - a.y).total_cmp(&(b.x - b.y))) else { continue };
+                                q.push(q[0]);
+                                shapes.push(tagged(Ln::Construct, q, mst));
+                                if st.show_labels && (cur || cnt <= 4 || k + 1 == cnt) {
+                                    labels.push(Lbl::at(at, Vec2::new(1.0, -1.0), sub(&s.name, pr.index()), font.clone(), acc));
+                                }
+                                // свой центр у эксцентрической сферы
+                                if let Some(oc) = s.center {
+                                    let q = m.map(*pr, oc);
+                                    top.push(Shape::circle_stroke(q, 2.8, Stroke::new(1.3, acc)));
+                                    if st.show_labels && (cur || upto == 0) {
+                                        let nm = format!("O{}", &s.name[s.name.char_indices().nth(1).map(|x| x.0).unwrap_or(0)..]);
+                                        labels.push(Lbl::at(q, Vec2::new(-1.0, 1.0), sub(&nm, pr.index()), font.clone(), acc));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for p in &s.pts {
+                        for pr in projs {
+                            let q = m.map(*pr, *p);
+                            if outline {
+                                // точка на очерке — кружок с точкой
+                                top.push(Shape::circle_stroke(q, 4.4, Stroke::new(1.4, acc)));
+                                top.push(Shape::circle_filled(q, 2.0, acc));
+                            } else {
+                                top.push(Shape::circle_filled(q, if s.key { 3.4 } else { 2.8 }, acc));
+                            }
+                            if st.show_labels {
+                                labels.push(Lbl::at(q, Vec2::new(1.0, -1.0), sub(&num.to_string(), pr.index()), font.clone(), acc));
+                            }
+                        }
+                        num += 1;
+                    }
+                }
+                if let Some(c) = bd.center {
+                    for pr in projs {
+                        let q = m.map(*pr, c);
+                        top.push(Shape::circle_stroke(q, 3.2, Stroke::new(1.4, acc)));
+                        if st.show_labels {
+                            labels.push(Lbl::at(q, Vec2::new(-1.0, 1.0), sub("O", pr.index()), font.clone(), acc));
+                        }
+                    }
+                }
+            };
+            // линии пересечения с выбранным способом — построение показывается всегда
+            for o in scene.objects.iter().filter(|o| o.visible) {
+                if let Def::SurfInter { a, b, step, .. } = o.def
+                    && let Some(r) = crate::mediators::for_object(scene, geo, o.id)
+                    && let Ok(bd) = r.as_ref()
+                {
+                    draw_build(&mut shapes, &mut top, &mut labels, bd, obj_color(a), obj_color(b), step);
+                }
+            }
             for o in scene.objects.iter().filter(|o| o.visible && selected.contains(&o.id)) {
                 match o.def {
                     // прямая ∩ поверхность: вспомогательная проецирующая плоскость через прямую,
@@ -1005,38 +1168,12 @@ impl View2D {
                         draw_parts(&mut shapes, &parts, aux_st);
                         level_trace(&mut shapes, &mut labels, &[&parts], p.z, "Σ");
                     }
-                    // поверхность ∩ поверхность: способ вспомогательных секущих плоскостей уровня
-                    Def::SurfInter { a, b } => {
-                        let (Some(ta), Some(tb), Some(Geo::Curves(curve))) = (tris(a), tris(b), geo.get(&o.id)) else {
-                            continue;
-                        };
-                        let zs: Vec<f64> = curve.iter().flat_map(|c| c.0.iter().map(|p| p.z)).collect();
-                        let (z0, z1) = zs.iter().fold((f64::MAX, f64::MIN), |(l, h), z| (l.min(*z), h.max(*z)));
-                        if z1 - z0 < 1e-6 {
-                            continue;
-                        }
-                        let k = 5;
-                        for i in 0..k {
-                            let h = z0 + (z1 - z0) * (i as f64 + 0.5) / k as f64;
-                            let pl = crate::geom::Plane3 { n: V3::Z, d: h };
-                            let (sa, sb) = (slice(&ta, pl), slice(&tb, pl));
-                            draw_parts(&mut shapes, &sa, Stroke::new(0.8, with_alpha(color(scene.get(a).map(|x| x.color).unwrap_or([0; 3])), 200)));
-                            draw_parts(&mut shapes, &sb, Stroke::new(0.8, with_alpha(color(scene.get(b).map(|x| x.color).unwrap_or([0; 3])), 200)));
-                            level_trace(&mut shapes, &mut labels, &[&sa, &sb], h, greek[i % greek.len()]);
-                            // точки линии пересечения на этом уровне
-                            for (pts, closed) in curve {
-                                let n = pts.len();
-                                let cnt = if *closed { n } else { n.saturating_sub(1) };
-                                for j in 0..cnt {
-                                    let (p, q) = (pts[j], pts[(j + 1) % n]);
-                                    if (p.z - h) * (q.z - h) < 0.0 {
-                                        let x = p + (q - p) * ((h - p.z) / (q.z - p.z));
-                                        for pr in projs {
-                                            top.push(Shape::circle_filled(m.map(*pr, x), 2.8, acc));
-                                        }
-                                    }
-                                }
-                            }
+                    // поверхность ∩ поверхность без выбранного способа: подсказка —
+                    // горизонтальные плоскости-посредники
+                    Def::SurfInter { a, b, method: crate::scene::InterMethod::None, meds, .. } => {
+                        let hint = crate::scene::InterMethod::Planes(crate::scene::Axis::Z);
+                        if let Ok(bd) = crate::mediators::build(scene, geo, o.id, a, b, hint, meds).as_ref() {
+                            draw_build(&mut shapes, &mut top, &mut labels, bd, obj_color(a), obj_color(b), 0);
                         }
                     }
                     _ => {}

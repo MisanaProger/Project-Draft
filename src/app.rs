@@ -22,6 +22,7 @@ mod actions;
 mod dialog;
 mod form;
 mod learning;
+mod link;
 mod panels;
 mod picking;
 mod properties;
@@ -104,6 +105,9 @@ pub struct DgApp {
     task_import: Option<(String, Option<(bool, String)>)>,
     #[serde(skip)]
     task_author: Option<learning::Author>,
+    /// Набираемый комментарий к шагу пошагового просмотра.
+    #[serde(skip)]
+    comment_draft: String,
 }
 
 /// Пошаговый просмотр: сколько шагов (видимых объектов в порядке построения) показано.
@@ -171,6 +175,7 @@ impl Default for DgApp {
             custom_tasks: Vec::new(),
             task_import: None,
             task_author: None,
+            comment_draft: String::new(),
             plane_menu: None,
         }
     }
@@ -402,6 +407,7 @@ impl eframe::App for DgApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_external(&ctx);
         if let Some((kind, name, text)) = take_opened() {
             match kind.as_str() {
                 "tasks" => self.task_import = Some((text, None)),
