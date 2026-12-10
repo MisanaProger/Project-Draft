@@ -406,6 +406,13 @@ impl eframe::App for DgApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame_ui(ui);
+    }
+}
+
+impl DgApp {
+    /// Один кадр приложения (без `eframe::Frame` — так его можно вызвать в тесте).
+    fn frame_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.poll_external(&ctx);
         if let Some((kind, name, text)) = take_opened() {

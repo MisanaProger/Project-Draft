@@ -893,7 +893,8 @@ impl Scene {
     }
 
     pub fn suggest_name(&self, k: Kind) -> String {
-        let taken = |n: &str| self.objects.iter().any(|o| o.name == n);
+        let names: std::collections::HashSet<&str> = self.objects.iter().map(|o| o.name.as_str()).collect();
+        let taken = |n: &str| names.contains(n);
         let candidates: Vec<String> = match k {
             Kind::Point => ('A'..='Z')
                 .filter(|c| *c != 'O')

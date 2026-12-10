@@ -912,3 +912,77 @@ fn dir_pts_via_clicks() {
         }
     }
 }
+
+/// Большая сцена для замера скорости кадра: `n` точек, отрезки между соседними,
+/// плоскости по тройкам и пара демо-поверхностей.
+pub(crate) fn big_scene(n: usize) -> Scene {
+    let mut s = Scene::demo_surfaces();
+    let mut prev: Option<Id> = None;
+    let mut pts = Vec::new();
+    for i in 0..n {
+        let t = i as f64 * 0.37;
+        let p = V3::new(10.0 + (i % 40) as f64 * 3.0, 10.0 + 30.0 * (t.sin() + 1.0), 10.0 + 25.0 * (t.cos() + 1.0));
+        let id = s.add(String::new(), Def::Point { p });
+        if let Some(q) = prev {
+            s.add(String::new(), Def::Segment { a: q, b: id });
+        }
+        prev = Some(id);
+        pts.push(id);
+    }
+    for w in pts.chunks(30) {
+        if w.len() >= 3 {
+            s.add(String::new(), Def::Plane3P { a: w[0], b: w[1], c: w[2] });
+        }
+    }
+    s
+}
+
+/// Замер: `cargo test --release bench_frame -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_frame() {
+    let ns: Vec<usize> = std::env::var("BENCH_N").ok().map_or(vec![100, 300, 600], |v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+    for n in ns {
+        let mut app = DgApp { scene: big_scene(n), ..Default::default() };
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))),
+            ..Default::default()
+        };
+        let run = |app: &mut DgApp| {
+            let out = ctx.run_ui(input(), |ui| app.frame_ui(ui));
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+        };
+        run(&mut app);
+        let t = std::time::Instant::now();
+        let k = std::env::var("BENCH_K").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        for _ in 0..k {
+            run(&mut app);
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        // «перетаскивание»: точка сдвигается каждый кадр — кэши не помогают
+        let p0 = app.scene.objects.iter().rev().find(|o| matches!(o.def, Def::Point { .. })).unwrap().id;
+        let t = std::time::Instant::now();
+        app.view2d.drag_point = Some((p0, Proj::H));
+        for i in 0..k {
+            if let Some(Object { def: Def::Point { p }, .. }) = app.scene.get_mut(p0) {
+                p.x += if i % 2 == 0 { 0.7 } else { -0.7 };
+            }
+            run(&mut app);
+        }
+        let drag = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        app.view2d.drag_point = None;
+        let t = std::time::Instant::now();
+        for _ in 0..k {
+            app.view2d.offset.x += 3.0;
+            run(&mut app);
+        }
+        let pan = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        let t = std::time::Instant::now();
+        for _ in 0..k {
+            let _ = app.scene.evaluate();
+        }
+        let ev = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        println!("n={n:4}  objects={:5}  idle={ms:8.2} ms  drag={drag:8.2} ms  pan={pan:8.2} ms  evaluate={ev:7.2} ms", app.scene.objects.len());
+    }
+}

@@ -21,7 +21,7 @@ pub struct View2D {
     /// Пикселей на единицу длины.
     pub scale: f32,
     #[serde(skip)]
-    drag_point: Option<(Id, Proj)>,
+    pub(crate) drag_point: Option<(Id, Proj)>,
     /// Перетаскиваемая ось доп. плоскости.
     #[serde(skip)]
     drag_axis: Option<Id>,
@@ -36,6 +36,10 @@ pub struct View2D {
     last_p3: Option<bool>,
     #[serde(skip)]
     last_sheet: Option<bool>,
+    /// Раскладка подписей прошлого кадра: если подписи и линии те же, она не
+    /// пересчитывается (наведение мыши, перерисовка без изменений).
+    #[serde(skip)]
+    label_cache: Option<LabelCache>,
 }
 
 impl Default for View2D {
@@ -50,6 +54,7 @@ impl Default for View2D {
             needs_fit: true,
             last_p3: None,
             last_sheet: None,
+            label_cache: None,
         }
     }
 }
@@ -1309,7 +1314,7 @@ impl View2D {
         }
 
         // препятствия для подписей — всё нарисованное
-        let obstacles = Obstacles::new(shapes[grid_n..].iter().chain(top.iter()), rect);
+        let mut obstacles = Obstacles::new(shapes[grid_n..].iter().chain(top.iter()), rect);
         // подсветка проекций на выбранные плоскости (меню замены плоскостей) — под чертежом
         for (hp, strong) in &overlay.hl_planes {
             if matches!(hp, HlPlane::Main(Proj::W)) && !st.show_p3 {
@@ -1403,15 +1408,29 @@ impl View2D {
 
         // --- подписи проекций точек (совпавшие — одной подписью)
         let mut groups: Vec<(Pos2, Vec<String>, Color32)> = Vec::new();
+        // группы по клеткам 2×2 пикселя: соседи ищутся в 3×3 клетках, а не перебором
+        let mut gcell: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        let key = |q: Pos2| ((q.x / 2.0).floor() as i32, (q.y / 2.0).floor() as i32);
         for (q, t, c) in point_labels {
-            match groups.iter_mut().find(|g| (g.0 - q).length() < 1.5) {
+            let k = key(q);
+            let found = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dy| (k.0 + dx, k.1 + dy)))
+                .filter_map(|kk| gcell.get(&kk))
+                .flatten()
+                .copied()
+                .filter(|&gi| (groups[gi].0 - q).length() < 1.5)
+                .min();
+            match found.map(|gi| &mut groups[gi]) {
                 Some(g) => {
                     if !g.1.contains(&t) {
                         g.1.push(t);
                         g.2 = axis_color();
                     }
                 }
-                None => groups.push((q, vec![t], c)),
+                None => {
+                    gcell.entry(k).or_default().push(groups.len());
+                    groups.push((q, vec![t], c));
+                }
             }
         }
         // порядок размещения: оси, точки, линии и прочее
@@ -1420,7 +1439,7 @@ impl View2D {
             all.push(Lbl::at(q, Vec2::new(1.0, -1.0), names.join(" ≡ "), font.clone(), c));
         }
         all.extend(labels);
-        let mut placed = place_labels(&painter, all, &obstacles, cap.as_mut().map(|c| &mut c.texts), &style);
+        let mut placed = place_labels(&painter, all, &mut obstacles, cap.as_mut().map(|c| &mut c.texts), &style, (m.o, self.busy()), &mut self.label_cache);
         if cap.is_some() {
             self.captured = cap;
         }
@@ -1466,7 +1485,7 @@ impl View2D {
             out.note_rects.push((n.cid, r));
         }
 
-        let linear: Vec<Id> = scene
+        let linear: std::collections::HashSet<Id> = scene
             .objects
             .iter()
             .filter(|o| o.def.kind() == crate::scene::Kind::Linear)
@@ -1766,7 +1785,15 @@ struct Obstacles {
     segs: Vec<(Pos2, Pos2)>,
     dots: Vec<(Pos2, f32)>,
     cell: f32,
-    grid: HashMap<(i32, i32), Vec<usize>>,
+    /// Номера отрезков и точек, задевающих клетку сетки.
+    grid: HashMap<(i32, i32), (Vec<u32>, Vec<u32>)>,
+    /// Точки большого радиуса (не разложены по сетке) — проверяются все.
+    big_dots: Vec<u32>,
+    /// Метки «уже посчитан» для отрезков: номер запроса, в котором отрезок встречен.
+    mark: std::cell::RefCell<(u32, Vec<u32>)>,
+    view: Rect,
+    /// Сетка построена (`build`).
+    built: bool,
 }
 
 impl Obstacles {
@@ -1787,64 +1814,332 @@ impl Obstacles {
         }
     }
 
+    fn cells(&self, r: Rect) -> (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>) {
+        let c = self.cell;
+        (
+            (r.left() / c).floor() as i32..=(r.right() / c).floor() as i32,
+            (r.top() / c).floor() as i32..=(r.bottom() / c).floor() as i32,
+        )
+    }
+
     fn new<'a>(shapes: impl Iterator<Item = &'a Shape>, view: Rect) -> Self {
         let mut segs = Vec::new();
         let mut dots = Vec::new();
         for sh in shapes {
             Self::gather(sh, &mut segs, &mut dots);
         }
-        let cell = 40.0;
-        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-        for (i, (a, b)) in segs.iter().enumerate() {
-            let Some((a, b)) = clip_to_rect(*a, *b, view.expand(20.0)) else { continue };
-            let (x0, x1) = ((a.x.min(b.x) / cell).floor() as i32, (a.x.max(b.x) / cell).floor() as i32);
-            let (y0, y1) = ((a.y.min(b.y) / cell).floor() as i32, (a.y.max(b.y) / cell).floor() as i32);
-            if (x1 - x0 + 1) * (y1 - y0 + 1) > 4000 {
+        Self { cell: 40.0, grid: HashMap::new(), big_dots: Vec::new(), mark: Default::default(), segs, dots, view, built: false }
+    }
+
+    /// Отпечаток препятствий относительно точки `o` (для кэша раскладки подписей:
+    /// при сдвиге вида он не меняется).
+    fn fingerprint(&self, o: Pos2, h: &mut impl std::hash::Hasher) {
+        for (a, b) in &self.segs {
+            for v in [a.x - o.x, a.y - o.y, b.x - o.x, b.y - o.y] {
+                h.write_u32(q(v));
+            }
+        }
+        for (p, r) in &self.dots {
+            for v in [p.x - o.x, p.y - o.y, *r] {
+                h.write_u32(q(v));
+            }
+        }
+    }
+
+    /// Разложить препятствия по сетке (нужно только при пересчёте раскладки).
+    fn build(&mut self) {
+        if self.built {
+            return;
+        }
+        self.built = true;
+        let area = self.view.expand(20.0);
+        let mut grid: HashMap<(i32, i32), (Vec<u32>, Vec<u32>)> = HashMap::new();
+        for (i, (a, b)) in self.segs.iter().enumerate() {
+            let Some((a, b)) = clip_to_rect(*a, *b, area) else { continue };
+            let (xs, ys) = self.cells(Rect::from_two_pos(a, b));
+            if xs.clone().count() * ys.clone().count() > 4000 {
                 continue;
             }
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    grid.entry((x, y)).or_default().push(i);
+            for x in xs {
+                for y in ys.clone() {
+                    grid.entry((x, y)).or_default().0.push(i as u32);
                 }
             }
         }
-        Self { segs, dots, cell, grid }
+        for (i, (p, rad)) in self.dots.iter().enumerate() {
+            let r = Rect::from_center_size(*p, Vec2::splat(2.0 * rad));
+            if !r.intersects(area) {
+                continue;
+            }
+            let (xs, ys) = self.cells(r);
+            if xs.clone().count() * ys.clone().count() > 16 {
+                self.big_dots.push(i as u32);
+                continue;
+            }
+            for x in xs {
+                for y in ys.clone() {
+                    grid.entry((x, y)).or_default().1.push(i as u32);
+                }
+            }
+        }
+        self.grid = grid;
+        self.mark.borrow_mut().1 = vec![0; self.segs.len().max(self.dots.len())];
     }
 
-    /// Сколько линий и точек задевает прямоугольник.
-    fn hits(&self, r: Rect) -> usize {
-        let c = self.cell;
-        let mut seen: Vec<usize> = Vec::new();
-        for x in (r.left() / c).floor() as i32..=(r.right() / c).floor() as i32 {
-            for y in (r.top() / c).floor() as i32..=(r.bottom() / c).floor() as i32 {
-                if let Some(v) = self.grid.get(&(x, y)) {
-                    for &i in v {
-                        if !seen.contains(&i) && clip_to_rect(self.segs[i].0, self.segs[i].1, r).is_some() {
-                            seen.push(i);
+    /// Сколько линий и точек (точка — за три) задевает прямоугольник. Считает не
+    /// дальше `limit`: как только счёт превысил его, возвращает `limit + 1`.
+    fn hits_upto(&self, r: Rect, limit: usize) -> usize {
+        debug_assert!(self.built);
+        let mut mark = self.mark.borrow_mut();
+        let (stamp, seen) = &mut *mark;
+        *stamp = stamp.wrapping_add(1);
+        if *stamp == 0 {
+            seen.iter_mut().for_each(|m| *m = 0);
+            *stamp = 1;
+        }
+        let st = *stamp;
+        let mut n = 0;
+        let (xs, ys) = self.cells(r);
+        let clamp = |h: (i32, i32)| (h.0.clamp(*xs.start(), *xs.end()), h.1.clamp(*ys.start(), *ys.end()));
+        for x in xs.clone() {
+            for y in ys.clone() {
+                let Some((sv, dv)) = self.grid.get(&(x, y)) else { continue };
+                for &i in sv {
+                    let i = i as usize;
+                    if seen[i] == st {
+                        continue;
+                    }
+                    seen[i] = st;
+                    let (a, b) = self.segs[i];
+                    if a.x.max(b.x) < r.left() || a.x.min(b.x) > r.right() || a.y.max(b.y) < r.top() || a.y.min(b.y) > r.bottom() {
+                        continue;
+                    }
+                    if clip_to_rect(a, b, r).is_some() {
+                        n += 1;
+                        if n > limit {
+                            return n;
+                        }
+                    }
+                }
+                for &i in dv {
+                    let (p, rad) = self.dots[i as usize];
+                    // точка в нескольких клетках: считаем только в клетке её центра
+                    // (или в первой клетке запроса, если центр вне его)
+                    let home = ((p.x / self.cell).floor() as i32, (p.y / self.cell).floor() as i32);
+                    if clamp(home) != (x, y) {
+                        continue;
+                    }
+                    if r.expand(rad).contains(p) {
+                        n += 3;
+                        if n > limit {
+                            return n;
                         }
                     }
                 }
             }
         }
-        let dots = self.dots.iter().filter(|(p, rad)| r.expand(*rad).contains(*p)).count();
-        seen.len() + 3 * dots
+        for &i in &self.big_dots {
+            let (p, rad) = self.dots[i as usize];
+            if r.expand(rad).contains(p) {
+                n += 3;
+            }
+        }
+        n
     }
+}
+
+/// Размещённые подписи, разложенные по клеткам сетки (для быстрой проверки перекрытий).
+#[derive(Default)]
+struct Placed {
+    rects: Vec<Rect>,
+    grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Метки «уже проверена» (номер запроса) — без повторов из соседних клеток.
+    seen: Vec<u32>,
+    stamp: u32,
+}
+
+impl Placed {
+    const CELL: f32 = 64.0;
+    fn cells(r: Rect) -> impl Iterator<Item = (i32, i32)> {
+        let c = Self::CELL;
+        let (x0, x1) = ((r.left() / c).floor() as i32, (r.right() / c).floor() as i32);
+        let (y0, y1) = ((r.top() / c).floor() as i32, (r.bottom() / c).floor() as i32);
+        (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
+    }
+    fn push(&mut self, r: Rect) {
+        let i = self.rects.len() as u32;
+        self.rects.push(r);
+        if Self::cells(r).nth(256).is_some() {
+            return; // огромная подпись — не раскладываем (на практике не бывает)
+        }
+        for k in Self::cells(r) {
+            self.grid.entry(k).or_default().push(i);
+        }
+    }
+    /// Сколько размещённых подписей перекрывает `r` (считает не дальше `limit`:
+    /// при превышении возвращает `limit + 1`).
+    fn overlaps_upto(&mut self, r: Rect, limit: usize) -> usize {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.seen.iter_mut().for_each(|m| *m = 0);
+            self.stamp = 1;
+        }
+        self.seen.resize(self.rects.len(), 0);
+        let mut n = 0;
+        for k in Self::cells(r) {
+            let Some(v) = self.grid.get(&k) else { continue };
+            for &i in v {
+                let i = i as usize;
+                if self.seen[i] == self.stamp {
+                    continue;
+                }
+                self.seen[i] = self.stamp;
+                if self.rects[i].intersects(r) {
+                    n += 1;
+                    if n > limit {
+                        return n;
+                    }
+                }
+            }
+        }
+        n
+    }
+}
+
+/// Координата для отпечатка: с точностью 1/64 пикселя (сдвиг вида на дробное
+/// число пикселей не должен менять отпечаток из-за округлений).
+fn q(v: f32) -> u32 {
+    (v * 64.0).round() as i32 as u32
+}
+
+/// Раскладка подписей прошлого кадра.
+#[derive(Clone, Debug)]
+struct LabelCache {
+    /// Отпечаток всех подписей и препятствий (относительно начала координат эпюра).
+    key: u64,
+    /// Раскладка полная (не быстрая, сделанная при перетаскивании).
+    full: bool,
+    /// Для каждой подписи: её отпечаток, место относительно начала координат и
+    /// нужна ли подложка (`None` — подпись не размещена).
+    items: Vec<(u64, Option<(Rect, bool)>)>,
 }
 
 /// Разместить подписи по очереди: каждая — в ближайшем к якорю месте, где она не
 /// перекрывает уже размещённые подписи и задевает меньше всего линий. Возвращает
 /// занятые прямоугольники (для подписей ограничений).
+///
+/// Раскладка дорогая, поэтому она запоминается в `cache` (относительно начала
+/// координат `view.0`): если подписи и линии те же — при наведении мыши, сдвиге
+/// вида, — она не пересчитывается. При перетаскивании (`view.1`) на месте остаются
+/// подписи, которые не изменились, а заново размещаются только сдвинутые; полная
+/// раскладка — когда перетаскивание закончено.
 fn place_labels(
     painter: &egui::Painter,
     labels: Vec<Lbl>,
-    obst: &Obstacles,
+    obst: &mut Obstacles,
     mut out: Option<&mut Vec<CapText>>,
     style: &Style,
+    (o, dragging): (Pos2, bool),
+    cache: &mut Option<LabelCache>,
 ) -> Vec<Rect> {
-    let mut placed: Vec<Rect> = Vec::new();
+    use std::hash::{Hash, Hasher};
     let bg = if style.sheet { with_alpha(Color32::WHITE, 215) } else { with_alpha(bg_color(), 215) };
     // на листе — чертёжный шрифт: 5 мм для осей, 3,5 мм для остального
     let cap_h = |l: &Lbl| if l.font.size >= 15.5 { 5.0 } else { 3.5 } * style.mm;
+    let galleys: Vec<_> = labels.iter().map(|l| painter.layout_no_wrap(l.text.clone(), l.font.clone(), l.color)).collect();
+    let sizes: Vec<Vec2> = labels
+        .iter()
+        .zip(&galleys)
+        .map(|(l, g)| {
+            if style.sheet {
+                let h = cap_h(l);
+                Vec2::new(crate::gostfont::width(&l.text, h) + h * 0.6, h * 1.8)
+            } else {
+                g.size() + Vec2::new(4.0, 0.0)
+            }
+        })
+        .collect();
+    let lkeys: Vec<u64> = labels
+        .iter()
+        .zip(&sizes)
+        .map(|(l, sz)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let al = l.along.unwrap_or(Vec2::splat(9.0));
+            for v in [l.anchor.x - o.x, l.anchor.y - o.y, l.pref.x, l.pref.y, al.x, al.y, sz.x, sz.y] {
+                h.write_u32(q(v));
+            }
+            l.text.hash(&mut h);
+            h.finish()
+        })
+        .collect();
+    let key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        h.write_u8(style.sheet as u8);
+        h.write_u32(style.mm.to_bits());
+        lkeys.hash(&mut h);
+        obst.fingerprint(o, &mut h);
+        h.finish()
+    };
+    let off = o.to_vec2();
+    let items: Vec<(u64, Option<(Rect, bool)>)> = match cache.take() {
+        Some(c) if c.key == key && (c.full || dragging) => c.items,
+        prev => {
+            // препятствия раскладываются по сетке только при пересчёте
+            obst.build();
+            // при перетаскивании — места неизменившихся подписей из прошлого кадра
+            let keep: Option<HashMap<u64, Vec<Option<(Rect, bool)>>>> = prev.filter(|_| dragging).map(|c| {
+                let mut m: HashMap<u64, Vec<_>> = HashMap::new();
+                for (k, r) in c.items.into_iter().rev() {
+                    m.entry(k).or_default().push(r.map(|(r, b)| (r.translate(off), b)));
+                }
+                m
+            });
+            let laid = layout_labels(&labels, &sizes, obst, style, keep, &lkeys);
+            lkeys.iter().copied().zip(laid.into_iter().map(|x| x.map(|(r, b)| (r.translate(-off), b)))).collect()
+        }
+    };
+    let mut rects = Vec::new();
+    for ((l, galley), (_, slot)) in labels.iter().zip(galleys).zip(&items) {
+        let Some((r, under)) = *slot else { continue };
+        let r = r.translate(off);
+        // подложка — только если подпись всё же пересекает линию: на заливке
+        // плоскости или фоне лишняя плашка заметна (особенно в тёмной теме)
+        if under {
+            painter.rect_filled(r, 3.0, bg);
+        }
+        let ct = if style.sheet {
+            let h = cap_h(l);
+            CapText { pos: Pos2::new(r.min.x + h * 0.25, r.center().y + h * 0.5), h, text: l.text.clone(), color: l.color }
+        } else {
+            let size = l.font.size;
+            CapText { pos: Pos2::new(r.min.x + 2.0, r.max.y - size * 0.22), h: size * 0.68, text: l.text.clone(), color: l.color }
+        };
+        if style.sheet {
+            painter.extend(crate::gost::text_shapes(&ct, style));
+        } else {
+            painter.galley(r.min + Vec2::new(2.0, 0.0), galley, l.color);
+        }
+        if let Some(o) = out.as_deref_mut() {
+            o.push(ct);
+        }
+        rects.push(r);
+    }
+    *cache = Some(LabelCache { key, full: !dragging, items });
+    rects
+}
+
+/// Расчёт раскладки подписей (см. `place_labels`).
+/// `keep` — места подписей прошлого кадра по их отпечаткам: подпись с тем же
+/// отпечатком остаётся на месте, если оно не занято.
+fn layout_labels(
+    labels: &[Lbl],
+    sizes: &[Vec2],
+    obst: &Obstacles,
+    style: &Style,
+    mut keep: Option<HashMap<u64, Vec<Option<(Rect, bool)>>>>,
+    lkeys: &[u64],
+) -> Vec<Option<(Rect, bool)>> {
+    let mut placed = Placed::default();
     let gaps: [f32; 3] = if style.sheet { [1.0, 2.5, 5.0].map(|g| (g * style.mm).max(3.0)) } else { [5.0, 14.0, 26.0] };
     let dirs: Vec<Vec2> = (0..8)
         .map(|k| {
@@ -1852,14 +2147,21 @@ fn place_labels(
             Vec2::new(a.cos(), a.sin())
         })
         .collect();
-    for l in labels {
-        let galley = painter.layout_no_wrap(l.text.clone(), l.font.clone(), l.color);
-        let size = if style.sheet {
-            let h = cap_h(&l);
-            Vec2::new(crate::gostfont::width(&l.text, h) + h * 0.6, h * 1.8)
-        } else {
-            galley.size() + Vec2::new(4.0, 0.0)
-        };
+    // сначала — подписи, оставшиеся на прежних местах; затем размещаются остальные
+    let mut res: Vec<Option<Option<(Rect, bool)>>> = lkeys
+        .iter()
+        .map(|lk| {
+            let prev = keep.as_mut().and_then(|m| m.get_mut(lk)).and_then(|v| v.pop())?;
+            Some(prev.map(|(r, _)| {
+                placed.push(r);
+                (r, obst.hits_upto(r.shrink(1.0), 0) > 0)
+            }))
+        })
+        .collect();
+    for ((l, &size), slot) in labels.iter().zip(sizes).zip(res.iter_mut()) {
+        if slot.is_some() {
+            continue;
+        }
         let mut cands: Vec<(Pos2, f32)> = Vec::new(); // (якорь, штраф за удалённость)
         let slides: &[f32] = if l.along.is_some() { &[0.0, 18.0, -18.0, 36.0, -36.0, 60.0, -60.0] } else { &[0.0] };
         for (si, sl) in slides.iter().enumerate() {
@@ -1885,8 +2187,19 @@ fn place_labels(
         let mut best: Option<(f32, Rect)> = None;
         for (c, pen) in cands {
             let r = Rect::from_center_size(c, size);
-            let over = placed.iter().filter(|p| p.intersects(r)).count();
-            let score = over as f32 * 1000.0 + obst.hits(r.shrink(1.0)) as f32 * 6.0 + pen;
+            // ветви и границы: перекрытий и задетых линий — не больше, чем позволяет лучший счёт
+            let max_over = best.map_or(usize::MAX - 4, |(b, _)| ((b - pen).max(0.0) / 1000.0) as usize);
+            let over = placed.overlaps_upto(r, max_over);
+            if over > max_over {
+                continue;
+            }
+            let base = over as f32 * 1000.0 + pen;
+            let limit = match best {
+                Some((b, _)) if base >= b => continue,
+                Some((b, _)) => ((b - base) / 6.0) as usize,
+                None => usize::MAX - 4,
+            };
+            let score = base + obst.hits_upto(r.shrink(1.0), limit) as f32 * 6.0;
             if best.is_none_or(|b| score < b.0) {
                 best = Some((score, r));
             }
@@ -1894,30 +2207,12 @@ fn place_labels(
                 break;
             }
         }
-        let Some((_, r)) = best else { continue };
-        // подложка — только если подпись всё же пересекает линию: на заливке
-        // плоскости или фоне лишняя плашка заметна (особенно в тёмной теме)
-        if obst.hits(r.shrink(1.0)) > 0 {
-            painter.rect_filled(r, 3.0, bg);
-        }
-        let ct = if style.sheet {
-            let h = cap_h(&l);
-            CapText { pos: Pos2::new(r.min.x + h * 0.25, r.center().y + h * 0.5), h, text: l.text.clone(), color: l.color }
-        } else {
-            let size = l.font.size;
-            CapText { pos: Pos2::new(r.min.x + 2.0, r.max.y - size * 0.22), h: size * 0.68, text: l.text.clone(), color: l.color }
-        };
-        if style.sheet {
-            painter.extend(crate::gost::text_shapes(&ct, style));
-        } else {
-            painter.galley(r.min + Vec2::new(2.0, 0.0), galley, l.color);
-        }
-        if let Some(o) = out.as_deref_mut() {
-            o.push(ct);
-        }
-        placed.push(r);
+        *slot = Some(best.map(|(_, r)| {
+            placed.push(r);
+            (r, obst.hits_upto(r.shrink(1.0), 0) > 0)
+        }));
     }
-    placed
+    res.into_iter().map(Option::flatten).collect()
 }
 
 /// Дуга поворота точки `p` вокруг `c` в поле плоскости с рамкой `f` (штрихами)
