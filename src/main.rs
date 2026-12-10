@@ -13,6 +13,7 @@ mod export;
 mod history;
 mod icons;
 mod measure;
+mod mediators;
 mod scene;
 mod sections;
 mod unfold;

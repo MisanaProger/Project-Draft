@@ -33,6 +33,9 @@ impl DgApp {
                 if ui.button("Пример: сечения и пересечения поверхностей").clicked() {
                     self.load_scene(Scene::demo_sections());
                 }
+                if ui.button("Пример: способы посредников (плоскости, сферы)").clicked() {
+                    self.load_scene(Scene::demo_mediators());
+                }
                 if ui.button("Пример: многогранники и развёртки").clicked() {
                     self.load_scene(Scene::demo_poly());
                 }

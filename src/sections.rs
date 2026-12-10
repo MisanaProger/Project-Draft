@@ -54,25 +54,26 @@ fn lex_less(a: V3, b: V3) -> bool {
     (a.x, a.y, a.z) < (b.x, b.y, b.z)
 }
 
-/// Точка пересечения ребра с плоскостью (знаковые расстояния концов `da`, `db`).
+/// Точка пересечения ребра с поверхностью f = 0 (значения f на концах разных знаков).
 /// Ребро берётся в каноническом порядке концов, поэтому у соседних треугольников
 /// точка на общем ребре получается побитово одинаковой — ломаные склеиваются точно.
-fn edge_cross(a: V3, b: V3, pl: &Plane3) -> V3 {
+fn edge_cross(a: V3, b: V3, f: &impl Fn(V3) -> f64) -> V3 {
     let (a, b) = if lex_less(a, b) { (a, b) } else { (b, a) };
-    let (da, db) = (pl.signed_dist(a), pl.signed_dist(b));
+    let (da, db) = (f(a), f(b));
     a + (b - a) * (da / (da - db))
-}
-
-/// Знак расстояния; точка на плоскости считается «над» ней (без вырожденных случаев).
-fn side(pl: &Plane3, p: V3) -> bool {
-    pl.signed_dist(p) >= 0.0
 }
 
 /// Сечение сетки плоскостью.
 pub fn slice(tris: &[Tri], pl: Plane3) -> Polylines {
+    slice_by(tris, |p| pl.signed_dist(p))
+}
+
+/// Сечение сетки неявной поверхностью f(p) = 0 (плоскостью, сферой…).
+/// Точка с f = 0 считается лежащей «над» поверхностью (без вырожденных случаев).
+pub fn slice_by(tris: &[Tri], f: impl Fn(V3) -> f64) -> Polylines {
     let mut segs = Vec::new();
     for t in tris {
-        let s = t.map(|p| side(&pl, p));
+        let s = t.map(|p| f(p) >= 0.0);
         if s[0] == s[1] && s[1] == s[2] {
             continue;
         }
@@ -80,7 +81,7 @@ pub fn slice(tris: &[Tri], pl: Plane3) -> Polylines {
         for e in 0..3 {
             let (i, j) = (e, (e + 1) % 3);
             if s[i] != s[j] {
-                pts.push(edge_cross(t[i], t[j], &pl));
+                pts.push(edge_cross(t[i], t[j], &f));
             }
         }
         if pts.len() == 2 {
@@ -163,7 +164,7 @@ fn inside(t: &Tri, n: V3, p: V3, tol: f64) -> bool {
 fn tri_tri(a: &Tri, pa: &Plane3, b: &Tri, pb: &Plane3, tol: f64) -> Option<(V3, V3)> {
     let mut pts: Vec<V3> = Vec::with_capacity(4);
     for (t, other, op) in [(a, b, pb), (b, a, pa)] {
-        let s = t.map(|p| side(op, p));
+        let s = t.map(|p| op.signed_dist(p) >= 0.0);
         if s[0] == s[1] && s[1] == s[2] {
             return None;
         }
@@ -171,7 +172,7 @@ fn tri_tri(a: &Tri, pa: &Plane3, b: &Tri, pb: &Plane3, tol: f64) -> Option<(V3, 
         for e in 0..3 {
             let (i, j) = (e, (e + 1) % 3);
             if s[i] != s[j] {
-                let x = edge_cross(t[i], t[j], op);
+                let x = edge_cross(t[i], t[j], &|p| op.signed_dist(p));
                 if inside(other, n, x, tol * n.len()) {
                     pts.push(x);
                 }

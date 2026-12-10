@@ -19,6 +19,27 @@ pub enum Axis {
     Z,
 }
 
+/// Способ построения линии пересечения поверхностей (способ посредников).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InterMethod {
+    /// Построение не показывается (для выбранной линии — подсказка плоскостями уровня).
+    #[default]
+    None,
+    /// Выбирается по поверхностям: плоскости уровня, если они рассекают обе
+    /// поверхности по окружностям или прямым, иначе — сферы.
+    Auto,
+    /// Вспомогательные секущие плоскости, перпендикулярные оси: Z — горизонтальные
+    /// плоскости уровня, Y — фронтальные, X — профильные.
+    Planes(Axis),
+    /// Вспомогательные концентрические сферы с центром в точке пересечения осей
+    /// поверхностей вращения.
+    Spheres,
+}
+
+pub fn default_meds() -> usize {
+    5
+}
+
 /// Вид проецирующей плоскости.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjKind {
@@ -178,8 +199,19 @@ pub enum Def {
     // ----- позиционные задачи с поверхностями
     /// Сечение поверхности плоскостью.
     SurfSection { surf: Id, plane: Id },
-    /// Линия пересечения двух поверхностей.
-    SurfInter { a: Id, b: Id },
+    /// Линия пересечения двух поверхностей; `method` — способ посредников, которым
+    /// показывается её построение, `meds` — число промежуточных посредников,
+    /// `step` — сколько шагов построения показано (0 — все).
+    SurfInter {
+        a: Id,
+        b: Id,
+        #[serde(default)]
+        method: InterMethod,
+        #[serde(default = "default_meds")]
+        meds: usize,
+        #[serde(default)]
+        step: usize,
+    },
     /// Точка пересечения прямой с поверхностью: `index` — номер по ходу прямой (0 — вход).
     PointLS { line: Id, surf: Id, index: usize },
     /// Точка на поверхности по своей проекции на `proj` (координаты поля `uv`);
@@ -445,7 +477,7 @@ impl Def {
             Def::Prism { ref base, top } => base.iter().copied().chain([top]).collect(),
             Def::Unfold { solid, .. } => vec![solid],
             Def::SurfSection { surf, plane } => vec![surf, plane],
-            Def::SurfInter { a, b } => vec![a, b],
+            Def::SurfInter { a, b, .. } => vec![a, b],
             Def::PointLS { line, surf, .. } => vec![line, surf],
             Def::PointSurf { surf, .. } => vec![surf],
             Def::Plane3P { a, b, c } => vec![a, b, c],
@@ -939,7 +971,14 @@ impl Scene {
                 format!("призма {}, боковое ребро {}{}", base.iter().map(|i| n(*i)).collect::<String>(), n(base[0]), n(top))
             }
             Def::Unfold { solid, .. } => format!("развёртка {}", n(solid)),
-            Def::SurfInter { a, b } => format!("линия пересечения {} ∩ {}", n(a), n(b)),
+            Def::SurfInter { a, b, method, .. } => {
+                let m = crate::mediators::method_short(method);
+                if m.is_empty() {
+                    format!("линия пересечения {} ∩ {}", n(a), n(b))
+                } else {
+                    format!("линия пересечения {} ∩ {} ({m})", n(a), n(b))
+                }
+            }
             Def::PointLS { line, surf, index } => format!(
                 "{} ∩ {} — {} точка",
                 n(line),
@@ -1220,7 +1259,48 @@ impl Scene {
         let g2 = s.add("H".into(), Def::Point { p: V3::new(395.0, 75.0, 62.0) });
         let g = s.add("g".into(), Def::Segment { a: g1, b: g2 });
         let cyl = s.add("Φ".into(), Def::SurfCyl { dir: k2, genr: g, bound: None });
-        s.add("l".into(), Def::SurfInter { a: sph, b: cyl });
+        s.add("l".into(), Def::SurfInter { a: sph, b: cyl, method: InterMethod::None, meds: 5, step: 0 });
+        s
+    }
+
+    /// Способы посредников: конус ∩ сфера — горизонтальные плоскости уровня,
+    /// конус ∩ наклонный цилиндр (оси пересекаются) — концентрические сферы.
+    pub fn demo_mediators() -> Scene {
+        let mut s = Scene::default();
+        // конус и сфера: плоскости уровня рассекают обе по окружностям
+        let n = s.add("N".into(), Def::Point { p: V3::new(60.0, 45.0, 0.0) });
+        let k1 = s.add("k₁".into(), Def::Circle { c: n, axis: Axis::Z, r: 30.0 });
+        let sp = s.add("S".into(), Def::Point { p: V3::new(60.0, 45.0, 70.0) });
+        let cone = s.add("Λ".into(), Def::SurfCone { dir: k1, apex: sp });
+        let c = s.add("C".into(), Def::Point { p: V3::new(84.0, 45.0, 24.0) });
+        let sph = s.add("Σ".into(), Def::Sphere { c, r: 20.0 });
+        s.add("l".into(), Def::SurfInter { a: cone, b: sph, method: InterMethod::Planes(Axis::Z), meds: 5, step: 0 });
+        // конус и наклонный цилиндр: оси пересекаются в точке O во фронтальной плоскости
+        let m = s.add("M".into(), Def::Point { p: V3::new(200.0, 45.0, 0.0) });
+        let k2 = s.add("k₂".into(), Def::Circle { c: m, axis: Axis::Z, r: 32.0 });
+        let t = s.add("T".into(), Def::Point { p: V3::new(200.0, 45.0, 75.0) });
+        let cone2 = s.add("Ω".into(), Def::SurfCone { dir: k2, apex: t });
+        let (o, d, perp) = (V3::new(200.0, 45.0, 28.0), V3::new(0.866_025_4, 0.0, 0.5), V3::new(-0.5, 0.0, 0.866_025_4));
+        let c1 = o - d * 42.0;
+        let q = s.add("Q".into(), Def::Point { p: c1 });
+        let qa = s.add("A".into(), Def::Point { p: c1 + perp * 11.0 });
+        let qb = s.add("B".into(), Def::Point { p: c1 + V3::Y * 11.0 });
+        let k3 = s.add("k₃".into(), Def::CircleCPP { c: q, a: qa, b: qb });
+        let g2 = s.add("G".into(), Def::Point { p: c1 + d * 84.0 });
+        let g = s.add("g".into(), Def::Segment { a: q, b: g2 });
+        let cyl = s.add("Φ".into(), Def::SurfCyl { dir: k3, genr: g, bound: None });
+        s.add("m".into(), Def::SurfInter { a: cone2, b: cyl, method: InterMethod::Spheres, meds: 5, step: 0 });
+        for (id, col) in [(cone, [70, 150, 220]), (sph, [120, 180, 90]), (cone2, [70, 150, 220]), (cyl, [220, 140, 60])] {
+            if let Some(o) = s.get_mut(id) {
+                o.color = col;
+            }
+        }
+        // вспомогательные точки и отрезки окружности цилиндра не показывать
+        for id in [qa, qb, g] {
+            if let Some(o) = s.get_mut(id) {
+                o.visible = false;
+            }
+        }
         s
     }
 
@@ -1464,7 +1544,7 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 }
                 Geo::Curves(r)
             }
-            Def::SurfInter { a, b } => {
+            Def::SurfInter { a, b, .. } => {
                 let r = crate::sections::mesh_mesh(&surf(a)?, &surf(b)?);
                 if r.is_empty() {
                     return Err(Invalid("поверхности не пересекаются".into()));
@@ -2157,7 +2237,7 @@ mod tests {
 
     #[test]
     fn demo_surfaces_valid() {
-        for s in [Scene::demo_surfaces(), Scene::demo_loft(), Scene::demo_sections(), Scene::demo_poly()] {
+        for s in [Scene::demo_surfaces(), Scene::demo_loft(), Scene::demo_sections(), Scene::demo_poly(), Scene::demo_mediators()] {
             let g = s.evaluate();
             for o in &s.objects {
                 assert!(

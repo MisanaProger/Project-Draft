@@ -116,6 +116,14 @@ impl DgApp {
             }
             _ => Vec::new(),
         };
+        // линия пересечения: построение способом посредников и имена поверхностей
+        let inter = match obj.def {
+            Def::SurfInter { a, b, method, .. } if method != crate::scene::InterMethod::None => {
+                crate::mediators::for_object(&self.scene, geo, id).map(|r| (r, o_name(&self.scene, a), o_name(&self.scene, b)))
+            }
+            _ => None,
+        };
+        let mut inter_text: Option<(String, Option<String>)> = None;
         let o = self.scene.get_mut(id).unwrap();
         let mut changed = false;
         // угол повёрнутой точки: (старый, новый) — меняется у всех точек того же поворота
@@ -180,6 +188,75 @@ impl DgApp {
                         }
                     });
                     ui.end_row();
+                }
+                Def::SurfInter { method, meds, step, .. } => {
+                    use crate::mediators::{describe_step, method_title, METHODS};
+                    use crate::scene::InterMethod;
+                    ui.label("Построение");
+                    let r = egui::ComboBox::from_id_salt("inter_method")
+                        .selected_text(method_title(*method))
+                        .width(190.0)
+                        .show_ui(ui, |ui| {
+                            for m in METHODS {
+                                changed |= ui.selectable_value(method, m, method_title(m)).changed();
+                            }
+                        })
+                        .response
+                        .on_hover_text("Способ посредников, которым строится линия пересечения");
+                    underline(&r);
+                    ui.end_row();
+                    match &inter {
+                        Some((Ok(bd), na, nb)) => {
+                            if *method == InterMethod::Auto {
+                                ui.label("Выбран способ");
+                                ui.label(method_title(bd.method));
+                                ui.end_row();
+                            }
+                            ui.label("Промежуточных посредников");
+                            changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(meds).range(1..=24)))
+                                .on_hover_text("Опорные посредники — через крайние точки линии — добавляются к ним")
+                                .changed();
+                            ui.end_row();
+                            let n = bd.steps.len();
+                            let cur = if *step > n { 0 } else { *step };
+                            ui.label("Шаг");
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(cur != 1 && n > 0, egui::Button::new("◀")).on_hover_text("Предыдущий шаг").clicked() {
+                                    *step = (if cur == 0 { n } else { cur }).saturating_sub(1).max(1);
+                                    changed = true;
+                                }
+                                ui.label(if cur == 0 { format!("все ({n})") } else { format!("{cur} из {n}") });
+                                if ui.add_enabled(n > 0, egui::Button::new("▶")).on_hover_text("Следующий шаг").clicked() {
+                                    *step = if cur == 0 { 1 } else if cur >= n { 0 } else { cur + 1 };
+                                    changed = true;
+                                }
+                                if ui.add_enabled(cur != 0, egui::Button::new("Все")).clicked() {
+                                    *step = 0;
+                                    changed = true;
+                                }
+                            });
+                            ui.end_row();
+                            let text = if cur == 0 {
+                                let pts: usize = bd.steps.iter().map(|s| s.pts.len()).sum();
+                                let keys = bd.steps.iter().filter(|s| s.key).count();
+                                format!(
+                                    "{} ∩ {}: {} посредников ({keys} опорных), {pts} точек линии пересечения. \
+                                     Каждый посредник рассекает обе поверхности по простым линиям; \
+                                     их общие точки принадлежат искомой линии. ▶ — по шагам.",
+                                    na, nb, n
+                                )
+                            } else {
+                                format!("Шаг {cur}. {}", describe_step(bd, cur - 1, na, nb))
+                            };
+                            inter_text = Some((text, bd.note.clone()));
+                        }
+                        Some((Err(e), _, _)) => {
+                            ui.label("Способ");
+                            ui.colored_label(red(), e);
+                            ui.end_row();
+                        }
+                        None => {}
+                    }
                 }
                 Def::Unfold { at, .. } => {
                     ui.label("Место на эпюре");
@@ -413,6 +490,14 @@ impl DgApp {
                 _ => {}
             }
         });
+        if let Some((text, note)) = inter_text {
+            ui.add_space(4.0);
+            ui.label(text);
+            if let Some(n) = note {
+                ui.label(RichText::new(n).small().weak());
+            }
+            ui.add_space(4.0);
+        }
         if let Some(onto) = true_shape {
             let name = format!("{}₀", o_name(&self.scene, id));
             let nid = self.scene.add(name, Def::SectionTrue { sect: id, onto, flip: false });

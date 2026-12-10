@@ -251,8 +251,8 @@ impl Tool {
                                 Натуральную величину сечения можно построить в свойствах (совмещением)",
             Tool::LineSurf => "Точки входа и выхода прямой: щёлкните прямую (отрезок), затем поверхность. \
                                Для выбранной точки показано решение через вспомогательную проецирующую плоскость",
-            Tool::SurfSurf => "Линия пересечения двух поверхностей: щёлкните обе. Для выбранной линии \
-                               показан способ вспомогательных секущих плоскостей уровня",
+            Tool::SurfSurf => "Линия пересечения двух поверхностей: щёлкните обе. Построение показано способом \
+                               посредников (плоскости уровня или сферы); способ и шаги — в свойствах линии",
             Tool::PointSurf => "Точка на поверхности по одной проекции: щёлкните поверхность, затем место \
                                 в любом поле — недостающая проекция строится по параллели (сечению уровня). \
                                 Точки ставятся цепочкой, Esc — завершить",
@@ -679,7 +679,13 @@ impl Form {
             Tool::Line => Def::Line { a: ids[0], b: ids[1] },
             Tool::LinePP => Def::LinePP { a: ids[0], b: ids[1] },
             Tool::SurfPlane => Def::SurfSection { surf: ids[0], plane: ids[1] },
-            Tool::SurfSurf => Def::SurfInter { a: ids[0], b: ids[1] },
+            Tool::SurfSurf => Def::SurfInter {
+                a: ids[0],
+                b: ids[1],
+                method: crate::scene::InterMethod::Auto,
+                meds: crate::scene::default_meds(),
+                step: 0,
+            },
             Tool::Plane3 => Def::Plane3P { a: ids[0], b: ids[1], c: ids[2] },
             Tool::Circle => match self.circle_mode {
                 CircleMode::Level => Def::Circle {
