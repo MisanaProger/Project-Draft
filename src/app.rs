@@ -278,7 +278,8 @@ impl DgApp {
 }
 
 /// Шрифты: в стандартном шрифте egui буква π похожа на «п», поэтому π берётся
-/// из DejaVu Sans (в файле — только этот знак, см. assets/fonts); галочка и крестик —
+/// из DejaVu Sans (подмножество: π, штрихи ′ ″ ‴, ∥ ⊥ ≡ ∠, стрелки и индексы, которых
+/// нет в стандартном шрифте; см. assets/fonts); галочка и крестик —
 /// из Font Awesome.
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
