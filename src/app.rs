@@ -96,6 +96,8 @@ pub struct DgApp {
     task: Option<TaskState>,
     #[serde(skip)]
     tasks_win: bool,
+    /// Вариант для следующего открываемого встроенного задания.
+    task_variant: u32,
     /// Последний выбранный инструмент в каждой группе компактной панели.
     #[serde(skip)]
     bar_last: HashMap<&'static str, form::Tool>,
@@ -144,6 +146,10 @@ struct TaskState {
     given: std::collections::HashSet<Id>,
     verdict: Option<Vec<crate::tasks::Verdict>>,
     hint: bool,
+    /// Номер варианта встроенного задания (0 — исходный).
+    variant: u32,
+    /// Пошаговая проверка: шаги решения и сделан ли каждый.
+    steps: Option<Vec<(String, Option<bool>)>>,
 }
 
 impl Default for DgApp {
@@ -171,6 +177,7 @@ impl Default for DgApp {
             play: None,
             task: None,
             tasks_win: false,
+            task_variant: 0,
             bar_last: HashMap::new(),
             custom_tasks: Vec::new(),
             task_import: None,
