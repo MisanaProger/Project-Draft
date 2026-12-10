@@ -11,6 +11,7 @@ mod gost;
 mod gostfont;
 mod export;
 mod history;
+mod homework;
 mod icons;
 mod measure;
 mod mediators;

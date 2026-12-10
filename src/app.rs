@@ -22,6 +22,7 @@ mod actions;
 mod dialog;
 mod form;
 mod learning;
+mod link;
 mod panels;
 mod picking;
 mod properties;
@@ -402,6 +403,7 @@ impl eframe::App for DgApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_external(&ctx);
         if let Some((kind, name, text)) = take_opened() {
             match kind.as_str() {
                 "tasks" => self.task_import = Some((text, None)),

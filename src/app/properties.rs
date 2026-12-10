@@ -491,6 +491,10 @@ impl DgApp {
                 _ => {}
             }
         });
+        if let Some(note) = self.scene.get(id).map(|o| o.note.clone()).filter(|n| !n.trim().is_empty()) {
+            ui.add_space(4.0);
+            ui.label(RichText::new(note).italics());
+        }
         if let Some((text, note)) = inter_text {
             ui.add_space(4.0);
             ui.label(text);

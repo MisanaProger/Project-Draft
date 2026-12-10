@@ -504,11 +504,16 @@ pub struct Object {
     pub id: Id,
     pub name: String,
     pub def: Def,
+    #[serde(default = "default_color")]
     pub color: [u8; 3],
+    #[serde(default = "yes")]
     pub visible: bool,
     /// Не показывать в 3D (только на эпюре).
     #[serde(default)]
     pub hide3d: bool,
+    /// Пояснение к шагу построения (показывается при пошаговом просмотре).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// Вычисленная геометрия объекта.
@@ -734,12 +739,25 @@ impl Geo {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub objects: Vec<Object>,
+    /// Следующий свободный номер; если не задан (сцена написана вручную), вычисляется при загрузке.
+    #[serde(default)]
     pub next_id: Id,
     #[serde(default)]
     pub constraints: Vec<Constraint>,
     /// Лист чертежа: формат, масштаб, основная надпись.
     #[serde(default)]
     pub sheet: crate::gost::SheetDoc,
+    /// Условие задачи / описание примера (показывается в начале пошагового просмотра).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+}
+
+fn default_color() -> [u8; 3] {
+    [38, 139, 210]
+}
+
+fn yes() -> bool {
+    true
 }
 
 const PALETTE: [[u8; 3]; 8] = [
@@ -766,6 +784,9 @@ impl Scene {
     /// Свободное имя для нового объекта данного вида.
     /// Старые сцены: доп. плоскости назывались «П₄», теперь — «π₄».
     pub fn migrate_plane_names(&mut self) {
+        // сцена, написанная вручную (или ИИ-агентом), может не задавать next_id
+        let free = self.objects.iter().map(|o| o.id + 1).max().unwrap_or(0);
+        self.next_id = self.next_id.max(free);
         for o in self.objects.iter_mut().filter(|o| o.def.kind() == Kind::Aux) {
             if let Some(rest) = o.name.strip_prefix('П')
                 && rest.chars().next().is_some_and(|c| ('₀'..='₉').contains(&c))
@@ -840,6 +861,7 @@ impl Scene {
             color,
             visible: true,
             hide3d: false,
+            note: String::new(),
         });
         id
     }

@@ -3,6 +3,21 @@
 use super::*;
 
 impl DgApp {
+    /// Подменю решённых примеров к задачам домашнего задания.
+    fn homework_menu(&mut self, ui: &mut egui::Ui) {
+        for ex in crate::homework::EXAMPLES.iter() {
+            if ui
+                .button(ex.title)
+                .on_hover_text(format!("Решённый пример: пошаговый просмотр с пояснением к каждому шагу. Ссылка: #example={}", ex.id))
+                .clicked()
+            {
+                self.load_scene((ex.build)());
+                self.play = Some(Play { step: 0, playing: false, last: ui.ctx().input(|i| i.time) });
+                ui.close();
+            }
+        }
+    }
+
     pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
         ui.horizontal(|ui| {
             let logo = self.logo.get_or_insert_with(|| {
@@ -45,6 +60,7 @@ impl DgApp {
                 if ui.button("Пример: многогранники и развёртки").clicked() {
                     self.load_scene(Scene::demo_poly());
                 }
+                ui.menu_button("Учебные примеры: домашнее задание", |ui| self.homework_menu(ui));
                 ui.separator();
                 if ui.button("Новый (очистить)").clicked() {
                     self.load_scene(Scene::default());
@@ -163,6 +179,7 @@ impl DgApp {
                     self.tasks_win = true;
                     ui.close();
                 }
+                ui.menu_button("Учебные примеры: домашнее задание", |ui| self.homework_menu(ui));
             });
             ui.menu_button("Справка", |ui| {
                 ui.set_max_width(380.0);

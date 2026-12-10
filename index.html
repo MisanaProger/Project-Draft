@@ -4,11 +4,41 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
     <title>Project Draft — начертательная геометрия</title>
-    <meta name="description" content="Эпюр Монжа и 3D-визуализация: точки, прямые, отрезки, плоскости." />
+    <meta name="description" content="Начертательная геометрия: эпюр Монжа и 3D — точки, прямые, плоскости, поверхности, пересечения, способы преобразования чертежа, учебные примеры и задания с автопроверкой." />
+    <!-- Для ИИ-агентов: описание приложения, формата сцены JSON и интерфейса — llms.txt и SKILL.md.
+         Сцену можно открыть ссылкой #scene=<JSON>, пример — #example=hw1, в странице есть window.projectDraft
+         (getScene, setScene, loadTasks, open). -->
+    <meta name="ai-instructions" content="Read llms.txt (and SKILL.md) next to this page. Open scenes via #scene=<encodeURIComponent(JSON)> or #example=hw1..hw5; in-page API: window.projectDraft.getScene()/setScene(json)/loadTasks(json)/open(fragment)." />
+    <link rel="alternate" type="text/markdown" href="llms.txt" title="Описание для ИИ-агентов (llms.txt)" />
+    <link rel="help" type="text/markdown" href="SKILL.md" title="Навык для ИИ-агентов" />
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Project Draft",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Any (WebAssembly, WebGL)",
+        "inLanguage": "ru",
+        "description": "Начертательная геометрия: эпюр Монжа и 3D-вид, позиционные и метрические задачи, поверхности и линии их пересечения, учебные примеры и задания с автопроверкой.",
+        "educationalLevel": "Высшее образование",
+        "teaches": "Начертательная геометрия (descriptive geometry)",
+        "isAccessibleForFree": true,
+        "potentialAction": [
+            { "@type": "ViewAction", "name": "Открыть учебный пример", "target": "#example={id}", "description": "id: hw1, hw2, hw3, hw4a, hw4b, hw5" },
+            { "@type": "CreateAction", "name": "Открыть сцену JSON", "target": "#scene={encodeURIComponent(json)}", "description": "Формат сцены — в SKILL.md" }
+        ],
+        "subjectOf": [
+            { "@type": "TextDigitalDocument", "name": "llms.txt", "url": "llms.txt", "encodingFormat": "text/markdown" },
+            { "@type": "TextDigitalDocument", "name": "SKILL.md", "url": "SKILL.md", "encodingFormat": "text/markdown" }
+        ]
+    }
+    </script>
 
     <link data-trunk rel="rust" data-wasm-opt="z" />
     <link data-trunk rel="icon" href="assets/logo-32.png" />
     <link data-trunk rel="copy-file" href="assets/logo-192.png" />
+    <link data-trunk rel="copy-file" href="llms.txt" />
+    <link data-trunk rel="copy-file" href="skills/project-draft/SKILL.md" />
     <link rel="apple-touch-icon" href="logo-192.png" />
 
     <style>
@@ -25,6 +55,10 @@
 </head>
 <body>
     <canvas id="the_canvas_id"></canvas>
+    <noscript>
+        <p>Project Draft — приложение по начертательной геометрии (эпюр Монжа и 3D) на WebAssembly; нужен JavaScript и WebGL.</p>
+        <p>Для ИИ-агентов: <a href="llms.txt">llms.txt</a>, <a href="SKILL.md">SKILL.md</a> — формат сцены, ссылки #scene= и #example=, интерфейс window.projectDraft.</p>
+    </noscript>
     <div class="centered" id="loading_text">
         <img src="logo-192.png" width="96" height="96" alt="Project Draft" style="border-radius:16px" />
         <p style="font-size:16px">Project Draft<br>Загрузка…</p>

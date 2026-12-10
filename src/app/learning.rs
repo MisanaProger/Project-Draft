@@ -60,18 +60,20 @@ impl DgApp {
                 p.playing = false;
             }
             ui.label(format!("шаг {} из {n}", p.step));
-            ui.separator();
-            let text = match p.step.checked_sub(1).and_then(|i| steps.get(i)).and_then(|id| self.scene.get(*id)) {
-                Some(o) => format!("{} — {}", o.name, self.scene.describe(&o.def)),
-                None => "исходное состояние: пустой эпюр".into(),
-            };
-            ui.label(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Закрыть").clicked() {
                     close = true;
                 }
             });
         });
+        // пояснение к шагу (у учебных примеров — своё, иначе — описание объекта)
+        let text = match p.step.checked_sub(1).and_then(|i| steps.get(i)).and_then(|id| self.scene.get(*id)) {
+            Some(o) if !o.note.trim().is_empty() => format!("{} — {}", o.name, o.note),
+            Some(o) => format!("{} — {}", o.name, self.scene.describe(&o.def)),
+            None if !self.scene.about.trim().is_empty() => self.scene.about.clone(),
+            None => "исходное состояние: пустой эпюр".into(),
+        };
+        ui.add(egui::Label::new(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240)))).wrap());
         // клавиши: ← → и пробел
         let (left, right, space) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space)));
         if ui.ctx().memory(|m| m.focused().is_none()) {
