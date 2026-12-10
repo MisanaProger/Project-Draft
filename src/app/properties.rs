@@ -131,6 +131,9 @@ impl DgApp {
         let mut align_edit: Option<(bool, f64)> = None;
         let mut true_shape: Option<Proj> = None;
         let mut to_traces: Option<(f64, f64, f64)> = None;
+        // перемещение: (старые, новые) угол и сдвиг — меняются у всех точек этого перемещения
+        type MoveParams = (f64, (f64, f64));
+        let mut move_edit: Option<(MoveParams, MoveParams)> = None;
         egui::Grid::new("props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Имя");
             reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut o.name).desired_width(150.0)));
@@ -329,6 +332,22 @@ impl DgApp {
                         rot_edit = Some((old, *angle));
                     }
                     ui.end_row();
+                }
+                Def::PointMove { angle, shift, .. } => {
+                    let old = (*angle, *shift);
+                    ui.label("Поворот, °");
+                    let mut ch = reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(angle).speed(1.0).range(-360.0..=360.0))).changed();
+                    ui.end_row();
+                    ui.label("Сдвиг на эпюре →, ↓");
+                    ui.horizontal(|ui| {
+                        ch |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut shift.0).speed(0.5))).changed();
+                        ch |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut shift.1).speed(0.5))).changed();
+                    });
+                    ui.end_row();
+                    if ch {
+                        changed = true;
+                        move_edit = Some((old, (*angle, *shift)));
+                    }
                 }
                 Def::PlaneTraces { x, ah, af } => {
                     ui.label("x точки схода X");
@@ -588,6 +607,19 @@ impl DgApp {
                 {
                     *flip = nf;
                     *frac = nr;
+                }
+            }
+        }
+        if let Some((old, new)) = move_edit
+            && let Some(Def::PointMove { c, plane, .. }) = self.scene.get(id).map(|o| o.def.clone())
+        {
+            for o in &mut self.scene.objects {
+                if let Def::PointMove { c: c2, plane: p2, angle, shift, .. } = &mut o.def
+                    && *c2 == c
+                    && *p2 == plane
+                    && (*angle, *shift) == old
+                {
+                    (*angle, *shift) = new;
                 }
             }
         }

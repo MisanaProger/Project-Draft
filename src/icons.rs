@@ -43,6 +43,7 @@ pub enum Icon {
     Undo,
     Redo,
     Rotate,
+    Move,
     SurfPlane,
     Prism,
     Pyramid,
@@ -479,6 +480,15 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             line(tip, tip + vec2(0.5 * s, -3.8 * s), st);
             line(c0, at(19.5, 14.7), Stroke::new(1.0 * s, acc));
             dot(at(19.5, 14.7), 2.4, acc);
+        }
+        Icon::Move => {
+            // треугольник и его перемещённая (повёрнутая) копия, стрелка сдвига
+            p.add(Shape::closed_line(vec![at(2.0, 20.0), at(10.0, 20.0), at(4.0, 12.0)], thin));
+            p.add(Shape::closed_line(vec![at(13.0, 13.0), at(20.0, 9.0), at(20.0, 18.0)], st));
+            line(at(7.0, 8.0), at(15.0, 4.0), Stroke::new(1.0 * s, acc));
+            line(at(15.0, 4.0), at(11.5, 3.6), Stroke::new(1.0 * s, acc));
+            line(at(15.0, 4.0), at(13.0, 7.0), Stroke::new(1.0 * s, acc));
+            dot(at(13.0, 13.0), 2.2, acc);
         }
         Icon::AuxPlane => {
             // ось x12, новая ось x14 и проекции точки: A' → Aᴵⱽ

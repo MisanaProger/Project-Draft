@@ -49,6 +49,8 @@ pub(super) enum Tool {
     Fix,
     AuxPlane,
     Rotate,
+    /// Плоскопараллельное перемещение.
+    Move,
     Align,
     TrueLen,
     EpLine,
@@ -83,7 +85,7 @@ pub(super) const BAR: &[&[BarItem]] = {
             Many("Поверхности: точки, линии, сечения", &[PointSurf, LineSurf, SurfPlane, SurfSurf, Tangent]),
         ],
         &[
-            Many("Способы преобразования чертежа", &[AuxPlane, Rotate, Align]),
+            Many("Способы преобразования чертежа", &[AuxPlane, Rotate, Move, Align]),
             Many("Натуральная величина, развёртки, линии построения", &[TrueLen, Unfold, EpLine]),
         ],
         &[
@@ -104,7 +106,7 @@ impl Tool {
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
         &[Tool::Through, Tool::PlaneLines],
         &[Tool::PointSurf, Tool::LineSurf, Tool::SurfPlane, Tool::SurfSurf, Tool::Tangent],
-        &[Tool::AuxPlane, Tool::Rotate, Tool::Align],
+        &[Tool::AuxPlane, Tool::Rotate, Tool::Move, Tool::Align],
         &[Tool::TrueLen, Tool::EpLine, Tool::Unfold],
         &[
             Tool::Dimension,
@@ -165,6 +167,7 @@ impl Tool {
             Tool::Fix => Icon::Fix,
             Tool::AuxPlane => Icon::AuxPlane,
             Tool::Rotate => Icon::Rotate,
+            Tool::Move => Icon::Move,
             Tool::Align => Icon::Align,
             Tool::TrueLen => Icon::TrueLen,
             Tool::EpLine => Icon::EpLine,
@@ -216,6 +219,7 @@ impl Tool {
             Tool::Fix => "Фиксация",
             Tool::AuxPlane => "Дополнительная плоскость проекций",
             Tool::Rotate => "Вращение",
+            Tool::Move => "Плоскопараллельное перемещение",
             Tool::Align => "Совмещение",
             Tool::TrueLen => "Прямоугольный треугольник",
             Tool::EpLine => "Линия построения",
@@ -297,6 +301,10 @@ impl Tool {
             Tool::Align => "Способ совмещения: плоскость поворачивается вокруг своего следа (или линии уровня) \
                             до совмещения с плоскостью проекций — фигура в ней видна в натуральную величину; \
                             есть и обратный поворот",
+            Tool::Move => "Плоскопараллельное перемещение: фигура движется параллельно плоскости проекций — \
+                           её проекция на эту плоскость сохраняет форму и размеры (поворот и сдвиг), на \
+                           смежной плоскости точки движутся по прямым ∥ оси. Щёлкните опорную точку, затем \
+                           объекты; угол и сдвиг — в диалоге, копию можно перетаскивать на эпюре",
             Tool::Rotate => "Способ вращения: поворот точки, отрезка, прямой или плоскости вокруг \
                              проецирующей оси, проходящей через точку (ось ⊥ выбранной плоскости). \
                              Щёлкните центр, затем объект; угол — в диалоге или «∥ оси»",
@@ -549,6 +557,8 @@ pub(super) struct Form {
     pub(super) pending_aux: Option<(bool, (f64, f64))>,
     /// Вращение: угол (°) и плоскость, ⊥ которой ось (None — текущая).
     pub(super) rot_angle: f64,
+    /// Плоскопараллельное перемещение: сдвиг проекции на эпюре (вправо, вниз).
+    pub(super) move_shift: (f64, f64),
     pub(super) rot_plane: Option<PlaneRef>,
     /// Кривая по уравнениям: x(t), y(t), z(t), границы t (формулы-константы, например 2pi)
     /// и отсчёт от точки.
@@ -659,6 +669,7 @@ impl Form {
             Tool::PlaneLines => vec![("Плоскость", PL), ("Точка", P)],
             Tool::Tangent => vec![("Поверхность", SRF), ("Точка на поверхности", P)],
             Tool::Rotate => vec![("Центр (ось через точку)", P), ("Объект", ROT)],
+            Tool::Move => vec![("Опорная точка", P), ("Объект", ROT)],
             Tool::Align if self.align_level => {
                 vec![("Плоскость", PLN), ("Точка линии уровня", P), ("Объект", ROT)]
             }
@@ -1017,6 +1028,9 @@ impl Form {
                         .into(),
                     None => "Щёлкните ещё объекты плоскости (повторный щелчок — убрать) или ✔ / Enter.".into(),
                 }
+            }
+            Tool::Move if self.slots.len() >= 2 => {
+                "Щёлкните ещё объекты (переместятся вместе) или задайте поворот и сдвиг, затем ✔ / Enter. Копию потом можно перетаскивать на эпюре.".into()
             }
             Tool::Rotate if self.slots.len() >= 2 => {
                 "Щёлкните ещё объекты (повернутся вместе) или задайте угол (плюс — против часовой стрелки) / «∥ оси», затем ✔ / Enter.".into()

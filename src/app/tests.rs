@@ -1169,3 +1169,57 @@ fn plane_to_traces_roundtrip() {
     // плоскость ∥ оси x — точки схода нет
     assert!(plane_to_traces(Plane3::from_point_normal(V3::new(0.0, 5.0, 5.0), V3::new(0.0, 1.0, 1.0)).unwrap()).is_none());
 }
+
+/// Плоскопараллельное перемещение ∥ π₁: горизонтальная проекция треугольника сохраняет
+/// форму и размеры, высоты точек не меняются, опорная точка сдвигается на заданный сдвиг.
+#[test]
+fn plane_parallel_move() {
+    let (pa, pb, pc) = (V3::new(10.0, 20.0, 5.0), V3::new(50.0, 40.0, 35.0), V3::new(30.0, 60.0, 15.0));
+    let (mut app, v) = pts_scene(&[("A", pa), ("B", pb), ("C", pc)]);
+    let ab = app.scene.add("AB".into(), Def::Segment { a: v[0], b: v[1] });
+    let bc = app.scene.add("BC".into(), Def::Segment { a: v[1], b: v[2] });
+    app.set_tool(Tool::Move);
+    app.handle_pick(Some(v[0]), Some(Proj::H));
+    app.handle_pick(Some(ab), Some(Proj::H));
+    app.handle_pick(Some(bc), Some(Proj::H));
+    assert_eq!(app.form.slots, vec![v[0], ab, bc], "{:?}", app.form.message);
+    app.form.rot_angle = 35.0;
+    app.form.move_shift = (40.0, -15.0);
+    app.create_object();
+    let g = app.scene.evaluate();
+    let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+    let (a1, b1, c1) = (p("A₁"), p("B₁"), p("C₁"));
+    assert!(app.scene.objects.iter().any(|o| o.name == "A₁B₁") && app.scene.objects.iter().any(|o| o.name == "B₁C₁"));
+    let h = |a: V3, b: V3| (a.x - b.x).hypot(a.y - b.y);
+    assert!((h(a1, b1) - h(pa, pb)).abs() < 1e-9 && (h(b1, c1) - h(pb, pc)).abs() < 1e-9 && (h(a1, c1) - h(pa, pc)).abs() < 1e-9);
+    assert!((a1.z - pa.z).abs() < 1e-12 && (b1.z - pb.z).abs() < 1e-12 && (c1.z - pc.z).abs() < 1e-12);
+    // на эпюре (−x, y): сдвиг вправо на 40 — x меньше на 40, вниз на −15 — y меньше на 15
+    assert!((a1.x - (pa.x - 40.0)).abs() < 1e-9 && (a1.y - (pa.y - 15.0)).abs() < 1e-9);
+    // правка в свойствах меняет сдвиг у всех точек перемещения
+    for o in &mut app.scene.objects {
+        if let Def::PointMove { shift, .. } = &mut o.def {
+            *shift = (0.0, 0.0);
+        }
+    }
+    let g = app.scene.evaluate();
+    assert!((g[&id(&app, "A₁")].as_point().unwrap() - pa).len() < 1e-9);
+}
+
+/// Пример плоскопараллельного перемещения: после первого перемещения плоскость
+/// фронтально-проецирующая, после второго — горизонтальная (натуральная величина).
+#[test]
+fn demo_move_true_shape() {
+    let app = DgApp { scene: Scene::demo_move(), ..Default::default() };
+    let g = app.scene.evaluate();
+    let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+    let (a1, b1, c1) = (p("A₁"), p("B₁"), p("C₁"));
+    // A₁″, B₁″, C₁″ на одной прямой
+    let cr = (b1.x - a1.x) * (c1.z - a1.z) - (b1.z - a1.z) * (c1.x - a1.x);
+    assert!(cr.abs() < 1e-6, "{cr}");
+    let (a2, b2, c2) = (p("A₂"), p("B₂"), p("C₂"));
+    assert!((a2.z - b2.z).abs() < 1e-6 && (a2.z - c2.z).abs() < 1e-6, "плоскость горизонтальна");
+    let (a, b, c) = (p("A"), p("B"), p("C"));
+    for (u, v, u0, v0) in [(a2, b2, a, b), (b2, c2, b, c), (c2, a2, c, a)] {
+        assert!(((u - v).len() - (u0 - v0).len()).abs() < 1e-6);
+    }
+}

@@ -232,6 +232,7 @@ fn kind_icon(def: &Def) -> Icon {
         | Def::Torus { .. } => Icon::NonRuled,
         Def::AuxProj { .. } => Icon::AuxPlane,
         Def::PointRot { .. } => Icon::Rotate,
+        Def::PointMove { .. } => Icon::Move,
         Def::PointAlign { .. } => Icon::Align,
         Def::TrueLen { .. } => Icon::TrueLen,
         Def::EpLine { .. } => Icon::EpLine,

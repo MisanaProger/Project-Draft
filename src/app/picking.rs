@@ -207,7 +207,7 @@ impl DgApp {
         }
         // вращение: после центра и первого объекта щелчки добавляют / убирают объекты —
         // все поворачиваются вместе, общие вершины — один раз
-        if tool == Tool::Rotate && self.form.slots.len() >= 2 {
+        if matches!(tool, Tool::Rotate | Tool::Move) && self.form.slots.len() >= 2 {
             if ROT.contains(&kind) && id != self.form.slots[0] {
                 if let Some(i) = self.form.slots.iter().position(|s| *s == id) {
                     if self.form.slots.len() > 2 {
@@ -228,7 +228,10 @@ impl DgApp {
         {
             self.form.slots.push(id);
             if self.form.slots.len() == spec.len() {
-                if tool == Tool::Rotate {
+                if tool == Tool::Move {
+                    self.form.message = Some((true, "Задайте поворот и сдвиг (или ещё объекты) и нажмите ✔ / Enter.".into()));
+                    self.form.refocus = true;
+                } else if tool == Tool::Rotate {
                     // сначала угол: ввод сразу в поле угла, ✔ / Enter — повернуть
                     self.form.message = Some((true, "Задайте угол (или «∥ оси») и нажмите ✔ / Enter.".into()));
                     self.form.refocus = true;

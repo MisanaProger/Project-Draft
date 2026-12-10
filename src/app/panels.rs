@@ -45,6 +45,9 @@ impl DgApp {
                 if ui.button("Пример: замена плоскостей проекций").clicked() {
                     self.load_scene(Scene::demo_aux());
                 }
+                if ui.button("Пример: плоскопараллельное перемещение").clicked() {
+                    self.load_scene(Scene::demo_move());
+                }
                 if ui.button("Пример: дуги, эллипсоид, поверхности по сечениям").clicked() {
                     self.load_scene(Scene::demo_loft());
                 }

@@ -204,6 +204,12 @@ pub enum Def {
     /// перпендикулярно плоскости проекций `plane`, на угол `angle` (в градусах,
     /// положительный — против часовой стрелки на эпюре).
     PointRot { p: Id, c: Id, plane: RotPlane, angle: f64 },
+    /// Плоскопараллельное перемещение: точка `p`, повёрнутая вокруг проецирующей оси
+    /// через опорную точку `c` (⊥ `plane`) на `angle` градусов и сдвинутая параллельно
+    /// плоскости `plane` на `shift` — смещение её проекции на эпюре (вправо, вниз).
+    /// Проекция фигуры на `plane` сохраняет форму и размеры, на смежной плоскости точки
+    /// движутся по прямым ∥ оси.
+    PointMove { p: Id, c: Id, plane: RotPlane, angle: f64, shift: (f64, f64) },
     /// Способ совмещения: точка `p` плоскости `plane`, повёрнутая вместе с плоскостью
     /// вокруг её следа на плоскости проекций `onto` (или, если задана точка `level`, —
     /// вокруг линии уровня через неё: горизонтали, фронтали, профильной прямой) до
@@ -381,6 +387,13 @@ pub fn rotate_point(f: &Frame, c: V3, p: V3, deg: f64) -> V3 {
     c + v * cs + k.cross(v) * sn + k * (k.dot(v) * (1.0 - cs))
 }
 
+/// Плоскопараллельное перемещение точки `p`: поворот вокруг оси через `c` ⊥ плоскости
+/// с рамкой `f` на `deg` градусов и сдвиг ∥ этой плоскости на `shift` (смещение
+/// проекции на эпюре).
+pub fn move_point(f: &Frame, c: V3, p: V3, deg: f64, shift: (f64, f64)) -> V3 {
+    rotate_point(f, c, p, deg) + f.eu * dot2(shift, f.du) + f.ev * dot2(shift, f.dv)
+}
+
 /// Угол поворота (в градусах, наименьший по модулю), после которого проекция
 /// отрезка `a`–`b` на плоскость станет параллельной оси проекций (направлению `du`).
 pub fn align_angle(f: &Frame, a: V3, b: V3) -> Option<f64> {
@@ -477,6 +490,7 @@ impl Def {
             | Def::PointLL { .. }
             | Def::PointLP { .. }
             | Def::PointRot { .. }
+            | Def::PointMove { .. }
             | Def::PointAlign { .. }
             | Def::PointLS { .. }
             | Def::PointSurf { .. }
@@ -543,7 +557,7 @@ impl Def {
                 RotPlane::Main(_) => vec![seg],
             },
             Def::EpLine { a, b, .. } => a.refs().into_iter().chain(b.refs()).collect(),
-            Def::PointRot { p, c, plane, .. } => match plane {
+            Def::PointRot { p, c, plane, .. } | Def::PointMove { p, c, plane, .. } => match plane {
                 RotPlane::Aux(a) => vec![p, c, a],
                 RotPlane::Main(_) => vec![p, c],
             },
@@ -1160,6 +1174,18 @@ impl Scene {
                 },
                 fmt(angle)
             ),
+            Def::PointMove { p, c, plane, angle, shift } => format!(
+                "{} перемещена ∥ {} (опорная {}): поворот {}°, сдвиг ({}; {})",
+                n(p),
+                match plane {
+                    RotPlane::Main(pr) => pr.name().to_string(),
+                    RotPlane::Aux(a) => n(a),
+                },
+                n(c),
+                fmt(angle),
+                fmt(shift.0),
+                fmt(shift.1)
+            ),
             Def::PointLP { line, plane } => format!("{} ∩ {}", n(line), n(plane)),
             Def::SectionTrue { sect, onto, .. } => format!("натуральная величина сечения {} (совмещение с {})", n(sect), onto.name()),
             Def::SurfSection { surf, plane } => format!("сечение {} плоскостью {}", n(surf), n(plane)),
@@ -1687,6 +1713,62 @@ impl Scene {
         s
     }
 
+    /// Плоскопараллельное перемещение: треугольник ABC перемещается ∥ π₁ так, что его
+    /// горизонталь CK станет ⊥ оси x (плоскость — фронтально-проецирующая), затем ∥ π₂ —
+    /// до положения ∥ π₁: горизонтальная проекция A₂B₂C₂ — натуральная величина.
+    pub fn demo_move() -> Scene {
+        let mut s = Scene::default();
+        let (pa, pb, pc) = (V3::new(85.0, 10.0, 10.0), V3::new(45.0, 50.0, 50.0), V3::new(20.0, 15.0, 30.0));
+        let a = s.add("A".into(), Def::Point { p: pa });
+        let b = s.add("B".into(), Def::Point { p: pb });
+        let c = s.add("C".into(), Def::Point { p: pc });
+        // K на AB на высоте C: CK — горизонталь
+        let t = (pc.z - pa.z) / (pb.z - pa.z);
+        let pk = pa + (pb - pa) * t;
+        let k = s.add("K".into(), Def::Point { p: pk });
+        let segs: Vec<(Id, Id)> = vec![(a, b), (b, c), (c, a), (c, k)];
+        let names = ["AB", "BC", "CA", "CK"];
+        for ((p, q), n) in segs.iter().zip(names) {
+            s.add(n.into(), Def::Segment { a: *p, b: *q });
+        }
+        let fh = Frame::main(Proj::H);
+        // из двух поворотов на ±90° от «∥ оси» — тот, при котором фигура ближе к π₂ не уходит
+        // за неё; сдвиг — чтобы ближайшая точка была на y = 10
+        let al = align_angle(&fh, pc, pk).unwrap_or(0.0);
+        let min_y = |ang: f64| [pa, pb, pc].iter().map(|p| move_point(&fh, pa, *p, ang, (0.0, 0.0)).y).fold(f64::INFINITY, f64::min);
+        let ang1 = if min_y(al + 90.0) >= min_y(al - 90.0) { al + 90.0 } else { al - 90.0 };
+        let plane = RotPlane::Main(Proj::H);
+        let sh1 = (130.0, 10.0 - min_y(ang1));
+        let mut m1 = HashMap::new();
+        for (p, n) in [(a, "A₁"), (b, "B₁"), (c, "C₁"), (k, "K₁")] {
+            m1.insert(p, s.add(n.into(), Def::PointMove { p, c: a, plane, angle: ang1, shift: sh1 }));
+        }
+        for ((p, q), n) in segs.iter().zip(["A₁B₁", "B₁C₁", "C₁A₁", "C₁K₁"]) {
+            s.add(n.into(), Def::Segment { a: m1[p], b: m1[q] });
+        }
+        // второе перемещение ∥ π₂: фронтальная проекция (прямая) — ∥ оси x
+        let g = s.evaluate();
+        let fv = Frame::main(Proj::V);
+        let (a1, b1) = (g[&m1[&a]].as_point().unwrap_or(pa), g[&m1[&b]].as_point().unwrap_or(pb));
+        let ang2 = align_angle(&fv, a1, b1).unwrap_or(0.0);
+        let plane2 = RotPlane::Main(Proj::V);
+        let sh2 = (85.0, -10.0);
+        let mut m2 = HashMap::new();
+        for (p, n) in [(a, "A₂"), (b, "B₂"), (c, "C₂")] {
+            m2.insert(p, s.add(n.into(), Def::PointMove { p: m1[&p], c: m1[&a], plane: plane2, angle: ang2, shift: sh2 }));
+        }
+        for ((p, q), n) in segs[..3].iter().zip(["A₂B₂", "B₂C₂", "C₂A₂"]) {
+            s.add(n.into(), Def::Segment { a: m2[p], b: m2[q] });
+        }
+        s.about = "Способ плоскопараллельного перемещения. 1) ΔABC перемещается ∥ π₁: горизонтальная проекция \
+                   сохраняет форму, горизонталь C₁′K₁′ ⊥ x — плоскость становится фронтально-проецирующей \
+                   (A₁″B₁″C₁″ — прямая); на π₂ точки движутся по прямым ∥ x. 2) Перемещение ∥ π₂ до положения \
+                   A₂″B₂″ ∥ x — плоскость горизонтальная, A₂′B₂′C₂′ — натуральная величина треугольника. \
+                   Перетащите A₁′ или A₂″, чтобы сдвинуть фигуру."
+            .into();
+        s
+    }
+
     pub fn demo_aux() -> Scene {
         let mut s = Scene::default();
         let a = s.add("A".into(), Def::Point { p: V3::new(80.0, 15.0, 10.0) });
@@ -1930,6 +2012,10 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
             Def::PointRot { p, c, plane, angle } => {
                 let f = plane.frame(g).ok_or_else(|| Invalid("плоскость вращения не определена".into()))?;
                 Geo::Point(rotate_point(&f, point(c)?, point(p)?, angle))
+            }
+            Def::PointMove { p, c, plane, angle, shift } => {
+                let f = plane.frame(g).ok_or_else(|| Invalid("плоскость перемещения не определена".into()))?;
+                Geo::Point(move_point(&f, point(c)?, point(p)?, angle, shift))
             }
             Def::TrueLen { seg, field, flip } => {
                 let (a, b) = match g.get(&seg) {

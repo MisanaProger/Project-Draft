@@ -21,7 +21,7 @@
   домашнего задания (треугольник на прямой и углы наклона; пирамида заданной высоты;
   высота, двугранный угол и натуральная величина; линии пересечения поверхностей;
   прямая ∩ конус, касательная плоскость и нормаль). Открываются в пошаговом просмотре.
-- `#demo=line-plane|constraints|surfaces|aux|loft|sections|mediators|mediators2|mediators3|poly|lines`
+- `#demo=line-plane|constraints|surfaces|aux|loft|sections|mediators|mediators2|mediators3|poly|lines|move`
   — встроенные примеры; добавка `&play` — пошаговый просмотр.
 - `#scene=<encodeURIComponent(JSON сцены)>` — открыть свою сцену.
 - `#tasks=<encodeURIComponent(JSON заданий)>` — импорт заданий.

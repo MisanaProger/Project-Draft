@@ -443,7 +443,10 @@ impl View2D {
                             top.push(Shape::circle_stroke(q, 5.5, Stroke::new(1.0, col)));
                         }
                         // точку на поверхности можно двигать в поле, где задана её проекция
-                        let movable = free || matches!(o.def, Def::PointSurf { proj, .. } if proj == *pr);
+                        // перемещённую точку (плоскопараллельное перемещение) — в поле плоскости перемещения
+                        let movable = free
+                            || matches!(o.def, Def::PointSurf { proj, .. } if proj == *pr)
+                            || matches!(o.def, Def::PointMove { plane: crate::scene::RotPlane::Main(mp), .. } if mp == *pr);
                         hits.push(Hit::Point(q, o.id, *pr, movable));
                         if st.show_labels {
                             point_labels.push((q, sub(&o.name, i as u8 + 1), col));
@@ -1278,6 +1281,25 @@ impl View2D {
                 }
             }
         }
+        // плоскопараллельное перемещение: на смежной плоскости точки движутся по прямым ∥ оси
+        for o in scene.objects.iter().filter(|o| o.visible) {
+            if let Def::PointMove { p, plane, .. } = o.def
+                && let (Some(pp), Some(q)) = (geo.get(&p).and_then(|x| x.as_point()), geo.get(&o.id).and_then(|x| x.as_point()))
+            {
+                let partner = match plane {
+                    crate::scene::RotPlane::Main(Proj::V) => Some(crate::scene::Frame::main(Proj::H)),
+                    crate::scene::RotPlane::Main(_) => Some(crate::scene::Frame::main(Proj::V)),
+                    crate::scene::RotPlane::Aux(a) => match geo.get(&a) {
+                        Some(Geo::Aux(ag)) => Some(ag.base_frame),
+                        _ => None,
+                    },
+                };
+                if let Some(pf) = partner {
+                    let (a, b) = (m.map2(pf.epure_of(pp)), m.map2(pf.epure_of(q)));
+                    shapes.push(tagged(Ln::Construct, vec![a, b], Stroke::new(0.9, link_color())));
+                }
+            }
+        }
         // способ совмещения: ось (след или линия уровня), пути точек ⊥ оси и — для выбранной
         // точки — построение радиуса прямоугольным треугольником
         {
@@ -1646,6 +1668,7 @@ impl View2D {
             match self.drag_point {
                 Some((id, pr)) => {
                     if let Some(pos) = resp.interact_pointer_pos() {
+                        let mut move_drag = None;
                         let (mut a, mut b) = m.unmap(pr, pos);
                         if st.snap > 0.0 {
                             a = (a / st.snap).round() * st.snap;
@@ -1664,7 +1687,28 @@ impl View2D {
                                 *uv = (a, b);
                                 out.moved = Some((id, pr));
                             }
+                            Some(Def::PointMove { plane: crate::scene::RotPlane::Main(mp), c, angle, shift, .. }) if *mp == pr => {
+                                if let Some(cur) = geo.get(&id).and_then(|x| x.as_point()) {
+                                    let (w0, w1) = (m.unmap2(m.map(pr, cur)), m.unmap2(pos));
+                                    let mut ns = (shift.0 + w1.0 - w0.0, shift.1 + w1.1 - w0.1);
+                                    if st.snap > 0.0 {
+                                        ns = ((ns.0 / st.snap).round() * st.snap, (ns.1 / st.snap).round() * st.snap);
+                                    }
+                                    move_drag = Some(((*c, *mp, *angle, *shift), ns));
+                                }
+                            }
                             _ => {}
+                        }
+                        // сдвиг — общий для всех точек этого перемещения
+                        if let Some(((c0, p0, a0, s0), ns)) = move_drag {
+                            for o in &mut scene.objects {
+                                if let Def::PointMove { c, plane: crate::scene::RotPlane::Main(mp), angle, shift, .. } = &mut o.def
+                                    && (*c, *mp, *angle, *shift) == (c0, p0, a0, s0)
+                                {
+                                    *shift = ns;
+                                }
+                            }
+                            out.moved = Some((id, pr));
                         }
                     }
                 }

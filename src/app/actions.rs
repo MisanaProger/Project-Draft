@@ -331,6 +331,33 @@ impl DgApp {
         }
     }
 
+    /// Плоскопараллельное перемещение: копии объектов, повёрнутые вокруг проецирующей оси
+    /// через опорную точку и сдвинутые параллельно плоскости проекций.
+    pub(super) fn create_move(&mut self) {
+        let spec = self.form.slot_spec();
+        if self.form.slots.len() < spec.len() {
+            self.form.message = Some((false, format!("Укажите: {}", spec[self.form.slots.len()].0.to_lowercase())));
+            return;
+        }
+        let c = self.form.slots[0];
+        let objs: Vec<Id> = self.form.slots[1..].to_vec();
+        let plane = Self::rot_plane_ref(self.rot_plane());
+        let (angle, shift) = (self.form.rot_angle, self.form.move_shift);
+        match self.transform_copies(&objs, &[], &|a, n| a.rot_name(n), &|p| Def::PointMove { p, c, plane, angle, shift }) {
+            Ok(res) => {
+                let what = format!(
+                    "плоскопараллельное перемещение ∥ {} (поворот {}°, сдвиг {}; {}) — перетащите копию, чтобы сдвинуть",
+                    self.plane_name(self.rot_plane()),
+                    fmt(angle),
+                    fmt(shift.0),
+                    fmt(shift.1)
+                );
+                self.finish_copies(res, what);
+            }
+            Err(e) => self.form.message = Some((false, e)),
+        }
+    }
+
     /// Способ совмещения: копии объектов плоскости, повёрнутые вместе с ней до положения,
     /// параллельного плоскости проекций (или обратно).
     pub(super) fn create_alignment(&mut self) {
@@ -472,6 +499,10 @@ impl DgApp {
     pub(super) fn create_object(&mut self) {
         if self.form.tool == Tool::Rotate {
             self.create_rotation();
+            return;
+        }
+        if self.form.tool == Tool::Move {
+            self.create_move();
             return;
         }
         if self.form.tool == Tool::Align {

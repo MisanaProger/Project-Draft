@@ -165,7 +165,7 @@ impl DgApp {
         let (w, c) = if active && !filled { (1.5, accent) } else { (1.0, gray(190)) };
         ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 0.5, egui::Stroke::new(w, c));
         if filled && resp.interact(egui::Sense::click()).on_hover_text("Щёлкните, чтобы очистить").clicked() {
-            if (matches!(self.form.tool, Tool::Rotate | Tool::Sweep) && idx >= 2)
+            if (matches!(self.form.tool, Tool::Rotate | Tool::Move | Tool::Sweep) && idx >= 2)
                 || self.form.tool == Tool::Loft
                 || (self.form.tool == Tool::Align && idx >= self.form.slot_spec().len())
             {
@@ -340,12 +340,12 @@ impl DgApp {
                 }
             });
         }
-        if tool == Tool::Rotate {
+        if matches!(tool, Tool::Rotate | Tool::Move) {
             let cur = self.rot_plane();
             let mut pick = cur;
             let align = self.rot_align_angle();
             ui.horizontal(|ui| {
-                ui.label("Ось вращения ⊥");
+                ui.label(if tool == Tool::Move { "Перемещение ∥" } else { "Ось вращения ⊥" });
                 underline(&egui::ComboBox::from_id_salt("dlg_rot_plane")
                     .width(120.0)
                     .selected_text(self.plane_name(cur))
@@ -377,6 +377,14 @@ impl DgApp {
                     self.form.rot_angle = (a * 100.0).round() / 100.0;
                 }
             });
+            if tool == Tool::Move {
+                ui.horizontal(|ui| {
+                    ui.label("Сдвиг на эпюре: →");
+                    reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.move_shift.0).speed(0.5)));
+                    ui.label("↓");
+                    reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.move_shift.1).speed(0.5)));
+                });
+            }
         }
         if matches!(tool, Tool::Point) {
             let axes = self.point_axes();
@@ -407,7 +415,7 @@ impl DgApp {
         let has_r = level_axis || (tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Sphere);
         egui::Grid::new("dlg_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             // у вращения имена даются по исходным: A → A₁
-            if !matches!(tool, Tool::Rotate | Tool::Align | Tool::EpLine | Tool::TrueLen) {
+            if !matches!(tool, Tool::Rotate | Tool::Move | Tool::Align | Tool::EpLine | Tool::TrueLen) {
                 ui.label("Имя");
                 reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(150.0)));
                 ui.end_row();
@@ -564,7 +572,7 @@ impl DgApp {
             for (i, (label, _)) in spec.iter().enumerate() {
                 self.selection_box(ui, label, i);
             }
-            if tool == Tool::Rotate && self.form.slots.len() >= 2 {
+            if matches!(tool, Tool::Rotate | Tool::Move) && self.form.slots.len() >= 2 {
                 let n = self.form.slots.len();
                 for i in 2..=n {
                     self.selection_box(ui, &format!("Объект {i}"), i);
@@ -608,6 +616,9 @@ impl DgApp {
                             в натуральную величину и следуют за исходными. На эпюре — пути точек (⊥ оси) и, \
                             для выбранной точки, построение радиуса прямоугольным треугольником. \
                             «Положение» — промежуточные положения при повороте (наглядно в 3D).",
+            Tool::Move => "Угол: плюс — против часовой стрелки; сдвиг — смещение проекции на эпюре (вправо, вниз). \
+                           Создаётся перемещённая копия (A → A₁); её проекцию в поле плоскости можно \
+                           перетаскивать — вместе с ней сдвигается вся фигура.",
             Tool::Rotate => "Плюс — против часовой стрелки на эпюре. Создаётся повёрнутая копия (A → A₁), \
                              она следует за исходным объектом.",
             Tool::Spline => "✔ / Enter — готово; щелчок по первой точке — замкнуть кривую.",

@@ -20,7 +20,7 @@ use super::*;
 pub type Demo = (&'static str, fn() -> Scene);
 
 /// Встроенные примеры по именам для `#demo=…`.
-pub const DEMOS: [Demo; 11] = [
+pub const DEMOS: [Demo; 12] = [
     ("line-plane", Scene::demo),
     ("constraints", Scene::demo_constraints),
     ("surfaces", Scene::demo_surfaces),
@@ -32,6 +32,7 @@ pub const DEMOS: [Demo; 11] = [
     ("mediators3", Scene::demo_mediators3),
     ("poly", Scene::demo_poly),
     ("lines", Scene::demo_lines),
+    ("move", Scene::demo_move),
 ];
 
 /// Что открыть по ссылке.
