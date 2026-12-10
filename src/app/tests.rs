@@ -1288,3 +1288,28 @@ fn axonometry_export() {
     let svg = crate::export::to_svg(&cap);
     assert!(svg.matches("<polyline").count() + svg.matches("<path").count() > 20);
 }
+
+/// Окно задания с вариантом и пошаговой проверкой отрисовывается.
+#[test]
+fn task_window_steps() {
+    let mut app = DgApp::default();
+    app.task_variant = 4;
+    app.start_task(TaskSrc::Builtin(7));
+    let geo = app.scene.evaluate();
+    if let Some(ts) = &mut app.task {
+        assert_eq!(ts.variant, 4);
+        ts.steps = Some(crate::tasks::check_steps(&crate::tasks::TASKS[7], &app.scene, &geo, &ts.given));
+    }
+    app.tasks_win = true;
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+    }
+    assert!(app.task.as_ref().unwrap().steps.as_ref().unwrap()[0].1 == Some(false));
+}
