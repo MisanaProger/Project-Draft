@@ -494,7 +494,8 @@ impl View2D {
                             }
                         }
                     }
-                    if st.show_traces {
+                    // у плоскости, заданной следами, следы видны всегда
+                    if st.show_traces || matches!(o.def, Def::PlaneTraces { .. }) {
                         let traces = [
                             (Proj::H, V3::Z, "h"),
                             (Proj::V, V3::Y, "f"),
@@ -507,7 +508,17 @@ impl View2D {
                             let Some(t) = intersect_planes(*pl, Plane3 { n, d: 0.0 }) else {
                                 continue;
                             };
-                            let Some((a, b)) = bx.clip_line(t) else { continue };
+                            // плоскость, заданная следами: h₀ и f₀ — лучи из точки схода X
+                            let ray = match (o.def.clone(), pr) {
+                                (Def::PlaneTraces { x, ah, af }, Proj::H | Proj::V) => {
+                                    let a = if pr == Proj::H { ah } else { af }.to_radians();
+                                    let d = if pr == Proj::H { V3::new(a.cos(), a.sin(), 0.0) } else { V3::new(a.cos(), 0.0, a.sin()) };
+                                    let len = ((bx.max - bx.min).len() * 0.45).max(60.0);
+                                    Some((V3::new(x, 0.0, 0.0), V3::new(x, 0.0, 0.0) + d * len))
+                                }
+                                _ => None,
+                            };
+                            let Some((a, b)) = ray.or_else(|| bx.clip_line(t)) else { continue };
                             let (qa, qb) = (m.map(pr, a), m.map(pr, b));
                             if sel {
                                 shapes.push(Shape::line_segment(
@@ -526,6 +537,14 @@ impl View2D {
                                 };
                                 let at = far.0 + (far.1 - far.0).normalized() * 24.0;
                                 labels.push(Lbl::along(at, far.1 - far.0, format!("{letter}₀{}", o.name), font.clone(), col));
+                            }
+                        }
+                        // точка схода следов X на оси x
+                        if let Def::PlaneTraces { x, .. } = o.def {
+                            let q = m.map(Proj::H, V3::new(x, 0.0, 0.0));
+                            top.push(Shape::circle_filled(q, 3.0, col));
+                            if st.show_labels {
+                                point_labels.push((q, format!("X{}", o.name), col));
                             }
                         }
                     }

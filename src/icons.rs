@@ -50,6 +50,9 @@ pub enum Icon {
     LineSurf,
     SurfSurf,
     PointSurf,
+    PerpLine,
+    PlaneLines,
+    Tangent,
 }
 
 /// Нарисовать иконку в квадрате `r` цветом `c` (акцент — `acc`).
@@ -326,6 +329,29 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
                 .collect();
             p.add(Shape::line(par, Stroke::new(1.1 * s, acc)));
             dot(at(14.5, 15.4), 2.2, acc);
+        }
+        Icon::PerpLine => {
+            // плоскость, перпендикуляр из точки и знак прямого угла у основания
+            quad([at(2.0, 19.0), at(7.0, 12.0), at(22.0, 12.0), at(17.0, 19.0)], fill);
+            line(at(12.0, 3.0), at(12.0, 15.5), st);
+            line(at(12.0, 12.5), at(15.0, 12.5), thin);
+            line(at(15.0, 12.5), at(15.0, 15.5), thin);
+            dot(at(12.0, 3.5), 2.4, acc);
+            dot(at(12.0, 15.5), 2.2, acc);
+        }
+        Icon::PlaneLines => {
+            // треугольник плоскости, горизонталь h и линия ската
+            p.add(Shape::convex_polygon(vec![at(3.0, 20.0), at(12.0, 3.0), at(21.0, 16.0)], fill, thin));
+            line(at(7.5, 11.5), at(18.6, 12.5), Stroke::new(1.8 * s, acc));
+            line(at(12.6, 12.0), at(11.0, 19.0), st);
+            p.text(at(20.5, 8.0), egui::Align2::CENTER_CENTER, "h", egui::FontId::proportional(7.0 * s), acc);
+        }
+        Icon::Tangent => {
+            // сфера, касательная плоскость и нормаль
+            p.circle_stroke(at(10.0, 14.0), 7.0 * s, st);
+            quad([at(9.0, 9.0), at(17.0, 3.0), at(23.0, 6.5), at(15.0, 12.5)], fill);
+            line(at(15.0, 8.0), at(20.0, 15.0), Stroke::new(1.6 * s, acc));
+            dot(at(15.0, 8.0), 2.2, acc);
         }
         Icon::Loft => {
             // три сечения-эллипса и образующие между ними

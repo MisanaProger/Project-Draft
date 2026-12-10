@@ -239,6 +239,9 @@ fn kind_icon(def: &Def) -> Icon {
         Def::SurfInter { .. } => Icon::SurfSurf,
         Def::PointLS { .. } => Icon::LineSurf,
         Def::PointSurf { .. } => Icon::PointSurf,
+        Def::PointFoot { .. } | Def::LinePerp { .. } | Def::LinePar { .. } => Icon::PerpLine,
+        Def::PlaneLine { .. } => Icon::PlaneLines,
+        Def::PlaneTangent { .. } | Def::LineNormal { .. } => Icon::Tangent,
         _ => Icon::Plane,
     }
 }

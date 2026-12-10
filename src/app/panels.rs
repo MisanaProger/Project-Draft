@@ -39,6 +39,9 @@ impl DgApp {
                 if ui.button("Пример: поверхности").clicked() {
                     self.load_scene(Scene::demo_surfaces());
                 }
+                if ui.button("Пример: перпендикуляр, главные линии плоскости, следы, касательная").clicked() {
+                    self.load_scene(Scene::demo_lines());
+                }
                 if ui.button("Пример: замена плоскостей проекций").clicked() {
                     self.load_scene(Scene::demo_aux());
                 }

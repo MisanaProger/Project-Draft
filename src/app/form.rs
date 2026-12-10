@@ -33,6 +33,12 @@ pub(super) enum Tool {
     LineSurf,
     SurfSurf,
     PointSurf,
+    /// Прямая через точку: перпендикуляр к плоскости / прямой, параллельная прямой.
+    Through,
+    /// Главные линии плоскости и линии наибольшего наклона.
+    PlaneLines,
+    /// Касательная плоскость и нормаль к поверхности.
+    Tangent,
     Dimension,
     Coincident,
     Parallel,
@@ -73,7 +79,8 @@ pub(super) const BAR: &[&[BarItem]] = {
         ],
         &[
             Many("Пересечения", &[PointLL, PointLP, LinePP]),
-            Many("Поверхности: точки, линии, сечения", &[PointSurf, LineSurf, SurfPlane, SurfSurf]),
+            Many("Перпендикуляр, параллельная, линии плоскости", &[Through, PlaneLines]),
+            Many("Поверхности: точки, линии, сечения", &[PointSurf, LineSurf, SurfPlane, SurfSurf, Tangent]),
         ],
         &[
             Many("Способы преобразования чертежа", &[AuxPlane, Rotate, Align]),
@@ -89,13 +96,14 @@ pub(super) const BAR: &[&[BarItem]] = {
 
 impl Tool {
     /// Группы панели инструментов (разделяются чертой, как в Onshape).
-    pub(super) const GROUPS: [&'static [Tool]; 10] = [
+    pub(super) const GROUPS: [&'static [Tool]; 11] = [
         &[Tool::Select],
         &[Tool::Point, Tool::Segment, Tool::Line, Tool::Plane3, Tool::Plane],
         &[Tool::Circle, Tool::Arc, Tool::Spline, Tool::Bezier, Tool::CurveEq],
         &[Tool::Ruled, Tool::NonRuled, Tool::Loft, Tool::Sweep, Tool::Prism, Tool::Pyramid],
         &[Tool::PointLL, Tool::PointLP, Tool::LinePP],
-        &[Tool::PointSurf, Tool::LineSurf, Tool::SurfPlane, Tool::SurfSurf],
+        &[Tool::Through, Tool::PlaneLines],
+        &[Tool::PointSurf, Tool::LineSurf, Tool::SurfPlane, Tool::SurfSurf, Tool::Tangent],
         &[Tool::AuxPlane, Tool::Rotate, Tool::Align],
         &[Tool::TrueLen, Tool::EpLine, Tool::Unfold],
         &[
@@ -144,6 +152,9 @@ impl Tool {
             Tool::LineSurf => Icon::LineSurf,
             Tool::SurfSurf => Icon::SurfSurf,
             Tool::PointSurf => Icon::PointSurf,
+            Tool::Through => Icon::PerpLine,
+            Tool::PlaneLines => Icon::PlaneLines,
+            Tool::Tangent => Icon::Tangent,
             Tool::Dimension => Icon::Dimension,
             Tool::Coincident => Icon::Coincident,
             Tool::Parallel => Icon::Parallel,
@@ -192,6 +203,9 @@ impl Tool {
             Tool::LineSurf => "Пересечение прямой с поверхностью",
             Tool::SurfSurf => "Пересечение поверхностей",
             Tool::PointSurf => "Точка на поверхности",
+            Tool::Through => "Перпендикуляр / параллельная",
+            Tool::PlaneLines => "Линии плоскости: h, f, p, линия ската",
+            Tool::Tangent => "Касательная плоскость, нормаль",
             Tool::Dimension => "Размер",
             Tool::Coincident => "Совпадение / принадлежность",
             Tool::Parallel => "Параллельность",
@@ -256,6 +270,14 @@ impl Tool {
             Tool::PointSurf => "Точка на поверхности по одной проекции: щёлкните поверхность, затем место \
                                 в любом поле — недостающая проекция строится по параллели (сечению уровня). \
                                 Точки ставятся цепочкой, Esc — завершить",
+            Tool::Through => "Прямая через точку: перпендикуляр к плоскости или прямой (с основанием — \
+                              расстояние от точки), нормаль к плоскости, прямая ∥ прямой. Щёлкните точку, \
+                              затем плоскость или прямую",
+            Tool::PlaneLines => "Главные линии плоскости через точку: горизонталь, фронталь, профильная прямая; \
+                                 линия наибольшего наклона к π₁ или π₂ (угол плоскости с ней — в свойствах). \
+                                 Щёлкните плоскость, затем точку",
+            Tool::Tangent => "Касательная плоскость или нормаль к поверхности в её точке: щёлкните поверхность, \
+                              затем точку на ней (например, построенную инструментом «Точка на поверхности»)",
             Tool::Dimension => "Размер в проекции: отрезок → длина проекции; две точки или точка и прямая → \
                                 расстояние; две прямые → угол",
             Tool::Coincident => "Совпадение проекций двух точек или принадлежность проекции точки проекции прямой",
@@ -320,8 +342,10 @@ impl Tool {
 
     pub(super) fn result_kind(self) -> Kind {
         match self {
-            Tool::Segment | Tool::Line | Tool::LinePP => Kind::Linear,
+            Tool::Segment | Tool::Line | Tool::LinePP | Tool::PlaneLines => Kind::Linear,
+            Tool::Through => Kind::Linear,
             Tool::Plane | Tool::Plane3 => Kind::Plane,
+            Tool::Tangent => Kind::Plane,
             Tool::Circle | Tool::Arc | Tool::Spline | Tool::Bezier | Tool::CurveEq => Kind::Curve,
             Tool::Ruled | Tool::NonRuled | Tool::Loft | Tool::Sweep => Kind::Surface,
             Tool::AuxPlane => Kind::Aux,
@@ -341,10 +365,11 @@ pub(super) enum PlaneMode {
     Projecting,
     Perp,
     Parallel,
+    Traces,
 }
 
 impl PlaneMode {
-    pub(super) const ALL: [PlaneMode; 7] = [
+    pub(super) const ALL: [PlaneMode; 8] = [
         PlaneMode::ThreePoints,
         PlaneMode::PointLine,
         PlaneMode::TwoLines,
@@ -352,6 +377,7 @@ impl PlaneMode {
         PlaneMode::Projecting,
         PlaneMode::Perp,
         PlaneMode::Parallel,
+        PlaneMode::Traces,
     ];
     pub(super) fn title(self) -> &'static str {
         match self {
@@ -362,6 +388,7 @@ impl PlaneMode {
             PlaneMode::Projecting => "проецирующая через прямую",
             PlaneMode::Perp => "через точку ⊥ прямой",
             PlaneMode::Parallel => "через точку ∥ плоскости",
+            PlaneMode::Traces => "следами (h₀, f₀, точка схода X)",
         }
     }
 }
@@ -427,6 +454,33 @@ impl SurfMode {
             SurfMode::SphereCP => "сфера (центр + точка на ней)",
             SurfMode::Ellipsoid => "эллипсоид (центр, полуоси)",
             SurfMode::Torus => "тор",
+        }
+    }
+}
+
+/// Режим инструмента «Перпендикуляр / параллельная».
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum ThroughMode {
+    /// Перпендикуляр из точки на плоскость: основание K и отрезок PK.
+    #[default]
+    PerpPlane,
+    /// Перпендикуляр из точки на прямую: основание K и отрезок PK.
+    PerpLine,
+    /// Прямая через точку ⊥ плоскости (без основания).
+    Normal,
+    /// Прямая через точку ∥ прямой.
+    Parallel,
+}
+
+impl ThroughMode {
+    pub(super) const ALL: [ThroughMode; 4] =
+        [ThroughMode::PerpPlane, ThroughMode::PerpLine, ThroughMode::Normal, ThroughMode::Parallel];
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            ThroughMode::PerpPlane => "перпендикуляр к плоскости (с основанием)",
+            ThroughMode::PerpLine => "перпендикуляр к прямой (с основанием)",
+            ThroughMode::Normal => "прямая ⊥ плоскости",
+            ThroughMode::Parallel => "прямая ∥ прямой",
         }
     }
 }
@@ -521,6 +575,12 @@ pub(super) struct Form {
     pub(super) surf_back: bool,
     /// Призма / пирамида: основание замкнуто, ждём вершину.
     pub(super) poly_closed: bool,
+    pub(super) through_mode: ThroughMode,
+    pub(super) plane_line: Option<PlaneLineKind>,
+    /// Касательная: нормаль вместо плоскости.
+    pub(super) tangent_normal: bool,
+    /// Плоскость следами: x точки схода, углы h₀ и f₀ с осью x.
+    pub(super) traces: [f64; 3],
 }
 
 /// Определение объекта, построенного только по точкам, с заменой точек (`None` — объект
@@ -592,6 +652,12 @@ impl Form {
             Tool::LineSurf => vec![("Прямая", LN), ("Поверхность", SRF)],
             Tool::SurfSurf => vec![("Поверхность 1", SRF), ("Поверхность 2", SRF)],
             Tool::PointSurf => vec![("Поверхность", SRF)],
+            Tool::Through => match self.through_mode {
+                ThroughMode::PerpPlane | ThroughMode::Normal => vec![("Точка", P), ("Плоскость", PL)],
+                ThroughMode::PerpLine | ThroughMode::Parallel => vec![("Точка", P), ("Прямая", LN)],
+            },
+            Tool::PlaneLines => vec![("Плоскость", PL), ("Точка", P)],
+            Tool::Tangent => vec![("Поверхность", SRF), ("Точка на поверхности", P)],
             Tool::Rotate => vec![("Центр (ось через точку)", P), ("Объект", ROT)],
             Tool::Align if self.align_level => {
                 vec![("Плоскость", PLN), ("Точка линии уровня", P), ("Объект", ROT)]
@@ -634,6 +700,7 @@ impl Form {
                 PlaneMode::Projecting => vec![("Прямая", LN)],
                 PlaneMode::Perp => vec![("Точка", P), ("Прямая", LN)],
                 PlaneMode::Parallel => vec![("Точка", P), ("Плоскость", PL)],
+                PlaneMode::Traces => vec![],
             },
             _ => vec![],
         }
@@ -748,7 +815,22 @@ impl Form {
                 },
                 PlaneMode::Perp => Def::PlanePerp { p: ids[0], line: ids[1] },
                 PlaneMode::Parallel => Def::PlanePar { p: ids[0], plane: ids[1] },
+                PlaneMode::Traces => {
+                    let [x, ah, af] = self.traces;
+                    Def::PlaneTraces { x, ah, af }
+                }
             },
+            Tool::Through => match self.through_mode {
+                // с основанием: отрезок до основания строится в create_object
+                ThroughMode::PerpPlane | ThroughMode::PerpLine => Def::PointFoot { p: ids[0], to: ids[1] },
+                ThroughMode::Normal => Def::LinePerp { p: ids[0], to: ids[1] },
+                ThroughMode::Parallel => Def::LinePar { p: ids[0], line: ids[1] },
+            },
+            Tool::PlaneLines => {
+                Def::PlaneLine { plane: ids[0], p: ids[1], kind: self.plane_line.unwrap_or(PlaneLineKind::H) }
+            }
+            Tool::Tangent if self.tangent_normal => Def::LineNormal { surf: ids[0], p: ids[1] },
+            Tool::Tangent => Def::PlaneTangent { surf: ids[0], p: ids[1] },
             _ => return Err("Это не построение".into()),
         })
     }
@@ -904,6 +986,9 @@ impl Form {
             Tool::CurveEq => "Задайте x(t), y(t), z(t) и границы t в диалоге (или выберите готовую кривую), затем ✔ / Enter.".into(),
             Tool::Plane if self.plane_mode == PlaneMode::Level => {
                 "Задайте вид и значение в диалоге и нажмите ✓.".into()
+            }
+            Tool::Plane if self.plane_mode == PlaneMode::Traces => {
+                "Задайте точку схода следов X на оси x и углы следов h₀ и f₀ с осью x, затем ✓ / Enter.".into()
             }
             Tool::Dimension => match self.slots.len() {
                 0 => "Щёлкните проекцию отрезка, точки или прямой на эпюре.".into(),

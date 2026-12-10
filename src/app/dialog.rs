@@ -179,8 +179,14 @@ impl DgApp {
 
     pub(super) fn tool_params(&mut self, ui: &mut egui::Ui) {
         let tool = self.form.tool;
-        let before =
-            (self.form.plane_mode, self.form.circle_mode, self.form.ruled_mode, self.form.surf_mode, self.form.arc_mode);
+        let before = (
+            self.form.plane_mode,
+            self.form.circle_mode,
+            self.form.ruled_mode,
+            self.form.surf_mode,
+            self.form.arc_mode,
+            self.form.through_mode,
+        );
         match tool {
             Tool::Plane => {
                 underline(&egui::ComboBox::from_id_salt("dlg_plane_mode")
@@ -220,6 +226,30 @@ impl DgApp {
                         }
                     }).response);
             }
+            Tool::Through => {
+                underline(&egui::ComboBox::from_id_salt("dlg_through_mode")
+                    .width(260.0)
+                    .selected_text(self.form.through_mode.title())
+                    .show_ui(ui, |ui| {
+                        for m in ThroughMode::ALL {
+                            ui.selectable_value(&mut self.form.through_mode, m, m.title());
+                        }
+                    }).response);
+            }
+            Tool::PlaneLines => {
+                let k = self.form.plane_line.get_or_insert(PlaneLineKind::H);
+                ui.vertical(|ui| {
+                    for m in PlaneLineKind::ALL {
+                        ui.radio_value(k, m, m.title());
+                    }
+                });
+            }
+            Tool::Tangent => {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.form.tangent_normal, false, "касательная плоскость");
+                    ui.selectable_value(&mut self.form.tangent_normal, true, "нормаль");
+                });
+            }
             Tool::NonRuled => {
                 underline(&egui::ComboBox::from_id_salt("dlg_surf_mode")
                     .width(260.0)
@@ -236,7 +266,14 @@ impl DgApp {
             self.form.plane_mode = PlaneMode::PointLine;
         }
         if before
-            != (self.form.plane_mode, self.form.circle_mode, self.form.ruled_mode, self.form.surf_mode, self.form.arc_mode)
+            != (
+                self.form.plane_mode,
+                self.form.circle_mode,
+                self.form.ruled_mode,
+                self.form.surf_mode,
+                self.form.arc_mode,
+                self.form.through_mode,
+            )
         {
             self.form.reset_input();
         }
@@ -499,6 +536,19 @@ impl DgApp {
                 ui.label("c");
                 reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.level).speed(0.5)));
                 ui.end_row();
+            }
+            if tool == Tool::Plane && self.form.plane_mode == PlaneMode::Traces {
+                if self.form.traces == [0.0; 3] {
+                    self.form.traces = [90.0, 30.0, 45.0];
+                }
+                let labels = ["x точки схода X", "угол h₀ с осью x, °", "угол f₀ с осью x, °"];
+                for (i, l) in labels.iter().enumerate() {
+                    ui.label(*l);
+                    let dv = egui::DragValue::new(&mut self.form.traces[i]).speed(if i == 0 { 0.5 } else { 1.0 });
+                    let dv = if i == 0 { dv } else { dv.range(-180.0..=180.0) };
+                    reg(&mut self.form.fields, true, ui.add(dv));
+                    ui.end_row();
+                }
             }
             if tool == Tool::Plane && self.form.plane_mode == PlaneMode::Projecting {
                 ui.label("Вид");

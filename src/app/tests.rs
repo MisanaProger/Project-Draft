@@ -986,3 +986,141 @@ fn bench_frame() {
         println!("n={n:4}  objects={:5}  idle={ms:8.2} ms  drag={drag:8.2} ms  pan={pan:8.2} ms  evaluate={ev:7.2} ms", app.scene.objects.len());
     }
 }
+
+fn pt(g: &HashMap<Id, Geo>, id: Id) -> V3 {
+    g[&id].as_point().unwrap()
+}
+
+/// Перпендикуляр к плоскости и к прямой (с основанием), прямая ∥ прямой.
+#[test]
+fn perpendiculars_and_parallel() {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(10.0, 10.0, 0.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(80.0, 20.0, 30.0) });
+    let c = s.add("C".into(), Def::Point { p: V3::new(40.0, 60.0, 10.0) });
+    let pl = s.add("α".into(), Def::Plane3P { a, b, c });
+    let d = s.add("D".into(), Def::Point { p: V3::new(30.0, 20.0, 60.0) });
+    let ab = s.add("AB".into(), Def::Segment { a, b });
+    let k = s.add("K".into(), Def::PointFoot { p: d, to: pl });
+    let m = s.add("M".into(), Def::PointFoot { p: d, to: ab });
+    let n = s.add("n".into(), Def::LinePerp { p: d, to: ab });
+    let q = s.add("q".into(), Def::LinePar { p: d, line: ab });
+    let g = s.evaluate();
+    let plane = g[&pl].as_plane().unwrap();
+    let (pd, pk) = (pt(&g, d), pt(&g, k));
+    assert!(plane.signed_dist(pk).abs() < 1e-9);
+    assert!((pd - pk).normalized().cross(plane.n).len() < 1e-9, "DK ∥ нормали");
+    assert!(((pd - pk).len() - plane.signed_dist(pd).abs()).abs() < 1e-9);
+    let dir = pt(&g, b) - pt(&g, a);
+    assert!((pt(&g, m) - pd).dot(dir).abs() < 1e-6, "DM ⊥ AB");
+    let ln = g[&n].as_line().unwrap();
+    assert!(ln.d.dot(dir).abs() < 1e-9);
+    assert!(g[&q].as_line().unwrap().d.cross(dir.normalized()).len() < 1e-9);
+
+    // инструмент: точка D, плоскость α → основание и отрезок-перпендикуляр
+    let mut app = DgApp { scene: s, ..Default::default() };
+    app.set_tool(Tool::Through);
+    let n0 = app.scene.objects.len();
+    app.handle_pick(Some(d), None);
+    app.handle_pick(Some(pl), None);
+    assert_eq!(app.scene.objects.len(), n0 + 2, "{:?}", app.form.message);
+    let last = app.scene.objects.last().unwrap();
+    assert!(matches!(last.def, Def::Segment { a, .. } if a == d));
+    assert!(app.form.message.as_ref().unwrap().1.contains("расстояние"));
+    // точка на плоскости — вместо отрезка прямая ⊥ плоскости
+    let n1 = app.scene.objects.len();
+    app.handle_pick(Some(a), None);
+    app.handle_pick(Some(pl), None);
+    assert_eq!(app.scene.objects.len(), n1 + 1);
+    assert!(matches!(app.scene.objects.last().unwrap().def, Def::LinePerp { .. }));
+}
+
+/// Горизонталь, фронталь и линия ската плоскости треугольника.
+#[test]
+fn plane_main_lines() {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(10.0, 10.0, 5.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(80.0, 20.0, 40.0) });
+    let c = s.add("C".into(), Def::Point { p: V3::new(40.0, 60.0, 25.0) });
+    let pl = s.add("α".into(), Def::Plane3P { a, b, c });
+    // через средние по высоте / глубине вершины: линии пересекают треугольник
+    let h = s.add("h".into(), Def::PlaneLine { plane: pl, p: c, kind: PlaneLineKind::H });
+    let f = s.add("f".into(), Def::PlaneLine { plane: pl, p: b, kind: PlaneLineKind::F });
+    let sl = s.add("s".into(), Def::PlaneLine { plane: pl, p: c, kind: PlaneLineKind::SlopeH });
+    let g = s.evaluate();
+    let plane = g[&pl].as_plane().unwrap();
+    // внутри треугольника — отрезки, лежащие в плоскости
+    let Geo::Segment(h0, h1) = g[&h] else { panic!("{:?}", g[&h]) };
+    assert!((h0.z - 25.0).abs() < 1e-9 && (h1.z - 25.0).abs() < 1e-9, "горизонталь на высоте C");
+    assert!(plane.signed_dist(h0).abs() < 1e-9 && plane.signed_dist(h1).abs() < 1e-9);
+    assert!((h0 - pt(&g, c)).len() < 1e-6 || (h1 - pt(&g, c)).len() < 1e-6, "через вершину C");
+    let Geo::Segment(f0, f1) = g[&f] else { panic!() };
+    assert!((f0.y - f1.y).abs() < 1e-9);
+    let ls = g[&sl].as_line().unwrap();
+    assert!(ls.d.dot(h1 - h0).abs() < 1e-6, "линия ската ⊥ горизонтали");
+    // угол линии ската с π₁ = углу плоскости с π₁
+    let line_ang = ls.d.normalized().z.abs().asin();
+    let plane_ang = plane.n.z.abs().acos();
+    assert!((line_ang - plane_ang).abs() < 1e-9);
+    // горизонтальная плоскость: горизонтали не определены — понятная ошибка
+    let mut s2 = Scene::default();
+    let lv = s2.add("β".into(), Def::PlaneLevel { axis: Axis::Z, value: 10.0 });
+    let p = s2.add("P".into(), Def::Point { p: V3::new(1.0, 2.0, 3.0) });
+    let x = s2.add("x".into(), Def::PlaneLine { plane: lv, p, kind: PlaneLineKind::SlopeH });
+    assert!(matches!(&s2.evaluate()[&x], Geo::Invalid(e) if e.contains("наклона")));
+}
+
+/// Плоскость по следам: следы проходят через точку схода под заданными углами.
+#[test]
+fn plane_by_traces() {
+    let pl = crate::scene::traces_plane(90.0, 30.0, 45.0).unwrap();
+    assert!(pl.signed_dist(V3::new(90.0, 0.0, 0.0)).abs() < 1e-9);
+    let h = 30f64.to_radians();
+    assert!(pl.signed_dist(V3::new(90.0 + 50.0 * h.cos(), 50.0 * h.sin(), 0.0)).abs() < 1e-9);
+    let f = 45f64.to_radians();
+    assert!(pl.signed_dist(V3::new(90.0 + 50.0 * f.cos(), 0.0, 50.0 * f.sin())).abs() < 1e-9);
+    assert!(crate::scene::traces_plane(10.0, 0.0, 180.0).is_none());
+    // инструмент «Плоскость» в режиме «следами»
+    let mut app = DgApp::default();
+    app.set_tool(Tool::Plane);
+    app.form.plane_mode = PlaneMode::Traces;
+    app.form.traces = [90.0, 30.0, 45.0];
+    app.create_object();
+    let o = app.scene.objects.last().unwrap();
+    assert!(matches!(o.def, Def::PlaneTraces { .. }));
+    assert!(matches!(app.scene.evaluate()[&o.id], Geo::Plane(..)));
+}
+
+/// Касательная плоскость и нормаль: к сфере — точно, к конусу — по сетке.
+#[test]
+fn tangent_plane_and_normal() {
+    let mut s = Scene::default();
+    let c = s.add("O".into(), Def::Point { p: V3::new(50.0, 40.0, 40.0) });
+    let sph = s.add("Φ".into(), Def::Sphere { c, r: 30.0 });
+    let dir = V3::new(1.0, 2.0, 2.0).normalized();
+    let p = s.add("M".into(), Def::Point { p: V3::new(50.0, 40.0, 40.0) + dir * 30.0 });
+    let tp = s.add("τ".into(), Def::PlaneTangent { surf: sph, p });
+    let nl = s.add("n".into(), Def::LineNormal { surf: sph, p });
+    // конус вращения: вершина S, основание — окружность R = 30 на z = 0
+    let o2 = s.add("O2".into(), Def::Point { p: V3::new(150.0, 40.0, 0.0) });
+    let k = s.add("k".into(), Def::Circle { c: o2, axis: Axis::Z, r: 30.0 });
+    let apex = s.add("S".into(), Def::Point { p: V3::new(150.0, 40.0, 60.0) });
+    let cone = s.add("Ψ".into(), Def::SurfCone { dir: k, apex });
+    // точка на образующей посередине (z = 30, радиус 15)
+    let a = 0.7f64;
+    let on = V3::new(150.0 + 15.0 * a.cos(), 40.0 + 15.0 * a.sin(), 30.0);
+    let pc = s.add("N".into(), Def::Point { p: on });
+    let tc = s.add("σ".into(), Def::PlaneTangent { surf: cone, p: pc });
+    let off = s.add("Q".into(), Def::Point { p: V3::new(0.0, 0.0, 0.0) });
+    let bad = s.add("β".into(), Def::PlaneTangent { surf: sph, p: off });
+    let g = s.evaluate();
+    let pl = g[&tp].as_plane().unwrap();
+    assert!(pl.n.cross(dir).len() < 1e-9, "нормаль сферы — по радиусу");
+    assert!(g[&nl].as_line().unwrap().d.cross(dir).len() < 1e-9);
+    // касательная плоскость конуса содержит образующую S–N и вершину
+    let pc_pl = g[&tc].as_plane().unwrap();
+    let genr = (on - V3::new(150.0, 40.0, 60.0)).normalized();
+    assert!(pc_pl.n.dot(genr).abs() < 0.03, "{}", pc_pl.n.dot(genr));
+    assert!(pc_pl.signed_dist(V3::new(150.0, 40.0, 60.0)).abs() < 1.5);
+    assert!(matches!(&g[&bad], Geo::Invalid(e) if e.contains("не лежит")));
+}

@@ -494,15 +494,69 @@ impl DgApp {
         }
         self.form.spline_closed = false;
         let kind = def.kind();
-        let id = self.scene.add(self.form.name.clone(), def);
+        // имя по умолчанию — по виду объекта; линии плоскости — h, f, p (h1, h2…), s — линия ската
+        let default_name = self.form.name == self.scene.suggest_name(self.form.tool.result_kind());
+        let name = match def {
+            _ if !default_name => self.form.name.clone(),
+            Def::PlaneLine { kind: lk, .. } => self.scene.free_name(match lk {
+                PlaneLineKind::H => "h",
+                PlaneLineKind::F => "f",
+                PlaneLineKind::P => "p",
+                PlaneLineKind::SlopeH | PlaneLineKind::SlopeV => "s",
+            }),
+            _ => self.scene.suggest_name(kind),
+        };
+        let foot = matches!(def, Def::PointFoot { .. });
+        let p0 = match def {
+            Def::PointFoot { p, .. } => Some(p),
+            _ => None,
+        };
+        let mut id = self.scene.add(name, def);
+        if foot && let Some(p) = p0 {
+            let g = self.scene.evaluate();
+            let at = |i: Id| g.get(&i).and_then(|x| x.as_point());
+            match (at(p), at(id)) {
+                (Some(a), Some(b)) if (a - b).len() > 1e-6 * (1.0 + a.len()) => {
+                    // отрезок PK — сам перпендикуляр (его длина — расстояние)
+                    let seg = self.scene.suggest_name(Kind::Linear);
+                    id = self.scene.add(seg, Def::Segment { a: p, b: id });
+                }
+                (Some(_), Some(_)) => {
+                    // точка на плоскости / прямой: основание совпадает с ней
+                    self.scene.objects.retain(|o| o.id != id);
+                    if let Some(Def::PointFoot { to, .. }) = self.form.build_object().ok() {
+                        let to_plane = g.get(&to).and_then(|x| x.as_plane()).is_some();
+                        if to_plane {
+                            let nm = self.scene.suggest_name(Kind::Linear);
+                            id = self.scene.add(nm, Def::LinePerp { p, to });
+                        } else {
+                            self.form.message = Some((
+                                false,
+                                "Точка лежит на прямой — перпендикуляров к прямой через неё много; \
+                                 постройте плоскость через точку ⊥ прямой (инструмент «Плоскость»)"
+                                    .into(),
+                            ));
+                            self.form.reset_input();
+                            return;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let name = self.scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
         let g = self.scene.evaluate();
         self.form.message = Some(match g.get(&id) {
             Some(Geo::Invalid(e)) => (false, format!("{name}: {e}")),
-            _ => (true, format!("Создан объект {name}")),
+            _ => match (&self.scene.get(id).map(|o| &o.def), g.get(&id)) {
+                (Some(Def::Segment { .. }), Some(Geo::Segment(a, b))) if foot => {
+                    (true, format!("Построен перпендикуляр {name}: расстояние {}", fmt((*a - *b).len())))
+                }
+                _ => (true, format!("Создан объект {name}")),
+            },
         });
         self.select_one(id, None);
-        self.form.name = self.scene.suggest_name(kind);
+        self.form.name = self.scene.suggest_name(self.form.tool.result_kind());
         self.form.reset_input();
     }
 

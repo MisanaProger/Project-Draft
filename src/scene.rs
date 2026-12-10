@@ -107,6 +107,28 @@ pub enum Def {
     PlanePerp { p: Id, line: Id },
     /// Плоскость через точку параллельно другой плоскости.
     PlanePar { p: Id, plane: Id },
+    /// Плоскость, заданная следами: точка схода следов X(`x`, 0, 0) на оси x и углы
+    /// горизонтального следа h₀ и фронтального f₀ с осью x на эпюре (в градусах; угол
+    /// отсчитывается от положительного направления оси x — на эпюре влево от O; h₀
+    /// откладывается в поле π₁ вниз от оси, f₀ — в поле π₂ вверх).
+    PlaneTraces { x: f64, ah: f64, af: f64 },
+    /// Касательная плоскость к поверхности `surf` в её точке `p`.
+    PlaneTangent { surf: Id, p: Id },
+
+    // ----- прямые через точку и главные линии плоскости
+    /// Основание перпендикуляра, опущенного из точки `p` на плоскость или прямую `to`.
+    PointFoot { p: Id, to: Id },
+    /// Прямая через точку `p`, перпендикулярная плоскости `to` или пересекающая
+    /// прямую `to` под прямым углом.
+    LinePerp { p: Id, to: Id },
+    /// Прямая через точку `p`, параллельная прямой `line`.
+    LinePar { p: Id, line: Id },
+    /// Линия плоскости `plane` через точку `p` (если точка вне плоскости — через её
+    /// проекцию на плоскость): горизонталь, фронталь, профильная прямая или линия
+    /// наибольшего наклона (ската) к π₁ / π₂. В пределах фигуры плоскости (треугольника) — отрезок.
+    PlaneLine { plane: Id, p: Id, kind: PlaneLineKind },
+    /// Нормаль к поверхности `surf` в её точке `p`.
+    LineNormal { surf: Id, p: Id },
 
     // ----- кривые
     /// Окружность уровня: центр, плоскость окружности ∥ плоскости проекций.
@@ -398,6 +420,43 @@ impl AuxAlign {
     }
 }
 
+/// Линия плоскости: главные линии и линии наибольшего наклона.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaneLineKind {
+    /// Горизонталь h (∥ π₁).
+    H,
+    /// Фронталь f (∥ π₂).
+    F,
+    /// Профильная прямая p (∥ π₃).
+    P,
+    /// Линия наибольшего наклона к π₁ (линия ската): ⊥ горизонталям плоскости.
+    SlopeH,
+    /// Линия наибольшего наклона к π₂: ⊥ фронталям плоскости.
+    SlopeV,
+}
+
+impl PlaneLineKind {
+    pub const ALL: [PlaneLineKind; 5] =
+        [PlaneLineKind::H, PlaneLineKind::F, PlaneLineKind::P, PlaneLineKind::SlopeH, PlaneLineKind::SlopeV];
+    pub fn title(self) -> &'static str {
+        match self {
+            PlaneLineKind::H => "горизонталь h (∥ π₁)",
+            PlaneLineKind::F => "фронталь f (∥ π₂)",
+            PlaneLineKind::P => "профильная прямая p (∥ π₃)",
+            PlaneLineKind::SlopeH => "линия наибольшего наклона к π₁ (ската)",
+            PlaneLineKind::SlopeV => "линия наибольшего наклона к π₂",
+        }
+    }
+    /// Нормаль к плоскости проекций, к которой линия параллельна или наклонена.
+    fn level(self) -> V3 {
+        match self {
+            PlaneLineKind::H | PlaneLineKind::SlopeH => V3::Z,
+            PlaneLineKind::F | PlaneLineKind::SlopeV => V3::Y,
+            PlaneLineKind::P => V3::X,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Point,
@@ -420,8 +479,15 @@ impl Def {
             | Def::PointRot { .. }
             | Def::PointAlign { .. }
             | Def::PointLS { .. }
-            | Def::PointSurf { .. } => Kind::Point,
-            Def::Segment { .. } | Def::Line { .. } | Def::LinePP { .. } => Kind::Linear,
+            | Def::PointSurf { .. }
+            | Def::PointFoot { .. } => Kind::Point,
+            Def::Segment { .. }
+            | Def::Line { .. }
+            | Def::LinePP { .. }
+            | Def::LinePerp { .. }
+            | Def::LinePar { .. }
+            | Def::PlaneLine { .. }
+            | Def::LineNormal { .. } => Kind::Linear,
             Def::Circle { .. }
             | Def::Circle3P { .. }
             | Def::Spline { .. }
@@ -466,7 +532,11 @@ impl Def {
             Def::SurfRuled { a, b } => vec![a, b],
             Def::SurfRev { axis, genr } => vec![axis, genr],
             Def::AuxProj { parent, align, .. } => parent.into_iter().chain(align.map(|a| a.refs()).unwrap_or_default()).collect(),
-            Def::Point { .. } | Def::PlaneLevel { .. } => vec![],
+            Def::Point { .. } | Def::PlaneLevel { .. } | Def::PlaneTraces { .. } => vec![],
+            Def::PointFoot { p, to } | Def::LinePerp { p, to } => vec![p, to],
+            Def::LinePar { p, line } => vec![p, line],
+            Def::PlaneLine { plane, p, .. } => vec![plane, p],
+            Def::PlaneTangent { surf, p } | Def::LineNormal { surf, p } => vec![surf, p],
             Def::PointAlign { p, plane, level, .. } => [p, plane].into_iter().chain(level).collect(),
             Def::TrueLen { seg, field, .. } => match field {
                 RotPlane::Aux(a) => vec![seg, a],
@@ -892,6 +962,15 @@ impl Scene {
         }
     }
 
+    /// Свободное имя на основе `base`: само `base`, иначе `base1`, `base2`…
+    pub fn free_name(&self, base: &str) -> String {
+        let names: std::collections::HashSet<&str> = self.objects.iter().map(|o| o.name.as_str()).collect();
+        if !names.contains(base) {
+            return base.to_string();
+        }
+        (1..).map(|i| format!("{base}{i}")).find(|n| !names.contains(n.as_str())).unwrap()
+    }
+
     pub fn suggest_name(&self, k: Kind) -> String {
         let names: std::collections::HashSet<&str> = self.objects.iter().map(|o| o.name.as_str()).collect();
         let taken = |n: &str| names.contains(n);
@@ -1134,6 +1213,15 @@ impl Scene {
             Def::PlaneProj { kind, line } => format!("{} ∋ {}", kind.title(), n(line)),
             Def::PlanePerp { p, line } => format!("∋ {}, ⊥ {}", n(p), n(line)),
             Def::PlanePar { p, plane } => format!("∋ {}, ∥ {}", n(p), n(plane)),
+            Def::PlaneTraces { x, ah, af } => {
+                format!("следами: X({}), h₀ под {}°, f₀ под {}° к оси x", fmt(x), fmt(ah), fmt(af))
+            }
+            Def::PlaneTangent { surf, p } => format!("касательная к {} в точке {}", n(surf), n(p)),
+            Def::PointFoot { p, to } => format!("основание перпендикуляра из {} на {}", n(p), n(to)),
+            Def::LinePerp { p, to } => format!("∋ {}, ⊥ {}", n(p), n(to)),
+            Def::LinePar { p, line } => format!("∋ {}, ∥ {}", n(p), n(line)),
+            Def::PlaneLine { plane, p, kind } => format!("{} плоскости {} через {}", kind.title(), n(plane), n(p)),
+            Def::LineNormal { surf, p } => format!("нормаль к {} в точке {}", n(surf), n(p)),
             Def::Circle { c, axis, r } => {
                 let lvl = match axis {
                     Axis::Z => "∥ π₁",
@@ -1568,6 +1656,37 @@ impl Scene {
 impl Scene {
     /// Пример способа замены плоскостей проекций: новая плоскость π₄ ⊥ π₁,
     /// параллельная отрезку AB, — на неё AB проецируется в натуральную величину.
+    /// Перпендикуляр к плоскости, главные линии плоскости, линия ската, плоскость
+    /// по следам, касательная плоскость к сфере.
+    pub fn demo_lines() -> Scene {
+        let mut s = Scene::default();
+        let a = s.add("A".into(), Def::Point { p: V3::new(110.0, 10.0, 10.0) });
+        let b = s.add("B".into(), Def::Point { p: V3::new(60.0, 55.0, 55.0) });
+        let c = s.add("C".into(), Def::Point { p: V3::new(20.0, 20.0, 25.0) });
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            s.add(String::new(), Def::Segment { a: p, b: q });
+        }
+        let pl = s.add("α".into(), Def::Plane3P { a, b, c });
+        let d = s.add("D".into(), Def::Point { p: V3::new(75.0, 10.0, 60.0) });
+        let k = s.add("K".into(), Def::PointFoot { p: d, to: pl });
+        s.add("DK".into(), Def::Segment { a: d, b: k });
+        // через средние по высоте и глубине вершины — внутри треугольника
+        s.add("h".into(), Def::PlaneLine { plane: pl, p: c, kind: PlaneLineKind::H });
+        s.add("f".into(), Def::PlaneLine { plane: pl, p: c, kind: PlaneLineKind::F });
+        s.add("s".into(), Def::PlaneLine { plane: pl, p: b, kind: PlaneLineKind::SlopeH });
+        s.add("β".into(), Def::PlaneTraces { x: -15.0, ah: 145.0, af: 130.0 });
+        let o = s.add("O".into(), Def::Point { p: V3::new(-110.0, 35.0, 35.0) });
+        let sph = s.add("Φ".into(), Def::Sphere { c: o, r: 25.0 });
+        let m = s.add("M".into(), Def::PointSurf { surf: sph, proj: Proj::V, uv: (-98.0, 48.0), back: false });
+        s.add("τ".into(), Def::PlaneTangent { surf: sph, p: m });
+        s.add("n".into(), Def::LineNormal { surf: sph, p: m });
+        s.about = "Перпендикуляр DK к плоскости α(ABC) и его основание K; горизонталь h, фронталь f и линия \
+                   ската s плоскости α; плоскость β, заданная следами; касательная плоскость τ и нормаль n \
+                   к сфере Φ в точке M."
+            .into();
+        s
+    }
+
     pub fn demo_aux() -> Scene {
         let mut s = Scene::default();
         let a = s.add("A".into(), Def::Point { p: V3::new(80.0, 15.0, 10.0) });
@@ -1935,6 +2054,73 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
             Def::PlanePar { p, plane: pl } => {
                 let (p, pl) = (point(p)?, plane(pl)?);
                 Geo::Plane(Plane3::from_point_normal(p, pl.n).unwrap(), vec![])
+            }
+            Def::PlaneTraces { x, ah, af } => match traces_plane(x, ah, af) {
+                Some(pl) => Geo::Plane(pl, vec![]),
+                None => Invalid("следы совпадают с осью x — плоскость не задана".into()),
+            },
+            Def::PlaneTangent { surf: s, p } => {
+                let p = point(p)?;
+                let n = surface_normal(scene, g, s, p).map_err(Invalid)?;
+                let pl = Plane3::from_point_normal(p, n).unwrap();
+                // квадрат вокруг точки касания — фигура плоскости
+                let size = g.get(&s).and_then(geo_extent).unwrap_or(40.0) * 0.3;
+                let u = n.any_perp().normalized();
+                let v = n.normalized().cross(u);
+                let pts = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].map(|(a, b)| p + u * (a * size) + v * (b * size));
+                Geo::Plane(pl, pts.to_vec())
+            }
+            Def::LineNormal { surf: s, p } => {
+                let p = point(p)?;
+                let n = surface_normal(scene, g, s, p).map_err(Invalid)?;
+                Geo::Line(Line3 { p, d: n.normalized() })
+            }
+            Def::PointFoot { p, to } => {
+                let p = point(p)?;
+                match g.get(&to) {
+                    Some(x) if x.as_plane().is_some() => {
+                        let pl = x.as_plane().unwrap();
+                        Geo::Point(p - pl.n * pl.signed_dist(p))
+                    }
+                    _ => {
+                        let l = line(to)?;
+                        let d = l.d.normalized();
+                        Geo::Point(l.p + d * d.dot(p - l.p))
+                    }
+                }
+            }
+            Def::LinePerp { p, to } => {
+                let p = point(p)?;
+                match g.get(&to) {
+                    Some(x) if x.as_plane().is_some() => Geo::Line(Line3 { p, d: x.as_plane().unwrap().n }),
+                    _ => {
+                        let l = line(to)?;
+                        let d = l.d.normalized();
+                        let foot = l.p + d * d.dot(p - l.p);
+                        if (foot - p).len() < tol.max(1e-6) {
+                            return Err(Invalid(
+                                "точка лежит на прямой — перпендикуляров через неё много; задайте плоскость ⊥ прямой".into(),
+                            ));
+                        }
+                        Geo::Line(Line3 { p, d: (foot - p).normalized() })
+                    }
+                }
+            }
+            Def::LinePar { p, line: l } => {
+                let (p, l) = (point(p)?, line(l)?);
+                Geo::Line(Line3 { p, d: l.d.normalized() })
+            }
+            Def::PlaneLine { plane: pl, p, kind } => {
+                let (fig, pl) = match g.get(&pl) {
+                    Some(Geo::Plane(x, pts)) => (pts.clone(), *x),
+                    _ => (vec![], plane(pl)?),
+                };
+                let p = point(p)?;
+                let l = plane_line(pl, p, kind).map_err(Invalid)?;
+                match clip_to_polygon(l, &fig) {
+                    Some((a, b)) if (a - b).len() > tol.max(1e-6) => Geo::Segment(a, b),
+                    _ => Geo::Line(l),
+                }
             }
             Def::Circle { c, axis, r } => {
                 if r <= 0.0 {
@@ -2482,4 +2668,214 @@ mod tests {
         s.remove_cascade(a);
         assert!(s.objects.iter().all(|o| o.name != "α" && o.name != "K"));
     }
+}
+
+/// Плоскость по следам (см. `Def::PlaneTraces`).
+pub fn traces_plane(x: f64, ah: f64, af: f64) -> Option<Plane3> {
+    let (ah, af) = (ah.to_radians(), af.to_radians());
+    let dh = V3::new(ah.cos(), ah.sin(), 0.0);
+    let df = V3::new(af.cos(), 0.0, af.sin());
+    let n = dh.cross(df);
+    if n.len() < 1e-9 {
+        return None;
+    }
+    Plane3::from_point_normal(V3::new(x, 0.0, 0.0), n)
+}
+
+/// Линия плоскости `pl` вида `kind` через точку `p` (точка вне плоскости
+/// сначала проецируется на неё по нормали; для горизонтали — на высоте точки).
+pub fn plane_line(pl: Plane3, p: V3, kind: PlaneLineKind) -> Result<Line3, String> {
+    let e = kind.level();
+    let level_dir = pl.n.cross(e);
+    let what = match e {
+        V3 { z, .. } if z != 0.0 => "π₁",
+        V3 { y, .. } if y != 0.0 => "π₂",
+        _ => "π₃",
+    };
+    if level_dir.len() < 1e-9 {
+        return Err(match kind {
+            PlaneLineKind::SlopeH | PlaneLineKind::SlopeV => format!("плоскость ∥ {what} — линии наибольшего наклона к ней нет"),
+            _ => format!("плоскость ∥ {what} — любая её прямая параллельна {what}"),
+        });
+    }
+    let on = p - pl.n * pl.signed_dist(p);
+    let d = match kind {
+        PlaneLineKind::SlopeH | PlaneLineKind::SlopeV => pl.n.cross(level_dir),
+        _ => level_dir,
+    };
+    // главная линия — на уровне самой точки (горизонталь на её высоте и т. д.)
+    let base = match kind {
+        PlaneLineKind::H | PlaneLineKind::F | PlaneLineKind::P => {
+            match intersect_planes(pl, Plane3 { n: e, d: e.dot(p) }) {
+                Some(l) => {
+                    let u = l.d.normalized();
+                    l.p + u * u.dot(p - l.p)
+                }
+                None => on,
+            }
+        }
+        _ => on,
+    };
+    Ok(Line3 { p: base, d: d.normalized() })
+}
+
+/// Отрезок прямой `l` внутри плоского выпуклого многоугольника `fig` (фигуры плоскости).
+pub fn clip_to_polygon(l: Line3, fig: &[V3]) -> Option<(V3, V3)> {
+    if fig.len() < 3 {
+        return None;
+    }
+    let d = l.d.normalized();
+    let n = (fig[1] - fig[0]).cross(fig[2] - fig[0]);
+    if n.len() < 1e-12 {
+        return None;
+    }
+    let scale = fig.iter().map(|p| (*p - fig[0]).len()).fold(0.0, f64::max).max(1e-9);
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for k in 0..fig.len() {
+        let (a, b) = (fig[k], fig[(k + 1) % fig.len()]);
+        // пересечение прямой со стороной ab в плоскости: l.p + d t = a + (b − a) s
+        let e = b - a;
+        let w = d.cross(e);
+        let den = w.dot(w);
+        if den < 1e-18 * scale * scale {
+            continue;
+        }
+        let r = a - l.p;
+        let t = r.cross(e).dot(w) / den;
+        let s = r.cross(d).dot(w) / den;
+        if (-1e-9..=1.0 + 1e-9).contains(&s) {
+            lo = lo.min(t);
+            hi = hi.max(t);
+        }
+    }
+    (hi > lo).then(|| (l.p + d * lo, l.p + d * hi))
+}
+
+/// Размер (диагональ габарита) поверхности или многогранника.
+fn geo_extent(g: &Geo) -> Option<f64> {
+    let tris = crate::sections::solid_tris(g)?;
+    let mut lo = V3::new(f64::MAX, f64::MAX, f64::MAX);
+    let mut hi = V3::new(f64::MIN, f64::MIN, f64::MIN);
+    for t in &tris {
+        for p in t {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+    }
+    (!tris.is_empty()).then(|| (hi - lo).len())
+}
+
+/// Ближайшая к `p` точка треугольника abc и её барицентрические координаты.
+fn closest_on_tri(p: V3, a: V3, b: V3, c: V3) -> (V3, [f64; 3]) {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (a + ab * v, [1.0 - v, v, 0.0]);
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (a + ac * w, [1.0 - w, 0.0, w]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (b + (c - b) * w, [0.0, 1.0 - w, w]);
+    }
+    let den = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * den, vc * den);
+    (a + ab * v + ac * w, [1.0 - v - w, v, w])
+}
+
+/// Нормаль к поверхности `surf` в её точке `p`. Для сферы — точно (по центру),
+/// для остальных поверхностей — по сетке (нормали в узлах, интерполированные по
+/// ближайшему треугольнику), для многогранника — нормаль грани.
+pub fn surface_normal(scene: &Scene, g: &HashMap<Id, Geo>, surf: Id, p: V3) -> Result<V3, String> {
+    let geo = g.get(&surf).ok_or("поверхность не определена")?;
+    let ext = geo_extent(geo).ok_or("укажите поверхность или многогранник")?;
+    let center = match scene.get(surf).map(|o| &o.def) {
+        Some(Def::Sphere { c, .. } | Def::SphereCP { c, .. } | Def::Ellipsoid { c, .. }) => g.get(c).and_then(|x| x.as_point()),
+        _ => None,
+    };
+    // точка должна лежать на поверхности (допуск — на огрубление сеткой)
+    let mut best: Option<(f64, V3, usize, usize, usize, [f64; 3])> = None;
+    match geo {
+        Geo::Surface(sg) => {
+            let nv = sg.nv();
+            for (i0, i1) in sg.cells_u() {
+                for j in 0..nv.saturating_sub(1) {
+                    let quad = [(i0, j), (i1, j), (i1, j + 1), (i0, j + 1)];
+                    for tri in [[0, 1, 2], [0, 2, 3]] {
+                        let [a, b, c] = tri.map(|k| sg.grid[quad[k].0][quad[k].1]);
+                        let (q, w) = closest_on_tri(p, a, b, c);
+                        let d = (q - p).len();
+                        // вырожденные треугольники (у вершины конуса) дают NaN — пропускаем
+                        if d.is_finite() && w.iter().all(|x| x.is_finite()) && best.is_none_or(|x| d < x.0) {
+                            // номер узла: i * nv + j
+                            let id = |k: usize| quad[tri[k]].0 * nv + quad[tri[k]].1;
+                            best = Some((d, q, id(0), id(1), id(2), w));
+                        }
+                    }
+                }
+            }
+        }
+        Geo::Poly(pg) => {
+            for (k, t) in pg.tris().iter().enumerate() {
+                let (q, w) = closest_on_tri(p, t[0], t[1], t[2]);
+                let d = (q - p).len();
+                if d.is_finite() && best.is_none_or(|x| d < x.0) {
+                    best = Some((d, q, k, k, k, w));
+                }
+            }
+        }
+        _ => return Err("укажите поверхность или многогранник".into()),
+    }
+    let Some((dist, _, i0, i1, i2, w)) = best else { return Err("пустая поверхность".into()) };
+    if dist > 0.02 * ext {
+        return Err(format!("точка не лежит на поверхности (до неё {})", fmt(dist)));
+    }
+    if let Some(c) = center
+        && let Some(Def::Sphere { .. } | Def::SphereCP { .. }) = scene.get(surf).map(|o| &o.def)
+    {
+        if (p - c).len() < 1e-9 {
+            return Err("точка совпадает с центром сферы".into());
+        }
+        return Ok((p - c).normalized());
+    }
+    let n = match geo {
+        Geo::Surface(sg) => {
+            let nv = sg.nv();
+            let ns = sg.normals();
+            // вырожденные узлы (вершина конуса) дают нулевую или неопределённую нормаль
+            let at = |k: usize| {
+                let v = ns[k / nv][k % nv];
+                if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() { v } else { V3::ZERO }
+            };
+            at(i0) * w[0] + at(i1) * w[1] + at(i2) * w[2]
+        }
+        Geo::Poly(pg) => {
+            let t = pg.tris()[i0];
+            (t[1] - t[0]).cross(t[2] - t[0])
+        }
+        _ => V3::ZERO,
+    };
+    if n.len() < 1e-6 {
+        return Err("в этой точке (вершина, ребро) касательная плоскость не определена".into());
+    }
+    Ok(n.normalized())
 }

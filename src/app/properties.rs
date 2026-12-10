@@ -329,6 +329,32 @@ impl DgApp {
                     }
                     ui.end_row();
                 }
+                Def::PlaneTraces { x, ah, af } => {
+                    ui.label("x точки схода X");
+                    changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(x).speed(0.5))).changed();
+                    ui.end_row();
+                    ui.label("Угол h₀ / f₀ с осью x, °");
+                    ui.horizontal(|ui| {
+                        for v in [ah, af] {
+                            changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(1.0).range(-180.0..=180.0))).changed();
+                        }
+                    });
+                    ui.end_row();
+                }
+                Def::PlaneLine { kind, .. } => {
+                    ui.label("Линия");
+                    let old = *kind;
+                    underline(&egui::ComboBox::from_id_salt("prop_plane_line")
+                        .width(220.0)
+                        .selected_text(kind.title())
+                        .show_ui(ui, |ui| {
+                            for m in PlaneLineKind::ALL {
+                                ui.selectable_value(kind, m, m.title());
+                            }
+                        }).response);
+                    changed |= *kind != old;
+                    ui.end_row();
+                }
                 Def::PlaneLevel { value, .. } => {
                     ui.label("c");
                     changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(value).speed(0.5))).changed();
@@ -481,6 +507,21 @@ impl DgApp {
                 Some(Geo::Plane(pl, _)) => {
                     ui.label("Уравнение");
                     ui.label(plane_equation(pl));
+                    ui.end_row();
+                    // угол плоскости с плоскостью проекций = углу её линии наибольшего наклона
+                    let ang = |e: V3| fmt(pl.n.normalized().dot(e).abs().clamp(0.0, 1.0).acos().to_degrees());
+                    ui.label("Угол с π₁, π₂, π₃");
+                    ui.label(format!("{}°, {}°, {}°", ang(V3::Z), ang(V3::Y), ang(V3::X)));
+                    ui.end_row();
+                }
+                Some(Geo::Line(l)) => {
+                    let dn = l.d.normalized();
+                    ui.label("Наклон к π₁, π₂");
+                    ui.label(format!(
+                        "{}°, {}°",
+                        fmt(dn.z.abs().asin().to_degrees()),
+                        fmt(dn.y.abs().asin().to_degrees())
+                    ));
                     ui.end_row();
                 }
                 Some(Geo::Invalid(e)) => {

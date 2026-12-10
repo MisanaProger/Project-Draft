@@ -496,7 +496,7 @@ impl View3D {
                     }
                 }
                 Geo::Plane(pl, _) => {
-                    if st.show_traces {
+                    if st.show_traces || matches!(o.def, crate::scene::Def::PlaneTraces { .. }) {
                         let mut tr = vec![V3::Z, V3::Y];
                         if st.show_p3 {
                             tr.push(V3::X);
