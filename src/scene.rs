@@ -226,6 +226,13 @@ pub enum Def {
     /// Линия построения на эпюре: концы — места на чертеже или проекции точек;
     /// `ext` — продолжить в обе стороны (прямая).
     EpLine { a: EpPt, b: EpPt, dashed: bool, ext: bool },
+    /// Линейный размер (ГОСТ 2.307) между точками эпюра `a`, `b`: размерная линия ∥ ab,
+    /// отнесённая на `off` (единицы эпюра; знак — сторона), выносные линии, стрелки и
+    /// размерное число над линией. `text` — своя надпись (пусто — измеренная длина).
+    Dim { a: EpPt, b: EpPt, off: f64, text: String },
+    /// Надпись на чертеже (левый конец строки — `at`); с выноской `leader` (ГОСТ 2.316) —
+    /// линия-выноска от полки под надписью к точке чертежа, на конце — точка.
+    Note { at: EpPt, text: String, leader: Option<EpPt> },
     /// Натуральная величина сечения `sect` — совмещением его плоскости с плоскостью проекций.
     SectionTrue {
         sect: Id,
@@ -525,7 +532,12 @@ impl Def {
             | Def::Pyramid { .. }
             | Def::Prism { .. } => Kind::Surface,
             Def::AuxProj { .. } => Kind::Aux,
-            Def::TrueLen { .. } | Def::EpLine { .. } | Def::SectionTrue { .. } | Def::Unfold { .. } => Kind::Epure,
+            Def::TrueLen { .. }
+            | Def::EpLine { .. }
+            | Def::Dim { .. }
+            | Def::Note { .. }
+            | Def::SectionTrue { .. }
+            | Def::Unfold { .. } => Kind::Epure,
             _ => Kind::Plane,
         }
     }
@@ -556,7 +568,8 @@ impl Def {
                 RotPlane::Aux(a) => vec![seg, a],
                 RotPlane::Main(_) => vec![seg],
             },
-            Def::EpLine { a, b, .. } => a.refs().into_iter().chain(b.refs()).collect(),
+            Def::EpLine { a, b, .. } | Def::Dim { a, b, .. } => a.refs().into_iter().chain(b.refs()).collect(),
+            Def::Note { at, leader, .. } => at.refs().into_iter().chain(leader.map(|l| l.refs()).unwrap_or_default()).collect(),
             Def::PointRot { p, c, plane, .. } | Def::PointMove { p, c, plane, .. } => match plane {
                 RotPlane::Aux(a) => vec![p, c, a],
                 RotPlane::Main(_) => vec![p, c],
@@ -1125,6 +1138,23 @@ impl Scene {
                     RotPlane::Aux(a) => n(a),
                 }
             ),
+            Def::Dim { a, b, ref text, .. } | Def::Note { at: a, leader: Some(b), ref text } => {
+                let e = |p: EpPt| match p {
+                    EpPt::Fixed(w) => format!("({}; {})", fmt(w[0]), fmt(w[1])),
+                    EpPt::On(id, RotPlane::Main(pr)) => format!("{}{}", n(id), match pr {
+                        Proj::H => "′",
+                        Proj::V => "″",
+                        Proj::W => "‴",
+                    }),
+                    EpPt::On(id, RotPlane::Aux(a)) => format!("{} на {}", n(id), n(a)),
+                };
+                if matches!(def, Def::Dim { .. }) {
+                    format!("размер {} – {}{}", e(a), e(b), if text.is_empty() { String::new() } else { format!(": «{text}»") })
+                } else {
+                    format!("надпись «{text}» с выноской к {}", e(b))
+                }
+            }
+            Def::Note { ref text, .. } => format!("надпись «{text}»"),
             Def::EpLine { a, b, dashed, ext } => {
                 let e = |p: EpPt| match p {
                     EpPt::Fixed(w) => format!("({}; {})", fmt(w[0]), fmt(w[1])),
@@ -1760,6 +1790,19 @@ impl Scene {
         for ((p, q), n) in segs[..3].iter().zip(["A₂B₂", "B₂C₂", "C₂A₂"]) {
             s.add(n.into(), Def::Segment { a: m2[p], b: m2[q] });
         }
+        // оформление: размер натуральной величины стороны и надпись с выноской
+        let on = |id: Id| EpPt::On(id, RotPlane::Main(Proj::H));
+        let gray = [128, 128, 128];
+        let d = s.add("р1".into(), Def::Dim { a: on(m2[&a]), b: on(m2[&b]), off: -12.0, text: String::new() });
+        let nt = s.add(
+            "н1".into(),
+            Def::Note { at: EpPt::Fixed([-95.0, 105.0]), text: "Натуральная величина ΔABC".into(), leader: Some(on(m2[&c])) },
+        );
+        for id in [d, nt] {
+            if let Some(o) = s.get_mut(id) {
+                o.color = gray;
+            }
+        }
         s.about = "Способ плоскопараллельного перемещения. 1) ΔABC перемещается ∥ π₁: горизонтальная проекция \
                    сохраняет форму, горизонталь C₁′K₁′ ⊥ x — плоскость становится фронтально-проецирующей \
                    (A₁″B₁″C₁″ — прямая); на π₂ точки движутся по прямым ∥ x. 2) Перемещение ∥ π₂ до положения \
@@ -2025,6 +2068,22 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 let f = field.frame(g).ok_or_else(|| Invalid("плоскость проекций не определена".into()))?;
                 let t = true_len_tri(&f, a, b, flip);
                 Geo::Flat(vec![(t.a, t.b), (t.b, t.t), (t.a, t.t)], false)
+            }
+            Def::Dim { a, b, .. } => {
+                let (Some(pa), Some(pb)) = (a.resolve(g), b.resolve(g)) else {
+                    return Err(Invalid("конец размера не определён".into()));
+                };
+                if (pa.0 - pb.0).hypot(pa.1 - pb.1) < 1e-9 {
+                    return Err(Invalid("концы размера совпадают".into()));
+                }
+                // размер рисуется на эпюре по определению (см. view2d)
+                Geo::Flat(Vec::new(), false)
+            }
+            Def::Note { at, leader, .. } => {
+                if at.resolve(g).is_none() || leader.is_some_and(|l| l.resolve(g).is_none()) {
+                    return Err(Invalid("место надписи не определено".into()));
+                }
+                Geo::Flat(Vec::new(), false)
             }
             Def::EpLine { a, b, dashed, ext } => {
                 let (Some(pa), Some(pb)) = (a.resolve(g), b.resolve(g)) else {

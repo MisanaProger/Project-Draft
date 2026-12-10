@@ -288,6 +288,19 @@ impl DgApp {
                     changed |= ui.checkbox(back, "").changed();
                     ui.end_row();
                 }
+                Def::Dim { off, text, .. } => {
+                    ui.label("Текст (пусто — длина)");
+                    changed |= reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(text).desired_width(150.0))).changed();
+                    ui.end_row();
+                    ui.label("Относ размерной линии");
+                    changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(off).speed(0.5))).changed();
+                    ui.end_row();
+                }
+                Def::Note { text, .. } => {
+                    ui.label("Текст");
+                    changed |= reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(text).desired_width(150.0))).changed();
+                    ui.end_row();
+                }
                 Def::EpLine { dashed, ext, .. } => {
                     ui.label("Штриховая");
                     changed |= ui.checkbox(dashed, "").changed();

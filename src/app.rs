@@ -236,6 +236,7 @@ fn kind_icon(def: &Def) -> Icon {
         Def::PointAlign { .. } => Icon::Align,
         Def::TrueLen { .. } => Icon::TrueLen,
         Def::EpLine { .. } => Icon::EpLine,
+        Def::Dim { .. } | Def::Note { .. } => Icon::Annot,
         Def::SurfSection { .. } | Def::SectionTrue { .. } => Icon::SurfPlane,
         Def::SurfInter { .. } => Icon::SurfSurf,
         Def::PointLS { .. } => Icon::LineSurf,

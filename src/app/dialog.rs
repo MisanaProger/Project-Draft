@@ -303,6 +303,35 @@ impl DgApp {
             ui.checkbox(&mut self.form.surf_back, "невидимая точка (дальняя от наблюдателя)")
                 .on_hover_text("Одной проекции соответствуют две точки поверхности: ближняя (видимая) и дальняя");
         }
+        if tool == Tool::Annot {
+            let before = self.form.annot_mode;
+            ui.horizontal(|ui| {
+                for m in AnnotMode::ALL {
+                    ui.selectable_value(&mut self.form.annot_mode, m, m.title());
+                }
+            });
+            if before != self.form.annot_mode {
+                self.form.reset_input();
+            }
+            ui.horizontal(|ui| {
+                ui.label(if self.form.annot_mode == AnnotMode::Dim { "Текст (пусто — длина)" } else { "Текст" });
+                reg(
+                    &mut self.form.fields,
+                    false,
+                    ui.add(egui::TextEdit::singleline(&mut self.form.annot_text).desired_width(170.0)),
+                );
+            });
+            if self.form.annot_mode == AnnotMode::Dim {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Знаки:").weak());
+                    for sym in ["Ø", "R", "□", "∠", "°", "±", "×"] {
+                        if ui.small_button(sym).clicked() {
+                            self.form.annot_text.push_str(sym);
+                        }
+                    }
+                });
+            }
+        }
         if tool == Tool::EpLine {
             ui.checkbox(&mut self.form.ep_dashed, "штриховая");
             ui.checkbox(&mut self.form.ep_ext, "прямая — продолжить в обе стороны");

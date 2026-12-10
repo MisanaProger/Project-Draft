@@ -290,16 +290,20 @@ pub struct CapText {
     pub h: f32,
     pub text: String,
     pub color: Color32,
+    /// Поворот строки против часовой стрелки на бумаге (радианы).
+    pub angle: f32,
 }
 
 /// Линии подписи чертёжным шрифтом на экране (ось y экрана — вниз).
 pub fn text_shapes(t: &CapText, s: &Style) -> Vec<Shape> {
     let w = (t.h / 10.0 * if s.sheet { 0.9 } else { 1.0 }).max(0.8);
     let st = Stroke::new(w, s.ink(t.color));
+    let (sn, cs) = t.angle.sin_cos();
     crate::gostfont::strokes(&t.text, t.h)
         .into_iter()
         .map(|poly| {
-            let pts: Vec<Pos2> = poly.iter().map(|p| t.pos + Vec2::new(p[0], -p[1])).collect();
+            let pts: Vec<Pos2> =
+                poly.iter().map(|p| t.pos + Vec2::new(p[0] * cs - p[1] * sn, -(p[0] * sn + p[1] * cs))).collect();
             if pts.len() == 2 && (pts[0] - pts[1]).length() < 0.3 * w {
                 Shape::circle_filled(pts[0], w * 0.6, st.color)
             } else {

@@ -44,6 +44,12 @@ pub struct View2D {
     /// сдвигаются вместе с якорями, а полная раскладка — после паузы.
     #[serde(skip)]
     pub(crate) last_zoom: f64,
+    /// Размеры и надписи прошлого кадра (для перетаскивания).
+    #[serde(skip)]
+    annot_hits: Vec<AnnotHit>,
+    /// Перетаскиваемый размер или надпись.
+    #[serde(skip)]
+    drag_annot: Option<Id>,
 }
 
 impl Default for View2D {
@@ -60,6 +66,8 @@ impl Default for View2D {
             last_sheet: None,
             label_cache: None,
             last_zoom: f64::NEG_INFINITY,
+            annot_hits: Vec::new(),
+            drag_annot: None,
         }
     }
 }
@@ -329,7 +337,7 @@ impl View2D {
                 shapes.push(tagged(kind, vec![pap(a.0, a.1), pap(b.0, b.1)], Stroke::new(w, ink)));
             }
             for ((x, y), h, text) in sd.texts {
-                sheet_texts.push(CapText { pos: pap(x, y), h: h * style.mm, text, color: ink });
+                sheet_texts.push(CapText { pos: pap(x, y), h: h * style.mm, text, color: ink, angle: 0.0 });
             }
         }
 
@@ -1382,6 +1390,16 @@ impl View2D {
             top.push(Shape::circle_stroke(m.map2(f.epure_of(q)), 5.0, Stroke::new(1.5, SELECT_COLOR)));
         }
 
+        // размеры и надписи (ГОСТ 2.307, 2.316) — в чертёж и в экспорт
+        {
+            let (sh, tx, hits_a) = annotations(&m, scene, geo, &style, selected);
+            for h in &hits_a {
+                hits.push(Hit::Seg(h.a, h.b, h.id, Proj::H));
+            }
+            shapes.extend(sh);
+            sheet_texts.extend(tx);
+            self.annot_hits = hits_a;
+        }
         // препятствия для подписей — всё нарисованное
         let mut obstacles = Obstacles::new(shapes[grid_n..].iter().chain(top.iter()), rect);
         // подсветка проекций на выбранные плоскости (меню замены плоскостей) — под чертежом
@@ -1648,6 +1666,12 @@ impl View2D {
             let origin = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             self.drag_point = origin.and_then(|p| pick(p, true));
             self.drag_axis = if self.drag_point.is_none() { origin.and_then(aux_axis_at) } else { None };
+            // размер или надпись: перетаскивание за текст или размерную линию
+            self.drag_annot = if self.drag_point.is_none() && self.drag_axis.is_none() {
+                origin.and_then(|p| self.annot_hits.iter().find(|h| h.area.contains(p) || dist_to_seg(p, h.a, h.b) < 5.0).map(|h| h.id))
+            } else {
+                None
+            };
         }
         if touch.is_some() {
             // во время жеста одиночное перетаскивание не действует
@@ -1663,6 +1687,37 @@ impl View2D {
                 let bf = &ag.base_frame;
                 scene.shift_aux(id, (d.0 * bf.du.0 + d.1 * bf.du.1, d.0 * bf.dv.0 + d.1 * bf.dv.1));
                 out.axis_moved = true;
+            }
+        } else if resp.dragged()
+            && let Some(id) = self.drag_annot
+        {
+            let delta = resp.drag_delta() / m.s;
+            let pos = resp.interact_pointer_pos();
+            let (pa, pb) = match scene.get(id).map(|o| &o.def) {
+                Some(Def::Dim { a, b, .. }) => (a.resolve(geo), b.resolve(geo)),
+                _ => (None, None),
+            };
+            match scene.get_mut(id).map(|o| &mut o.def) {
+                Some(Def::Dim { off, .. }) => {
+                    if let (Some(pa), Some(pb), Some(pos)) = (pa, pb, pos) {
+                        // относ размерной линии — проекция курсора на нормаль к ab
+                        let (qa, qb) = (m.map2(pa), m.map2(pb));
+                        let d = (qb - qa).normalized();
+                        let n = Vec2::new(d.y, -d.x);
+                        let mut v = ((pos - qa).dot(n) / m.s) as f64;
+                        if st.snap > 0.0 {
+                            v = (v / st.snap).round() * st.snap;
+                        }
+                        *off = v;
+                        out.axis_moved = true;
+                    }
+                }
+                Some(Def::Note { at: crate::scene::EpPt::Fixed(w), .. }) => {
+                    w[0] += delta.x as f64;
+                    w[1] += delta.y as f64;
+                    out.axis_moved = true;
+                }
+                _ => {}
             }
         } else if resp.dragged() {
             match self.drag_point {
@@ -1718,6 +1773,7 @@ impl View2D {
         if resp.drag_stopped() {
             self.drag_point = None;
             self.drag_axis = None;
+            self.drag_annot = None;
         }
         if let Some(hp) = hover {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -1819,11 +1875,129 @@ impl View2D {
     }
     /// Идёт перетаскивание точки или оси.
     pub fn busy(&self) -> bool {
-        self.drag_point.is_some() || self.drag_axis.is_some()
+        self.drag_point.is_some() || self.drag_axis.is_some() || self.drag_annot.is_some()
     }
 }
 
 use crate::scene::fmt;
+
+/// Размер или надпись на эпюре: линия для выбора (`a`–`b`) и область, за которую
+/// её перетаскивают.
+#[derive(Clone, Debug)]
+pub(crate) struct AnnotHit {
+    id: Id,
+    a: Pos2,
+    b: Pos2,
+    area: Rect,
+}
+
+/// Размеры (ГОСТ 2.307) и надписи с выносками (ГОСТ 2.316): тонкие линии, стрелки
+/// и текст чертёжным шрифтом. На листе размеры — в миллиметрах бумаги (стрелка 3 мм,
+/// шрифт 3,5 мм), на экране — в пикселях.
+fn annotations(m: &Mapper, scene: &Scene, geo: &HashMap<Id, Geo>, style: &Style, selected: &[Id]) -> (Vec<Shape>, Vec<CapText>, Vec<AnnotHit>) {
+    use crate::scene::EpPt;
+    let (mut shapes, mut texts, mut hits) = (Vec::new(), Vec::new(), Vec::new());
+    // «миллиметр» оформления: на листе — бумаги, на экране — ≈ 2,8 пикселя
+    let u = if style.sheet { style.mm.max(0.5) } else { 2.8 };
+    let (arrow, half, th, over, gap) = (3.0 * u, 0.5 * u, 3.5 * u, 2.0 * u, 1.0 * u);
+    let res = |p: EpPt| p.resolve(geo).map(|w| m.map2(w));
+    for o in scene.objects.iter().filter(|o| o.visible) {
+        if !matches!(geo.get(&o.id), Some(Geo::Flat(..))) {
+            continue;
+        }
+        let col = Color32::from_rgb(o.color[0], o.color[1], o.color[2]);
+        let sel = selected.contains(&o.id);
+        let stroke = Stroke::new(if sel { 1.8 } else { 0.9 }, col);
+        let line = |pts: Vec<Pos2>, shapes: &mut Vec<Shape>| {
+            if sel {
+                shapes.push(Shape::line(pts.clone(), Stroke::new(6.0, with_alpha(SELECT_COLOR, 110))));
+            }
+            shapes.push(tagged(Ln::Thin, pts, stroke));
+        };
+        match &o.def {
+            Def::Dim { a, b, off, text } => {
+                let (Some(pa), Some(pb)) = (res(*a), res(*b)) else { continue };
+                let len = (pb - pa).length();
+                if len < 1e-3 {
+                    continue;
+                }
+                let d = (pb - pa) / len;
+                let n = Vec2::new(d.y, -d.x);
+                let sh = n * (*off as f32 * m.s);
+                let (da, db) = (pa + sh, pb + sh);
+                // выносные линии — от точек до размерной линии и на 2 мм за неё
+                let side = if *off >= 0.0 { n } else { -n };
+                if (*off as f32 * m.s).abs() > 0.5 {
+                    line(vec![pa, da + side * over], &mut shapes);
+                    line(vec![pb, db + side * over], &mut shapes);
+                }
+                // размерная линия; стрелки внутрь, если хватает места, иначе — снаружи
+                let inside = len > 2.0 * arrow + 2.0;
+                if inside {
+                    line(vec![da, db], &mut shapes);
+                } else {
+                    line(vec![da - d * (arrow * 2.5), db + d * (arrow * 2.5)], &mut shapes);
+                }
+                for (tip, dir) in [(da, if inside { d } else { -d }), (db, if inside { -d } else { d })] {
+                    let (b1, b2) = (tip + dir * arrow + n * half, tip + dir * arrow - n * half);
+                    shapes.push(Shape::convex_polygon(vec![tip, b1, b2], stroke.color, Stroke::NONE));
+                    shapes.push(tagged(Ln::Thin, vec![tip, b1, b2, tip], Stroke::new(0.6, col)));
+                }
+                // размерное число над размерной линией, читается слева направо / снизу вверх
+                let val = if text.trim().is_empty() {
+                    let w = (a.resolve(geo), b.resolve(geo));
+                    match w {
+                        (Some(x), Some(y)) => fmt((x.0 - y.0).hypot(x.1 - y.1)),
+                        _ => String::new(),
+                    }
+                } else {
+                    text.clone()
+                };
+                let mut td = d;
+                if td.x < -1e-3 || (td.x.abs() <= 1e-3 && td.y > 0.0) {
+                    td = -td;
+                }
+                let up = Vec2::new(td.y, -td.x);
+                let w = crate::gostfont::width(&val, th);
+                let mid = da + (db - da) * 0.5;
+                let pos = mid - td * (w * 0.5) + up * gap;
+                texts.push(CapText { pos, h: th, text: val, color: col, angle: (-td.y).atan2(td.x) });
+                let area = Rect::from_points(&[da, db, mid + up * (th + gap)]).expand(4.0);
+                hits.push(AnnotHit { id: o.id, a: da, b: db, area });
+            }
+            Def::Note { at, text, leader } => {
+                let Some(pt) = res(*at) else { continue };
+                let w = crate::gostfont::width(text, th);
+                texts.push(CapText { pos: pt, h: th, text: text.clone(), color: col, angle: 0.0 });
+                let area = Rect::from_min_max(pt - Vec2::new(0.0, th + gap), pt + Vec2::new(w, gap)).expand(3.0);
+                let (mut ha, mut hb) = (pt + Vec2::new(0.0, gap), pt + Vec2::new(w, gap));
+                if let Some(target) = leader.and_then(res) {
+                    // полка под надписью и выноска от ближнего её конца к точке
+                    let (s0, s1) = (pt + Vec2::new(-u, gap), pt + Vec2::new(w + u, gap));
+                    let near = if (target - s0).length() <= (target - s1).length() { s0 } else { s1 };
+                    line(vec![s0, s1], &mut shapes);
+                    line(vec![near, target], &mut shapes);
+                    shapes.push(Shape::circle_filled(target, 0.6 * u, stroke.color));
+                    (ha, hb) = (near, target);
+                }
+                hits.push(AnnotHit { id: o.id, a: ha, b: hb, area });
+            }
+            _ => {}
+        }
+    }
+    (shapes, texts, hits)
+}
+
+/// Для тестов: тексты размеров и надписей (с углами) и их SVG при масштабе 1 пиксель
+/// на единицу.
+#[cfg(test)]
+pub(crate) fn annotations_svg(scene: &Scene, geo: &HashMap<Id, Geo>) -> (Vec<(String, f32)>, String) {
+    let m = Mapper { o: Pos2::new(400.0, 300.0), s: 1.0 };
+    let (shapes, texts, _) = annotations(&m, scene, geo, &Style::screen(), &[]);
+    let list = texts.iter().map(|t| (t.text.clone(), t.angle)).collect();
+    let cap = crate::dxf::Capture { o: m.o, s: 1.0, page: None, color: true, shapes, texts };
+    (list, crate::export::to_svg(&cap))
+}
 
 /// Цифра нижним индексом.
 pub fn subscript(n: u8) -> char {
@@ -2309,10 +2483,10 @@ fn place_labels(
         }
         let ct = if style.sheet {
             let h = cap_h(l);
-            CapText { pos: Pos2::new(r.min.x + h * 0.25, r.center().y + h * 0.5), h, text: l.text.clone(), color: l.color }
+            CapText { pos: Pos2::new(r.min.x + h * 0.25, r.center().y + h * 0.5), h, text: l.text.clone(), color: l.color, angle: 0.0 }
         } else {
             let size = l.font.size;
-            CapText { pos: Pos2::new(r.min.x + 2.0, r.max.y - size * 0.22), h: size * 0.68, text: l.text.clone(), color: l.color }
+            CapText { pos: Pos2::new(r.min.x + 2.0, r.max.y - size * 0.22), h: size * 0.68, text: l.text.clone(), color: l.color, angle: 0.0 }
         };
         if style.sheet {
             painter.extend(crate::gost::text_shapes(&ct, style));

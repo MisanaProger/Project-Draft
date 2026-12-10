@@ -14,7 +14,8 @@ use std::fmt::Write;
 pub enum Prim {
     Line { pts: Vec<(f64, f64)>, ln: Ln, color: Color32 },
     Dot { c: (f64, f64), r: f64, color: Color32, fill: bool },
-    Text { pos: (f64, f64), h: f64, text: String, color: Color32 },
+    /// `angle` — поворот строки против часовой стрелки (радианы).
+    Text { pos: (f64, f64), h: f64, text: String, color: Color32, angle: f64 },
 }
 
 fn solid(c: Color32) -> bool {
@@ -70,16 +71,24 @@ pub fn prims(c: &Capture) -> Vec<Prim> {
         collect(c, sh, &mut out);
     }
     for t in &c.texts {
-        out.push(Prim::Text { pos: c.pt(t.pos), h: (t.h / c.s) as f64, text: t.text.clone(), color: t.color });
+        out.push(Prim::Text { pos: c.pt(t.pos), h: (t.h / c.s) as f64, text: t.text.clone(), color: t.color, angle: t.angle as f64 });
     }
     out
 }
 
-/// Ломаные подписи в мм (ось y вверх).
-pub fn text_polys(pos: (f64, f64), h: f64, text: &str) -> Vec<Vec<(f64, f64)>> {
+/// Ломаные подписи в мм (ось y вверх), строка повёрнута на `angle` против часовой стрелки.
+pub fn text_polys(pos: (f64, f64), h: f64, text: &str, angle: f64) -> Vec<Vec<(f64, f64)>> {
+    let (sn, cs) = angle.sin_cos();
     crate::gostfont::strokes(text, h as f32)
         .into_iter()
-        .map(|s| s.iter().map(|p| (pos.0 + p[0] as f64, pos.1 + p[1] as f64)).collect())
+        .map(|s| {
+            s.iter()
+                .map(|p| {
+                    let (x, y) = (p[0] as f64, p[1] as f64);
+                    (pos.0 + x * cs - y * sn, pos.1 + x * sn + y * cs)
+                })
+                .collect()
+        })
         .collect()
 }
 
@@ -107,9 +116,12 @@ fn page(c: &Capture, prims: &[Prim]) -> Page {
                 add((c.0 - r, c.1 - r));
                 add((c.0 + r, c.1 + r));
             }
-            Prim::Text { pos, h, text, .. } => {
-                add((pos.0, pos.1 - h * 0.3));
-                add((pos.0 + crate::gostfont::width(text, *h as f32) as f64 + h * 0.3, pos.1 + h * 1.2));
+            Prim::Text { pos, h, text, angle, .. } => {
+                let (sn, cs) = angle.sin_cos();
+                let w = crate::gostfont::width(text, *h as f32) as f64 + h * 0.3;
+                for (x, y) in [(0.0, -h * 0.3), (w, -h * 0.3), (0.0, h * 1.2), (w, h * 1.2)] {
+                    add((pos.0 + x * cs - y * sn, pos.1 + x * sn + y * cs));
+                }
             }
         }
     }
@@ -186,9 +198,9 @@ pub fn to_svg(c: &Capture) -> String {
                 let paint = if *fill { format!(r#"fill="{col}" stroke="none""#) } else { format!(r#"stroke="{col}" stroke-width="{:.2}""#, width(Ln::Thin)) };
                 let _ = writeln!(o, r#"<circle cx="{:.3}" cy="{:.3}" r="{r:.2}" {paint}/>"#, x(*q), y(*q));
             }
-            Prim::Text { pos, h, text, color } => {
+            Prim::Text { pos, h, text, color, angle } => {
                 let _ = writeln!(o, r#"<g stroke="{}" stroke-width="{:.3}"><title>{}</title>"#, hex(ink(*color, c.color)), h / 10.0, esc(text));
-                for poly in text_polys(*pos, *h, text) {
+                for poly in text_polys(*pos, *h, text, *angle) {
                     let _ = writeln!(o, r#"<polyline points="{}"/>"#, pts(&poly));
                 }
                 let _ = writeln!(o, "</g>");
@@ -240,9 +252,9 @@ pub fn to_pdf(c: &Capture) -> String {
                 }
                 s.push_str(if *fill { "f\n" } else { "S\n" });
             }
-            Prim::Text { pos, h, text, color } => {
+            Prim::Text { pos, h, text, color, angle } => {
                 let _ = writeln!(s, "{} RG {:.3} w [] 0 d", rgb(*color), h / 10.0 * k);
-                for v in text_polys(*pos, *h, text) {
+                for v in text_polys(*pos, *h, text, *angle) {
                     poly(&mut s, &v);
                 }
             }
@@ -285,7 +297,7 @@ fn sample() -> Capture {
             tagged(Ln::Hidden, vec![Pos2::new(0.0, 60.0), Pos2::new(40.0, 60.0)], Stroke::new(0.9, Color32::RED)),
             Shape::circle_filled(Pos2::new(10.0, 90.0), 3.5, Color32::BLUE),
         ],
-        texts: vec![CapText { pos: Pos2::new(30.0, 90.0), h: 7.0, text: "A′".into(), color: Color32::BLACK }],
+        texts: vec![CapText { pos: Pos2::new(30.0, 90.0), h: 7.0, text: "A′".into(), color: Color32::BLACK, angle: 0.0 }],
     }
 }
 

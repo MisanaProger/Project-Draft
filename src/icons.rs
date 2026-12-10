@@ -32,6 +32,7 @@ pub enum Icon {
     Align,
     TrueLen,
     EpLine,
+    Annot,
     Ruled,
     NonRuled,
     AuxPlane,
@@ -222,6 +223,23 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             p.extend(Shape::dashed_line(&[at(5.0, 17.0), at(19.0, 7.0)], Stroke::new(1.6 * s, acc), 2.5 * s, 1.5 * s));
             dot(at(5.0, 17.0), 2.0, c);
             dot(at(19.0, 7.0), 2.0, c);
+        }
+        Icon::Annot => {
+            // размер: выносные линии, размерная линия со стрелками и число
+            line(at(4.0, 21.0), at(4.0, 8.0), thin);
+            line(at(20.0, 21.0), at(20.0, 8.0), thin);
+            line(at(4.0, 11.0), at(20.0, 11.0), Stroke::new(1.0 * s, c));
+            for (tip, k) in [(at(4.0, 11.0), 1.0f32), (at(20.0, 11.0), -1.0)] {
+                p.add(Shape::convex_polygon(
+                    vec![tip, tip + vec2(4.0 * k * s, -1.5 * s), tip + vec2(4.0 * k * s, 1.5 * s)],
+                    c,
+                    Stroke::NONE,
+                ));
+            }
+            line(at(8.5, 7.5), at(8.5, 3.0), Stroke::new(1.3 * s, acc));
+            line(at(12.0, 3.0), at(15.5, 3.0), Stroke::new(1.3 * s, acc));
+            line(at(15.5, 3.0), at(12.0, 7.5), Stroke::new(1.3 * s, acc));
+            line(at(12.0, 7.5), at(15.5, 7.5), Stroke::new(1.3 * s, acc));
         }
         Icon::Align => {
             // наклонная плоскость (треугольник) поворачивается вокруг следа и ложится на π₁

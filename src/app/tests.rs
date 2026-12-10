@@ -1223,3 +1223,41 @@ fn demo_move_true_shape() {
         assert!(((u - v).len() - (u0 - v0).len()).abs() < 1e-6);
     }
 }
+
+/// Размер (ГОСТ 2.307) и надпись с выноской: создаются щелчками, следуют за точками,
+/// попадают в SVG.
+#[test]
+fn dimensions_and_notes() {
+    use crate::scene::EpPt;
+    let (mut app, v) = pts_scene(&[("A", V3::new(60.0, 10.0, 10.0)), ("B", V3::new(20.0, 40.0, 10.0))]);
+    app.set_tool(Tool::Annot);
+    let g = app.scene.evaluate();
+    let click = |obj: Option<Id>, proj: Option<Proj>, w: (f64, f64)| crate::view2d::Click2D {
+        obj,
+        obj_proj: proj,
+        proj: Proj::H,
+        uv: (-w.0, w.1),
+        raw: (-w.0, w.1),
+        epure: w,
+    };
+    // A′ = (−60, 10), B′ = (−20, 40) на эпюре; размерная линия — щелчком в стороне
+    app.handle_click_2d(click(Some(v[0]), Some(Proj::H), (-60.0, 10.0)), &g);
+    app.handle_click_2d(click(Some(v[1]), Some(Proj::H), (-20.0, 40.0)), &g);
+    app.handle_click_2d(click(None, None, (-50.0, 45.0)), &g);
+    let dim = app.scene.objects.iter().find(|o| matches!(o.def, Def::Dim { .. })).expect("размер");
+    let Def::Dim { a, b, off, .. } = dim.def.clone() else { unreachable!() };
+    assert_eq!((a, b), (EpPt::On(v[0], RotPlane::Main(Proj::H)), EpPt::On(v[1], RotPlane::Main(Proj::H))));
+    assert!(off.abs() > 5.0, "{off}");
+    // надпись с выноской
+    app.form.annot_mode = AnnotMode::Leader;
+    app.form.annot_text = "Пл. α".into();
+    app.handle_click_2d(click(Some(v[0]), Some(Proj::H), (-60.0, 10.0)), &g);
+    app.handle_click_2d(click(None, None, (-90.0, -20.0)), &g);
+    assert!(app.scene.objects.iter().any(|o| matches!(&o.def, Def::Note { text, leader: Some(_), .. } if text == "Пл. α")));
+    // размерное число — длина |A′B′| = 50, наклонное; надпись — в экспорте (SVG)
+    let g = app.scene.evaluate();
+    let (texts, svg) = crate::view2d::annotations_svg(&app.scene, &g);
+    assert!(texts.iter().any(|(t, a)| t == "50" && a.abs() > 0.1), "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t == "Пл. α"));
+    assert!(svg.contains("<title>50</title>"));
+}

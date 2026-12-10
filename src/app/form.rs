@@ -54,6 +54,8 @@ pub(super) enum Tool {
     Align,
     TrueLen,
     EpLine,
+    /// Размеры и надписи (ГОСТ 2.307, 2.316).
+    Annot,
     MeasDist,
     MeasAngle,
     MeasPointPlane,
@@ -86,7 +88,7 @@ pub(super) const BAR: &[&[BarItem]] = {
         ],
         &[
             Many("Способы преобразования чертежа", &[AuxPlane, Rotate, Move, Align]),
-            Many("Натуральная величина, развёртки, линии построения", &[TrueLen, Unfold, EpLine]),
+            Many("Натуральная величина, развёртки, линии построения, размеры и надписи", &[TrueLen, Unfold, EpLine, Annot]),
         ],
         &[
             One(Dimension),
@@ -107,7 +109,7 @@ impl Tool {
         &[Tool::Through, Tool::PlaneLines],
         &[Tool::PointSurf, Tool::LineSurf, Tool::SurfPlane, Tool::SurfSurf, Tool::Tangent],
         &[Tool::AuxPlane, Tool::Rotate, Tool::Move, Tool::Align],
-        &[Tool::TrueLen, Tool::EpLine, Tool::Unfold],
+        &[Tool::TrueLen, Tool::EpLine, Tool::Annot, Tool::Unfold],
         &[
             Tool::Dimension,
             Tool::Coincident,
@@ -171,6 +173,7 @@ impl Tool {
             Tool::Align => Icon::Align,
             Tool::TrueLen => Icon::TrueLen,
             Tool::EpLine => Icon::EpLine,
+            Tool::Annot => Icon::Annot,
             Tool::MeasDist => Icon::MeasDist,
             Tool::MeasAngle => Icon::MeasAngle,
             Tool::MeasPointPlane => Icon::MeasPointPlane,
@@ -223,6 +226,7 @@ impl Tool {
             Tool::Align => "Совмещение",
             Tool::TrueLen => "Прямоугольный треугольник",
             Tool::EpLine => "Линия построения",
+            Tool::Annot => "Размер, надпись (ГОСТ)",
             t => match t.measure() {
                 Some(k) => k.title(),
                 None => "",
@@ -296,6 +300,9 @@ impl Tool {
                                новые проекции точек (Aᴵⱽ…), в 3D — сама плоскость",
             Tool::TrueLen => "Метод прямоугольного треугольника: щёлкните проекцию отрезка — на ней строится \
                               треугольник; гипотенуза — натуральная величина, угол — наклон к плоскости проекций",
+            Tool::Annot => "Оформление чертежа: линейный размер по ГОСТ 2.307 (выносные линии, стрелки, размерное \
+                            число), надпись и надпись с линией-выноской (ГОСТ 2.316). Попадают в PDF, SVG и DXF; \
+                            размер и надпись можно перетаскивать",
             Tool::EpLine => "Линия построения — только на эпюре, в 3D не строится: два щелчка (по проекциям \
                              точек — линия следует за ними); цепочкой, Esc — завершить",
             Tool::Align => "Способ совмещения: плоскость поворачивается вокруг своего следа (или линии уровня) \
@@ -357,7 +364,7 @@ impl Tool {
             Tool::Circle | Tool::Arc | Tool::Spline | Tool::Bezier | Tool::CurveEq => Kind::Curve,
             Tool::Ruled | Tool::NonRuled | Tool::Loft | Tool::Sweep => Kind::Surface,
             Tool::AuxPlane => Kind::Aux,
-            Tool::TrueLen | Tool::EpLine => Kind::Epure,
+            Tool::TrueLen | Tool::EpLine | Tool::Annot => Kind::Epure,
             _ => Kind::Point,
         }
     }
@@ -510,6 +517,26 @@ pub(super) enum Step {
     Err(String),
 }
 
+/// Режим инструмента «Размер, надпись».
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum AnnotMode {
+    #[default]
+    Dim,
+    Note,
+    Leader,
+}
+
+impl AnnotMode {
+    pub(super) const ALL: [AnnotMode; 3] = [AnnotMode::Dim, AnnotMode::Note, AnnotMode::Leader];
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            AnnotMode::Dim => "размер",
+            AnnotMode::Note => "надпись",
+            AnnotMode::Leader => "надпись с выноской",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Form {
     pub(super) tool: Tool,
@@ -580,6 +607,10 @@ pub(super) struct Form {
     /// Линия построения: первая точка, штриховая, продолжить в обе стороны.
     pub(super) ep_first: Option<EpPt>,
     pub(super) ep_dashed: bool,
+    /// Размеры и надписи: режим, текст и уже указанные точки.
+    pub(super) annot_mode: AnnotMode,
+    pub(super) annot_text: String,
+    pub(super) annot_pts: Vec<EpPt>,
     pub(super) ep_ext: bool,
     /// Точка на поверхности: дальняя от наблюдателя (невидимая).
     pub(super) surf_back: bool,
@@ -725,6 +756,7 @@ impl Form {
         self.aux_first = None;
         self.pending_aux = None;
         self.ep_first = None;
+        self.annot_pts.clear();
         self.poly_closed = false;
     }
 
@@ -734,6 +766,7 @@ impl Form {
             || self.aux_first.is_some()
             || self.pending_aux.is_some()
             || self.ep_first.is_some()
+            || !self.annot_pts.is_empty()
     }
 
     pub(super) fn build_object(&self) -> Result<Def, String> {
@@ -1011,6 +1044,14 @@ impl Form {
             Tool::TrueLen => "Щёлкните проекцию отрезка в поле π₁, π₂ или π₃ — на ней построится прямоугольный \
                               треугольник (натуральная величина и угол наклона к этой плоскости)."
                 .into(),
+            Tool::Annot => match (self.annot_mode, self.annot_pts.len()) {
+                (AnnotMode::Dim, 0) => "Размер: щёлкните первую точку — проекцию точки (размер будет следовать за ней) или место эпюра.".into(),
+                (AnnotMode::Dim, 1) => "Щёлкните вторую точку размера.".into(),
+                (AnnotMode::Dim, _) => "Щёлкните, где пройдёт размерная линия (не ближе 10 мм к контуру). Esc — отмена.".into(),
+                (AnnotMode::Note, _) => "Щёлкните, где начинается надпись (текст — в диалоге).".into(),
+                (AnnotMode::Leader, 0) => "Выноска: щёлкните точку, к которой она идёт (проекцию точки или место на линии).".into(),
+                (AnnotMode::Leader, _) => "Щёлкните, где разместить надпись на полке выноски.".into(),
+            },
             Tool::EpLine if self.ep_first.is_some() => {
                 "Щёлкните второй конец линии (по проекции точки или по пустому месту). Esc — завершить.".into()
             }

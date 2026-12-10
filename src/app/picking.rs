@@ -262,6 +262,10 @@ impl DgApp {
             self.ep_click(c);
             return;
         }
+        if tool == Tool::Annot {
+            self.annot_click(c, geo);
+            return;
+        }
         if tool == Tool::PointSurf {
             self.point_surf_click(&c);
             return;
@@ -338,10 +342,9 @@ impl DgApp {
         }
     }
 
-    /// Линия построения: щелчок по проекции точки — конец привязан к ней, по пустому
-    /// месту — конец в этом месте чертежа.
-    pub(super) fn ep_click(&mut self, c: Click2D) {
-        let pt = match (c.obj, c.obj_proj) {
+    /// Точка эпюра по щелчку: проекция точки (привязка к ней) или место чертежа.
+    fn ep_of_click(&self, c: &Click2D) -> EpPt {
+        match (c.obj, c.obj_proj) {
             (Some(id), Some(pr)) if self.scene.get(id).is_some_and(|o| o.def.kind() == Kind::Point) => {
                 EpPt::On(id, RotPlane::Main(pr))
             }
@@ -349,7 +352,70 @@ impl DgApp {
                 let r = |v: f64| (v * 2.0).round() / 2.0;
                 EpPt::Fixed([r(c.epure.0), r(c.epure.1)])
             }
+        }
+    }
+
+    /// Размер, надпись или надпись с выноской — по щелчкам на эпюре.
+    pub(super) fn annot_click(&mut self, c: Click2D, geo: &HashMap<Id, Geo>) {
+        let pt = self.ep_of_click(&c);
+        let text = self.form.annot_text.trim().to_string();
+        let def = match (self.form.annot_mode, self.form.annot_pts.as_slice()) {
+            (AnnotMode::Dim, []) | (AnnotMode::Dim, [_]) | (AnnotMode::Leader, []) => {
+                if self.form.annot_pts.last() != Some(&pt) {
+                    self.form.annot_pts.push(pt);
+                }
+                self.form.message = None;
+                return;
+            }
+            (AnnotMode::Dim, [a, b, ..]) => {
+                let (Some(pa), Some(pb)) = (a.resolve(geo), b.resolve(geo)) else {
+                    self.form.reset_input();
+                    return;
+                };
+                let l = (pb.0 - pa.0).hypot(pb.1 - pa.1);
+                if l < 1e-9 {
+                    self.form.message = Some((false, "Концы размера совпадают".into()));
+                    self.form.reset_input();
+                    return;
+                }
+                // относ — проекция щелчка на нормаль к ab (как в view2d)
+                let n = ((pb.1 - pa.1) / l, -(pb.0 - pa.0) / l);
+                let off = (c.epure.0 - pa.0) * n.0 + (c.epure.1 - pa.1) * n.1;
+                let off = (off * 2.0).round() / 2.0;
+                Def::Dim { a: *a, b: *b, off, text }
+            }
+            (AnnotMode::Note, _) => {
+                if text.is_empty() {
+                    self.form.message = Some((false, "Введите текст надписи в диалоге".into()));
+                    return;
+                }
+                Def::Note { at: EpPt::Fixed(match pt {
+                    EpPt::Fixed(w) => w,
+                    EpPt::On(..) => [c.epure.0, c.epure.1],
+                }), text, leader: None }
+            }
+            (AnnotMode::Leader, [target, ..]) => {
+                if text.is_empty() {
+                    self.form.message = Some((false, "Введите текст надписи в диалоге".into()));
+                    return;
+                }
+                Def::Note { at: EpPt::Fixed([c.epure.0, c.epure.1]), text, leader: Some(*target) }
+            }
         };
+        let name = self.scene.suggest_name(Kind::Epure);
+        let id = self.scene.add(name, def);
+        if let Some(o) = self.scene.get_mut(id) {
+            o.color = [128, 128, 128];
+        }
+        self.form.annot_pts.clear();
+        self.form.message = Some((true, format!("{} добавлен(а) — её можно перетаскивать; текст — в свойствах.", o_name(&self.scene, id))));
+        self.dirty = true;
+    }
+
+    /// Линия построения: щелчок по проекции точки — конец привязан к ней, по пустому
+    /// месту — конец в этом месте чертежа.
+    pub(super) fn ep_click(&mut self, c: Click2D) {
+        let pt = self.ep_of_click(&c);
         let Some(a) = self.form.ep_first else {
             self.form.ep_first = Some(pt);
             self.form.message = None;

@@ -252,7 +252,7 @@ impl DgApp {
             pending: self.form.pending,
             aux_first: self.form.aux_first,
             notes: Vec::new(),
-            placing: matches!(self.form.tool, Tool::Point | Tool::Dimension | Tool::Segment | Tool::Line),
+            placing: matches!(self.form.tool, Tool::Point | Tool::Dimension | Tool::Segment | Tool::Line | Tool::Annot),
             hl_axis: ax.map(|g| (g.o2, g.du)),
             pending_link: match (self.form.pending_aux, ax) {
                 (Some((_, w)), Some(g)) => Some((w, g.dv)),
