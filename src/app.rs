@@ -124,6 +124,8 @@ pub struct DgApp {
     comment_draft: String,
     /// Последнее озвученное пояснение (чтобы не повторять).
     spoken: Option<String>,
+    /// Окно «Вставить решение»: текст.
+    paste_win: Option<String>,
 }
 
 /// Пошаговый просмотр: сколько шагов (видимых объектов в порядке построения) показано.
@@ -201,6 +203,7 @@ impl Default for DgApp {
             task_author: None,
             comment_draft: String::new(),
             spoken: None,
+            paste_win: None,
             plane_menu: None,
         }
     }
@@ -390,6 +393,51 @@ fn take_opened() -> Option<(String, String, String)> {
     OPENED.with(|o| o.borrow_mut().take())
 }
 
+/// Загрузить текст по адресу (для `#url=`); результат — в `take_opened` с видом `kind`.
+fn fetch_text(ctx: &egui::Context, url: &str, kind: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let (ctx, kind, url) = (ctx.clone(), kind.to_string(), url.to_string());
+        wasm_bindgen_futures::spawn_local(async move {
+            let result: Result<String, String> = async {
+                let w = web_sys::window().ok_or("нет окна")?;
+                let fetch: js_sys::Function =
+                    js_sys::Reflect::get(&w, &"fetch".into()).map_err(|_| "нет fetch")?.dyn_into().map_err(|_| "нет fetch")?;
+                let p: js_sys::Promise = fetch.call1(&w, &url.as_str().into()).map_err(|_| "запрос не отправлен")?.into();
+                let res = wasm_bindgen_futures::JsFuture::from(p)
+                    .await
+                    .map_err(|_| "адрес недоступен или не разрешает чтение с других сайтов (CORS)".to_string())?;
+                let ok = js_sys::Reflect::get(&res, &"ok".into()).ok().and_then(|v| v.as_bool()).unwrap_or(false);
+                if !ok {
+                    let st = js_sys::Reflect::get(&res, &"status".into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    return Err(format!("сервер ответил {st}"));
+                }
+                let text: js_sys::Function =
+                    js_sys::Reflect::get(&res, &"text".into()).map_err(|_| "нет text")?.dyn_into().map_err(|_| "нет text")?;
+                let p: js_sys::Promise = text.call0(&res).map_err(|_| "текст не прочитан")?.into();
+                wasm_bindgen_futures::JsFuture::from(p)
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_string())
+                    .ok_or_else(|| "текст не прочитан".to_string())
+            }
+            .await;
+            let (kind, text) = match result {
+                Ok(t) => (kind, t),
+                Err(e) => ("url-error".to_string(), e),
+            };
+            OPENED.with(|o| *o.borrow_mut() = Some((kind, url, text)));
+            ctx.request_repaint();
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (ctx, kind);
+        OPENED.with(|o| *o.borrow_mut() = Some(("url-error".into(), url.to_string(), "загрузка по адресу — только в браузере".into())));
+    }
+}
+
 /// Открыть текстовый файл через диалог браузера; результат — в `take_opened`.
 fn open_text_file(ctx: &egui::Context, kind: &str, accept: &str) {
     #[cfg(target_arch = "wasm32")]
@@ -464,6 +512,18 @@ impl DgApp {
         if let Some((kind, name, text)) = take_opened() {
             match kind.as_str() {
                 "tasks" => self.task_import = Some((text, None)),
+                "url-error" => self.form.message = Some((false, format!("{name}: {text}"))),
+                "url" | "url-play" | "auto" => match link::detect(&text) {
+                    // сцена по адресу или из файла не может снова отправить по адресу
+                    Some(link::Link::Url(_)) | None => {
+                        self.form.message =
+                            Some((false, format!("{name}: решение не распознано (нужна запись построения, JSON сцены или ссылка)")))
+                    }
+                    Some(link::Link::Scene(s, play, _)) => {
+                        self.open_link(&ctx, link::Link::Scene(s, play || kind == "url-play", format!("решение из {name}")))
+                    }
+                    Some(l) => self.open_link(&ctx, l),
+                },
                 _ => match serde_json::from_str::<Scene>(&text) {
                     Ok(mut s) => {
                         s.migrate_plane_names();
@@ -515,7 +575,7 @@ impl DgApp {
                 }
             }
             if let Some(t) = pasted {
-                self.paste_text(&t);
+                self.paste_text(&ctx, &t);
             }
             let (redo, undo) = ctx.input_mut(|i| {
                 let r = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z)
@@ -752,6 +812,7 @@ impl DgApp {
         }
         self.rename_window(&ctx);
         self.json_window(&ctx);
+        self.paste_window(&ctx);
         self.sheet_window(&ctx);
         self.tasks_window(&ctx);
     }

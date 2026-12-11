@@ -20,6 +20,7 @@
 //!   объекта на π₁; `объект/V` — на π₂, `объект/W` — на π₃; `dx, dy` — где надпись
 //!   относительно объекта (мм эпюра, y вниз). `note([u,v], текст)` — надпись без выноски.
 //! - `about=текст` — условие задачи (показывается в начале пошагового просмотра).
+//! - Запись можно разбить на строки (оператор в строке); строки `// …` — комментарии.
 
 use crate::scene::{EpPt, Id, Scene};
 use serde_json::{Map, Value, json};
@@ -174,6 +175,49 @@ fn split_top(s: &str, seps: &[char]) -> Vec<String> {
         }
         if depth <= 0 && seps.contains(&ch) {
             out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Операторы записи: разделители — `;` и перевод строки вне скобок. В тексте пояснения
+/// (после `~`) `;` — разделитель, только если за ним начинается новый оператор
+/// (`имя=…`, `имя(…)`): «~Отрезок AH; длину находим отдельно» — один оператор.
+fn split_statements(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut in_text = false;
+    // начинается ли с позиции i новый оператор: имя, затем `=` или `(`
+    let starts_statement = |i: usize| {
+        let mut j = i;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        let k0 = j;
+        while j < chars.len() && !matches!(chars[j], '=' | '(' | ')' | ';' | ',' | '~' | ' ' | '\n') {
+            j += 1;
+        }
+        j > k0 && j < chars.len() && matches!(chars[j], '=' | '(')
+    };
+    for (i, &ch) in chars.iter().enumerate() {
+        match ch {
+            '(' | '[' | '{' if !in_text => depth += 1,
+            ')' | ']' | '}' if !in_text => depth -= 1,
+            '~' if depth <= 0 => in_text = true,
+            // условие задачи — тоже текст
+            '=' if depth <= 0 && matches!(cur.trim(), "about" | "условие") => in_text = true,
+            _ => {}
+        }
+        let sep = depth <= 0 && (ch == '\n' || (ch == ';' && (!in_text || starts_statement(i + 1))));
+        if sep {
+            out.push(std::mem::take(&mut cur));
+            in_text = false;
+            depth = 0;
         } else {
             cur.push(ch);
         }
@@ -510,8 +554,10 @@ pub fn parse(src: &str) -> Result<Scene, String> {
     // иначе — по частям, чтобы %3B в тексте не стал разделителем
     let whole = ["%28", "%3B", "%3b", "%3D", "%3d"].iter().any(|p| src.contains(p));
     let src = if whole { crate::app::link_pct_decode(src) } else { src.to_string() };
+    // строки-комментарии: `// …` (в многострочной записи)
+    let src: String = src.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
     let mut b = Builder { objects: Vec::new(), names: HashMap::new(), about: String::new(), place: Vec::new() };
-    for (k, st) in split_top(&src, &[';', '\n']).iter().enumerate() {
+    for (k, st) in split_statements(&src).iter().enumerate() {
         let st = if whole { st.clone() } else { crate::app::link_pct_decode(st) };
         b.statement(&st).map_err(|e| format!("оператор {} «{}»: {e}", k + 1, st.trim()))?;
     }
@@ -588,6 +634,16 @@ mod tests {
                     s=section(Σ,h)~blue;AB=seg(A,B);T=TrueLen(seg:AB);dim(A,B,off:12);Γ=spline([A,S,B]);note(Γ,Кривая,_с_запятой)");
         assert!(matches!(&s.objects.last().unwrap().def, Def::Note { text, .. } if text == "Кривая, с запятой"));
         assert!(s.objects.iter().any(|o| o.name == "AB"));
+    }
+
+    #[test]
+    fn semicolon_in_text() {
+        let s = ok("about=Задача;_два_условия;A(1,2,3);B(9,8,7);AB=seg(A,B)~Отрезок_AB;_длину_находим_отдельно.~red;C(5,5,5)");
+        assert_eq!(s.about, "Задача; два условия");
+        assert_eq!(s.objects.len(), 4);
+        assert_eq!(s.objects[2].note, "Отрезок AB; длину находим отдельно.");
+        let s = ok("A(1,2,3)\nB(9,8,7)\nAB=seg(A,B)~Отрезок AB; длину находим отдельно; см. шаг 5\nnote(AB,НВ)");
+        assert_eq!((s.objects.len(), s.objects[2].note.as_str()), (4, "Отрезок AB; длину находим отдельно; см. шаг 5"));
     }
 
     #[test]

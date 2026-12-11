@@ -196,6 +196,43 @@ impl DgApp {
         }
     }
 
+    /// Окно «Вставить решение»: ответ нейросети целиком — ссылка, запись построения или
+    /// JSON (когда ссылка в чате обрезается или слишком длинная).
+    pub(super) fn paste_window(&mut self, ctx: &egui::Context) {
+        let Some(text) = &mut self.paste_win else { return };
+        let mut open = true;
+        let mut go = None;
+        egui::Window::new("Вставить решение").open(&mut open).default_size([460.0, 360.0]).show(ctx, |ui| {
+            ui.label(
+                "Вставьте ответ нейросети: ссылку на Project Draft, запись построения \
+                 (A(10,20,30);B(…);AB=seg(A,B)… — можно по оператору в строке) или JSON сцены. \
+                 Лишний текст вокруг блока кода ```…``` не мешает.",
+            );
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!text.trim().is_empty(), egui::Button::new("Открыть")).clicked() {
+                    go = Some(text.clone());
+                }
+                ui.label(RichText::new("Ctrl+V на чертеже делает то же самое").small().weak());
+            });
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .code_editor()
+                        .hint_text("A(95,10,15);B(55,60,65);…")
+                        .desired_rows(12)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        });
+        if let Some(t) = go {
+            if self.open_solution(ctx, &t, "вставленного текста") {
+                self.paste_win = None;
+            }
+        } else if !open {
+            self.paste_win = None;
+        }
+    }
+
     pub(super) fn json_window(&mut self, ctx: &egui::Context) {
         let Some((text, err)) = &mut self.json else { return };
         let mut open = true;

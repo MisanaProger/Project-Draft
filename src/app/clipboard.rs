@@ -23,15 +23,43 @@ impl super::DgApp {
             self.form.message = Some((true, format!("Скопировано объектов: {} (Ctrl+V — вставить)", ids.len())));
         }
     }
-    /// Вставить объекты из текста буфера обмена.
-    pub(super) fn paste_text(&mut self, t: &str) {
+    /// Вставить из буфера обмена: объекты Project Draft — в сцену; решение нейросети
+    /// (ссылка, запись построения, JSON сцены или заданий) — открыть (Ctrl+Z — вернуть).
+    pub(super) fn paste_text(&mut self, ctx: &egui::Context, t: &str) {
+        let is_clip = t.contains(TAG);
         match paste(&mut self.scene, t) {
             Ok(roots) => {
                 self.form.message = Some((true, format!("Вставлено объектов: {}", roots.len())));
                 self.sel = roots.into_iter().map(|id| (id, None)).collect();
                 self.dirty = true;
             }
-            Err(e) => self.form.message = Some((false, e)),
+            Err(e) if is_clip => self.form.message = Some((false, e)),
+            Err(_) => {
+                self.open_solution(ctx, t, "буфера обмена");
+            }
+        }
+    }
+
+    /// Открыть решение из текста (буфер обмена, окно «Вставить решение»).
+    pub(super) fn open_solution(&mut self, ctx: &egui::Context, t: &str, from: &str) -> bool {
+        match super::link::detect(t) {
+            Some(super::link::Link::Scene(s, play, _)) => {
+                self.open_link(ctx, super::link::Link::Scene(s, play, format!("решение из {from} (Ctrl+Z — вернуть прежнее)")));
+                true
+            }
+            Some(super::link::Link::Bad(e)) => {
+                self.form.message = Some((false, format!("Решение из {from} не открыто: {e}")));
+                false
+            }
+            Some(l) => {
+                self.open_link(ctx, l);
+                true
+            }
+            None => {
+                self.form.message =
+                    Some((false, format!("В {from} нет объектов Project Draft или решения (ссылки, записи построения, JSON)")));
+                false
+            }
         }
     }
 }

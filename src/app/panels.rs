@@ -135,7 +135,15 @@ impl DgApp {
                     ui.close();
                 }
                 if can_open_files() && ui.button(crate::i18n::tr("Открыть сцену из файла…")).clicked() {
-                    open_text_file(ui.ctx(), "scene", ".json,application/json");
+                    open_text_file(ui.ctx(), "auto", ".json,.txt,application/json,text/plain");
+                    ui.close();
+                }
+                if ui
+                    .button(crate::i18n::tr("Вставить решение (из чата)…"))
+                    .on_hover_text(crate::i18n::tr("Ссылка, запись построения или JSON от нейросети — если ссылка не открывается"))
+                    .clicked()
+                {
+                    self.paste_win = Some(String::new());
                     ui.close();
                 }
                 if ui.button(crate::i18n::tr("Экспорт / импорт JSON…")).clicked() {
@@ -162,7 +170,7 @@ impl DgApp {
                 }
                 if ui.add_enabled(self.clip.is_some(), egui::Button::new(crate::i18n::tr("Вставить")).shortcut_text("Ctrl+V")).clicked() {
                     if let Some(t) = self.clip.clone() {
-                        self.paste_text(&t);
+                        self.paste_text(ui.ctx(), &t);
                     }
                     ui.close();
                 }

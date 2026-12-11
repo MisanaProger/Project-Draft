@@ -52,6 +52,64 @@ pub enum Link {
     View(crate::view3d::Axo, Option<Box<Link>>),
     /// Язык интерфейса (`lang=en|ru`; `true` — английский) и, возможно, ещё ссылка.
     Lang(bool, Option<Box<Link>>),
+    /// Загрузить решение по адресу (`#url=…`): сцена, запись `#draw`, задания.
+    Url(String),
+}
+
+/// Распознать решение в произвольном тексте (из буфера обмена, файла, по адресу):
+/// ссылка на Project Draft целиком, фрагмент (`draw=…`, `scene=…`, `example=…`), запись
+/// построения (в одну строку или по оператору в строке), JSON сцены или заданий. Блок
+/// кода из чата (```…```) распознаётся тоже.
+pub fn detect(text: &str) -> Option<Link> {
+    let mut t = text.trim();
+    // блок кода из ответа нейросети: ```text … ```
+    if let Some(start) = t.find("```") {
+        let body = &t[start + 3..];
+        let body = body.split_once('\n').map_or(body, |(lang, rest)| if lang.trim().contains(' ') { body } else { rest });
+        t = body.split("```").next().unwrap_or(body).trim();
+    }
+    if t.is_empty() {
+        return None;
+    }
+    // ссылка целиком: всё после первого #
+    if (t.starts_with("http") || t.starts_with("www.") || t.contains("/#"))
+        && let Some((_, frag)) = t.split_once('#')
+    {
+        return parse(frag.split_whitespace().next().unwrap_or(""));
+    }
+    let t = t.trim_start_matches('#');
+    const KEYS: [&str; 7] = ["draw=", "d=", "scene=", "example=", "demo=", "tasks=", "url="];
+    if KEYS.iter().any(|k| t.starts_with(k)) {
+        return parse(t);
+    }
+    if t.starts_with('{') || t.starts_with('[') {
+        let v: serde_json::Value = match serde_json::from_str(t) {
+            Ok(v) => v,
+            Err(e) => return Some(Link::Bad(format!("JSON не прочитан: {e}"))),
+        };
+        return Some(if v.get("objects").is_some() {
+            match serde_json::from_value::<Scene>(v) {
+                Ok(mut s) => {
+                    s.migrate_plane_names();
+                    Link::Scene(Box::new(s), false, "сцена".into())
+                }
+                Err(e) => Link::Bad(format!("сцена не прочитана: {e}")),
+            }
+        } else {
+            Link::Tasks(t.to_string())
+        });
+    }
+    // запись построения без «draw=»: A(1,2,3);B(…);AB=seg(A,B)…
+    let (body, play) = match t.strip_suffix("&play") {
+        Some(b) => (b, true),
+        None => (t, false),
+    };
+    match crate::draw::parse(body) {
+        Ok(s) => Some(Link::Scene(Box::new(s), play, "построение".into())),
+        // похоже на запись (есть «имя(…)»), но с ошибкой — сказать, что не так
+        Err(e) if body.contains('(') && body.contains(')') && !body.contains("objects") => Some(Link::Bad(e)),
+        Err(_) => None,
+    }
 }
 
 /// Раскодировать %XX (UTF-8).
@@ -137,6 +195,15 @@ pub fn parse(fragment: &str) -> Option<Link> {
             Err(e) => Link::Bad(format!("ссылка #draw: {e}")),
         },
         "tasks" => Link::Tasks(pct_decode(val)),
+        "url" => {
+            let u = pct_decode(val);
+            if u.starts_with("https://") || u.starts_with("http://") {
+                // добавка `&play` относится к ссылке Project Draft, не к адресу
+                Link::Url(if play { format!("{u}&play") } else { u })
+            } else {
+                Link::Bad(format!("url: нужен адрес https://…, а не «{u}»"))
+            }
+        }
         _ => return None,
     })
 }
@@ -191,6 +258,14 @@ impl DgApp {
                     self.open_link(ctx, *l);
                 }
                 self.view3d.axo = axo;
+            }
+            Link::Url(u) => {
+                let (url, play) = match u.strip_suffix("&play") {
+                    Some(x) => (x.to_string(), true),
+                    None => (u, false),
+                };
+                self.form.message = Some((true, format!("Загрузка решения: {url}…")));
+                super::fetch_text(ctx, &url, if play { "url-play" } else { "url" });
             }
             Link::Lang(en, rest) => {
                 self.settings.english = en;
@@ -308,6 +383,10 @@ mod web {
             let mut c = c.borrow_mut();
             if now - c.0 >= 0.5 || c.0 < 0.0 {
                 *c = (now, serde_json::to_string(s).unwrap_or_default(), super::comments_json(s).to_string());
+            } else {
+                // пропущено — обновить в следующем кадре, иначе после затишья getScene()
+                // вернёт старую сцену
+                ctx.request_repaint_after(std::time::Duration::from_millis(600));
             }
         });
     }
@@ -411,6 +490,63 @@ mod tests {
         for e in crate::homework::EXAMPLES.iter() {
             assert!(matches!(parse(&format!("example={}", e.id)), Some(Link::Scene(..))));
         }
+    }
+
+    /// Решение из чата: ссылка целиком, блок кода, многострочная запись, JSON.
+    #[test]
+    fn detect_solutions() {
+        let scene = |l: Option<Link>| match l {
+            Some(Link::Scene(s, play, _)) => (s.objects.len(), play),
+            Some(Link::Bad(e)) => panic!("{e}"),
+            _ => panic!("не сцена"),
+        };
+        // ссылка целиком
+        assert_eq!(scene(detect("https://misanaproger.github.io/Project-Draft/#draw=A(1,2,3);B(9,8,7);AB=seg(A,B)&play")), (3, true));
+        // ответ нейросети с текстом вокруг и многострочной записью с комментариями
+        let answer = "Вот решение:\n\n```text\n// исходные точки\nA(95,10,15)\nB(55,60,65)\nC(15,15,25)\n\
+                      α=plane(A,B,C)~Плоскость треугольника\n// искомая точка\nD(90,55,55);E(25,15,10)\nd=seg(D,E)\n\
+                      K=meet(d,α)~K — точка пересечения d с α~red\nnote(K,Точка встречи)\n\
+                      about=Найти точку пересечения прямой d с плоскостью α\n```\nСкопируйте и вставьте.";
+        assert_eq!(scene(detect(answer)), (9, false));
+        // фрагмент и запись без draw=
+        assert_eq!(scene(detect("#draw=A(1,2,3);B(4,5,6)")), (2, false));
+        assert_eq!(scene(detect("  A(1,2,3);B(4,5,6);l=line(A,B)  ")), (3, false));
+        // JSON сцены и заданий
+        let json = serde_json::to_string(&Scene::demo()).unwrap();
+        assert_eq!(scene(detect(&format!("```json\n{json}\n```"))).0, Scene::demo().objects.len());
+        assert!(matches!(detect(r#"{"title":"t","text":"x","scene":{"objects":[]},"given":[],"answers":[]}"#), Some(Link::Tasks(_))));
+        // адрес для загрузки
+        assert!(matches!(detect("url=https://raw.githubusercontent.com/u/r/main/s.txt"), Some(Link::Url(u)) if u.ends_with("s.txt")));
+        assert!(
+            matches!(parse("url=https%3A%2F%2Fexample.com%2Fa.json&play"), Some(Link::Url(u)) if u == "https://example.com/a.json&play")
+        );
+        assert!(matches!(parse("url=ftp://x"), Some(Link::Bad(_))));
+        // ошибка в записи — с объяснением; посторонний текст — не решение
+        assert!(matches!(detect("A(1,2,3);d=seg(A,B)"), Some(Link::Bad(e)) if e.contains("«B»")));
+        assert!(detect("просто текст").is_none());
+    }
+
+    /// Блоки записи для вставки (```text без ссылки) в SKILL.md открываются без ошибок.
+    #[test]
+    fn doc_paste_blocks() {
+        let doc = include_str!("../../skills/project-draft/SKILL.md");
+        let mut n = 0;
+        for block in doc.split("```text\n").skip(1) {
+            let body = block.split("```").next().unwrap_or("");
+            if body.trim_start().starts_with("http") {
+                continue;
+            }
+            match detect(body) {
+                Some(Link::Scene(s, ..)) => {
+                    let g = s.evaluate();
+                    assert!(s.objects.iter().all(|o| !matches!(g.get(&o.id), Some(Geo::Invalid(_)) | None)), "{body}");
+                    assert!(!s.about.is_empty() && s.objects.iter().any(|o| o.note.contains(' ')));
+                }
+                _ => panic!("не открылось: {body}"),
+            }
+            n += 1;
+        }
+        assert!(n >= 1);
     }
 
     #[test]
