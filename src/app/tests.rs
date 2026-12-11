@@ -945,7 +945,8 @@ fn bench_frame() {
             ..Default::default()
         };
         let run = |app: &mut DgApp| {
-            let out = ctx.run_ui(input(), |ui| app.frame_ui(ui));
+            let mut out = ctx.run_ui(input(), |ui| app.frame_ui(ui));
+            out.textures_delta.clear();
             let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
         };
         run(&mut app);
@@ -1269,13 +1270,15 @@ fn axonometry_export() {
     v.axo = crate::view3d::Axo::Iso;
     v.capture = true;
     let ctx = egui::Context::default();
-    let _ = ctx.run_ui(
+    ctx.run_ui(
         egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() },
         |ui| {
             let r = ui.max_rect();
             let _ = v.show(ui, r, &scene, &g, &bx, &crate::common::Settings::default(), &[], &[]);
         },
-    );
+    )
+    .textures_delta
+    .clear();
     let cap = v.captured.take().expect("снимок 3D");
     assert!(cap.shapes.len() > 20, "{}", cap.shapes.len());
     assert!(cap.texts.iter().any(|t| t.text == "Z"), "подписи осей");
@@ -1296,13 +1299,15 @@ fn task_window_steps() {
     app.tasks_win = true;
     let ctx = egui::Context::default();
     for _ in 0..2 {
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))),
                 ..Default::default()
             },
             |ui| app.frame_ui(ui),
-        );
+        )
+        .textures_delta
+        .clear();
     }
     assert!(app.task.as_ref().unwrap().steps.as_ref().unwrap()[0].1 == Some(false));
 }
@@ -1315,13 +1320,15 @@ fn epure_capture(mut scene: Scene, sheet: bool) -> crate::dxf::Capture {
     v.capture = true;
     let st = crate::common::Settings { sheet_mode: sheet, ..Default::default() };
     let ctx = egui::Context::default();
-    let _ = ctx.run_ui(
+    ctx.run_ui(
         egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), ..Default::default() },
         |ui| {
             let r = ui.max_rect();
             let _ = v.show(ui, r, &mut scene, &g, &bx, &st, &[], &crate::common::Overlay::default());
         },
-    );
+    )
+    .textures_delta
+    .clear();
     v.captured.take().expect("снимок эпюра")
 }
 
