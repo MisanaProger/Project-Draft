@@ -125,11 +125,8 @@ pub fn parse(fragment: &str) -> Option<Link> {
             Some(d) => Link::Scene(Box::new((d.1)()), play, format!("пример {val}")),
             None => Link::Bad(format!("нет примера «{val}»")),
         },
-        "scene" => match serde_json::from_str::<Scene>(&pct_decode(val)) {
-            Ok(mut s) => {
-                s.migrate_plane_names();
-                Link::Scene(Box::new(s), play, "сцена из ссылки".into())
-            }
+        "scene" => match Scene::from_json(&pct_decode(val)) {
+            Ok(s) => Link::Scene(Box::new(s), play, "сцена из ссылки".into()),
             Err(e) => Link::Bad(format!("сцена из ссылки не прочитана: {e}")),
         },
         "draw" | "d" => match crate::draw::parse(val) {
@@ -447,8 +444,7 @@ mod tests {
                 if !json.contains("\"objects\"") || json.contains('…') {
                     continue;
                 }
-                let mut s: Scene = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
-                s.migrate_plane_names();
+                let s = Scene::from_json(json).unwrap_or_else(|e| panic!("{e}: {json}"));
                 let g = s.evaluate();
                 for o in &s.objects {
                     assert!(!matches!(g.get(&o.id), Some(Geo::Invalid(_)) | None), "{}", o.name);

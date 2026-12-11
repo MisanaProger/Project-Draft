@@ -905,9 +905,12 @@ pub fn parse_tasks(text: &str) -> Result<Vec<TaskFile>, String> {
         other => vec![other],
     };
     let mut out = Vec::new();
-    for (i, x) in list.into_iter().enumerate() {
+    for (i, mut x) in list.into_iter().enumerate() {
+        if let Some(sc) = x.get_mut("scene") {
+            Scene::migrate_json(sc).map_err(|e| format!("задание {}: {e}", i + 1))?;
+        }
         let mut t: TaskFile = serde_json::from_value(x).map_err(|e| format!("задание {}: {e}", i + 1))?;
-        t.scene.migrate_plane_names();
+        t.scene.migrate();
         t.validate().map_err(|e| format!("задание {} «{}»: {e}", i + 1, t.title))?;
         out.push(t);
     }

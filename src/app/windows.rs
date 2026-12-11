@@ -203,12 +203,9 @@ impl DgApp {
         egui::Window::new("Сцена в формате JSON").open(&mut open).default_size([420.0, 420.0]).show(ctx, |ui| {
             ui.label("Скопируйте текст, чтобы сохранить сцену, или вставьте свой и нажмите «Загрузить».");
             if ui.button("Загрузить").clicked() {
-                match serde_json::from_str::<Scene>(text) {
-                    Ok(mut s) => {
-                        s.migrate_plane_names();
-                        load = Some(s)
-                    }
-                    Err(e) => *err = Some(e.to_string()),
+                match Scene::from_json(text) {
+                    Ok(s) => load = Some(s),
+                    Err(e) => *err = Some(e),
                 }
             }
             if let Some(e) = err {

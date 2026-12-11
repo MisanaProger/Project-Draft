@@ -287,7 +287,7 @@ impl DgApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app: DgApp = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         install_fonts(&cc.egui_ctx);
-        app.scene.migrate_plane_names();
+        app.scene.migrate();
         set_dark(app.settings.dark);
         crate::i18n::set_english(app.settings.english);
         cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
@@ -464,9 +464,8 @@ impl DgApp {
         if let Some((kind, name, text)) = take_opened() {
             match kind.as_str() {
                 "tasks" => self.task_import = Some((text, None)),
-                _ => match serde_json::from_str::<Scene>(&text) {
-                    Ok(mut s) => {
-                        s.migrate_plane_names();
+                _ => match Scene::from_json(&text) {
+                    Ok(s) => {
                         self.load_scene(s);
                         self.form.message = Some((true, format!("Открыт файл {name}")));
                     }
