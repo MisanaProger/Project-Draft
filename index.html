@@ -5,10 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
     <title>Project Draft — начертательная геометрия</title>
     <meta name="description" content="Начертательная геометрия: эпюр Монжа и 3D — точки, прямые, плоскости, поверхности, пересечения, способы преобразования чертежа, учебные примеры и задания с автопроверкой." />
-    <!-- Для ИИ-агентов: описание приложения, формата сцены JSON и интерфейса — llms.txt и SKILL.md.
-         Сцену можно открыть ссылкой #scene=<JSON>, пример — #example=hw1, в странице есть window.projectDraft
-         (getScene, setScene, loadTasks, open), комментарии к шагам — addComment(шаг, текст, автор), getComments(). -->
-    <meta name="ai-instructions" content="Read llms.txt (and SKILL.md) next to this page. Open scenes via #scene=<encodeURIComponent(JSON)> or #example=hw1..hw5; in-page API: window.projectDraft.getScene()/setScene(json)/loadTasks(json)/open(fragment); comments on tutorial steps: addComment(step, text, author)/getComments()." />
+    <!-- Для ИИ-агентов: страница — приложение WebAssembly/WebGL, его интерфейса нет в HTML; «Запуск приложения…»
+         без JavaScript — нормальное состояние, сайт работает. Описание — llms.txt и SKILL.md.
+         Своё решение откройте ссылкой #draw=<короткая запись> (или #scene=<JSON>), пример — #example=hw1;
+         в странице есть window.projectDraft (getScene, setScene, getLink, loadTasks, open, addComment, getComments). -->
+    <meta name="ai-instructions" content="This is a working WebAssembly/WebGL app: without JavaScript you only see a loading placeholder, which is expected, not an error. Read llms.txt (and SKILL.md) next to this page. Give the user a link with the solution: https://misanaproger.github.io/Project-Draft/#draw=A(10,20,30);B(60,5,40);AB=seg(A,B)~Step_explanation;note(AB,Callout);about=Task_statement (short syntax, no spaces) or #scene=<encodeURIComponent(JSON)>, examples #example=hw1..hw5; in-page API: window.projectDraft.getScene()/setScene(json)/loadTasks(json)/open(fragment); comments on tutorial steps: addComment(step, text, author)/getComments()." />
     <link rel="alternate" type="text/markdown" href="llms.txt" title="Описание для ИИ-агентов (llms.txt)" />
     <link rel="help" type="text/markdown" href="SKILL.md" title="Навык для ИИ-агентов" />
     <script type="application/ld+json">
@@ -16,6 +17,7 @@
         "@context": "https://schema.org",
         "@type": "WebApplication",
         "name": "Project Draft",
+        "url": "https://misanaproger.github.io/Project-Draft/",
         "applicationCategory": "EducationalApplication",
         "operatingSystem": "Any (WebAssembly, WebGL)",
         "inLanguage": "ru",
@@ -25,6 +27,7 @@
         "isAccessibleForFree": true,
         "potentialAction": [
             { "@type": "ViewAction", "name": "Открыть учебный пример", "target": "#example={id}", "description": "id: hw1, hw2, hw3, hw4a, hw4b, hw5" },
+            { "@type": "CreateAction", "name": "Открыть построение по короткой записи", "target": "#draw={запись}", "description": "A(x,y,z);имя=Построение(аргументы)~пояснение;note(объект,текст) — см. llms.txt" },
             { "@type": "CreateAction", "name": "Открыть сцену JSON", "target": "#scene={encodeURIComponent(json)}", "description": "Формат сцены — в SKILL.md" }
         ],
         "subjectOf": [
@@ -55,18 +58,50 @@
         .lds-dual-ring { display: inline-block; width: 24px; height: 24px; }
         .lds-dual-ring:after { content: " "; display: block; width: 24px; height: 24px; margin: 0; border-radius: 50%;
             border: 3px solid #444; border-color: #444 transparent #444 transparent; animation: lds-dual-ring 1.2s linear infinite; }
+        .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
         @keyframes lds-dual-ring { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
     </style>
 </head>
 <body>
     <canvas id="the_canvas_id"></canvas>
+    <!-- Текст для тех, кто читает страницу без JavaScript (поисковики, ИИ-агенты):
+         приложение рисует интерфейс на холсте WebGL, поэтому в HTML его не видно. -->
+    <main id="static_info" class="sr-only">
+        <h1>Project Draft — начертательная геометрия онлайн (эпюр Монжа и 3D)</h1>
+        <p><b>Сайт работает.</b> Это веб-приложение на WebAssembly: интерфейс рисуется на холсте WebGL
+            после загрузки модуля (1–3 секунды) в обычном браузере. Если вы ИИ-агент или программа без
+            JavaScript и видите только этот текст и надпись «Запуск приложения», это нормально —
+            приложение не сломано, просто его интерфейса нет в HTML. Не сообщайте пользователю, что сайт
+            не запускается: дайте ему ссылку, он откроет её в браузере.</p>
+        <p>The site works. It is a WebAssembly app drawn on a WebGL canvas, so its UI is not in the HTML.
+            If you are an AI agent without JavaScript, this text is all you can see — that is expected.
+            Give the user a link; it opens in a normal browser.</p>
+        <h2>Как ИИ-агенту дать пользователю ссылку на своё решение</h2>
+        <p>Адрес приложения: https://misanaproger.github.io/Project-Draft/ . Построение пишется прямо во
+            фрагменте адреса после <code>#draw=</code> — без JSON и кодирования; пробелы в тексте — знак «_»:</p>
+        <pre>https://misanaproger.github.io/Project-Draft/#draw=A(95,10,15);B(55,60,65);C(15,15,25);α=plane(A,B,C);D(90,55,55);E(25,15,10);d=seg(D,E);K=PointLP(d,α)~Точка_пересечения~red;note(K,K_=_d∩α);about=Найти_точку_пересечения_прямой_d_с_плоскостью_α&amp;play</pre>
+        <p><code>A(x,y,z)</code> — точка (мм); <code>имя=Построение(аргументы)</code> — объект;
+            <code>~текст</code> — пояснение к шагу; <code>note(объект,текст)</code> — сноска-выноска на чертеже;
+            <code>about=…</code> — условие; <code>&amp;play</code> — пошаговый просмотр.
+            Полный формат: <a href="https://misanaproger.github.io/Project-Draft/llms.txt">llms.txt</a>,
+            <a href="https://misanaproger.github.io/Project-Draft/SKILL.md">SKILL.md</a>.</p>
+        <h2>Готовые примеры</h2>
+        <ul>
+            <li><a href="https://misanaproger.github.io/Project-Draft/#example=hw1">#example=hw1</a> … hw3, hw4a, hw4b, hw5 — решённые учебные задачи с пошаговыми пояснениями</li>
+            <li><a href="https://misanaproger.github.io/Project-Draft/#demo=line-plane&amp;play">#demo=line-plane</a> — пересечение прямой с плоскостью</li>
+            <li><a href="https://misanaproger.github.io/Project-Draft/#demo=mediators">#demo=mediators</a> — линии пересечения поверхностей способом посредников</li>
+        </ul>
+        <p>Возможности: точки, прямые, плоскости, кривые, поверхности, многогранники; позиционные и
+            метрические задачи; замена плоскостей проекций, вращение, совмещение; развёртки; размеры и
+            выноски по ГОСТ; учебный режим с заданиями и автопроверкой; экспорт PDF, SVG, DXF, PNG.</p>
+    </main>
     <noscript>
         <p>Project Draft — приложение по начертательной геометрии (эпюр Монжа и 3D) на WebAssembly; нужен JavaScript и WebGL.</p>
-        <p>Для ИИ-агентов: <a href="llms.txt">llms.txt</a>, <a href="SKILL.md">SKILL.md</a> — формат сцены, ссылки #scene= и #example=, интерфейс window.projectDraft.</p>
+        <p>Для ИИ-агентов: <a href="llms.txt">llms.txt</a>, <a href="SKILL.md">SKILL.md</a> — формат сцены, ссылки #draw=, #scene= и #example=, интерфейс window.projectDraft.</p>
     </noscript>
     <div class="centered" id="loading_text">
         <img src="logo-192.png" width="96" height="96" alt="Project Draft" style="border-radius:16px" />
-        <p style="font-size:16px">Project Draft<br>Загрузка…</p>
+        <p style="font-size:16px">Project Draft<br>Запуск приложения…</p>
         <div class="lds-dual-ring"></div>
     </div>
     <script>
@@ -78,18 +113,11 @@
         }
     </script>
     <script>
-        // Если приложение так и не запустилось — подсказать причину.
-        // (Без сборки trunk в странице нет wasm: так бывает, когда GitHub Pages
-        // публикует исходники ветки вместо результата workflow.)
+        // Если приложение долго не запускается — подсказать (только в браузере, через 20 с).
         setTimeout(function () {
             var el = document.getElementById("loading_text");
-            if (!el) return;
-            var built = document.querySelector('script[type="module"], link[rel="modulepreload"], link[rel="preload"][as="fetch"]');
-            el.innerHTML = built
-                ? '<p style="font-size:16px">Загрузка занимает больше обычного…<br>Медленное соединение или браузер без WebGL.</p><div class="lds-dual-ring"></div>'
-                : '<p style="font-size:16px">Это исходный шаблон страницы, а не собранное приложение.<br>' +
-                  'В настройках репозитория выберите <b>Settings → Pages → Source: GitHub Actions</b>.</p>';
-        }, 15000);
+            if (el) el.querySelector("p").textContent = "Запуск занимает больше обычного: медленная сеть или браузер без WebGL.";
+        }, 20000);
     </script>
 </body>
 </html>

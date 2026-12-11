@@ -278,7 +278,10 @@ pub enum Def {
 pub enum EpPt {
     /// Место на чертеже (единицы длины от O, ось y вниз).
     Fixed([f64; 2]),
-    /// Проекция точки на плоскость проекций.
+    /// Проекция точки на плоскость проекций. Для другого объекта — проекция его
+    /// характерной точки (`Geo::anchor`): середины отрезка, центра треугольника
+    /// плоскости, средней точки кривой, точки поверхности — так выноска (сноска)
+    /// указывает на любой объект.
     On(Id, RotPlane),
 }
 
@@ -294,7 +297,7 @@ impl EpPt {
     pub fn resolve(self, g: &HashMap<Id, Geo>) -> Option<(f64, f64)> {
         match self {
             EpPt::Fixed(w) => Some((w[0], w[1])),
-            EpPt::On(p, f) => Some(f.frame(g)?.epure_of(g.get(&p)?.as_point()?)),
+            EpPt::On(p, f) => Some(f.frame(g)?.epure_of(g.get(&p)?.anchor()?)),
         }
     }
 }
@@ -839,6 +842,24 @@ impl Geo {
     pub fn as_point(&self) -> Option<V3> {
         match *self {
             Geo::Point(p) => Some(p),
+            _ => None,
+        }
+    }
+    /// Характерная точка объекта — куда указывает выноска: сама точка, середина
+    /// отрезка, опорная точка прямой, центр фигуры плоскости, средняя точка кривой,
+    /// середина сетки поверхности, центр многогранника.
+    pub fn anchor(&self) -> Option<V3> {
+        let mid = |v: &[V3]| v.get(v.len() / 2).copied();
+        let centroid = |v: &[V3]| (!v.is_empty()).then(|| v.iter().fold(V3::ZERO, |s, &p| s + p) * (1.0 / v.len() as f64));
+        match self {
+            Geo::Point(p) => Some(*p),
+            Geo::Segment(a, b) => Some((*a + *b) * 0.5),
+            Geo::Line(l) => Some(l.p),
+            Geo::Plane(_, pts) => centroid(pts),
+            Geo::Curve(p, _) => mid(p),
+            Geo::Curves(v) => v.first().and_then(|c| mid(&c.0)),
+            Geo::Surface(s) => s.grid.get(s.grid.len() / 2).and_then(|r| mid(r)),
+            Geo::Poly(p) => centroid(&p.verts),
             _ => None,
         }
     }

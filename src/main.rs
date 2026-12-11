@@ -4,6 +4,7 @@
 mod app;
 mod common;
 mod constraints;
+mod draw;
 mod dxf;
 mod export;
 mod expr;
