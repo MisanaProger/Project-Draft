@@ -179,26 +179,27 @@ pub fn available() -> bool {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use std::cell::Cell;
+    use wasm_bindgen::{JsCast, prelude::Closure};
     use web_sys::{SpeechSynthesis, SpeechSynthesisUtterance};
+
+    thread_local! {
+        /// Номер текущей озвучки (у прерванной — старый: её событие `end` не в счёт).
+        static GEN: Cell<u32> = const { Cell::new(0) };
+        /// Идёт озвучка с этим номером; крайний срок (мс) на случай, если браузер
+        /// не пришлёт `end`.
+        static ACTIVE: Cell<Option<(u32, f64)>> = const { Cell::new(None) };
+    }
 
     pub fn synth() -> Option<SpeechSynthesis> {
         web_sys::window()?.speech_synthesis().ok()
     }
 
-    pub fn speak(text: &str) {
-        let Some(s) = synth() else { return };
-        s.cancel();
-        if text.trim().is_empty() {
-            return;
-        }
-        let Ok(u) = SpeechSynthesisUtterance::new_with_text(text) else { return };
-        u.set_lang("ru-RU");
-        u.set_rate(1.0);
-        // русский голос: сначала «естественные» (Google, Microsoft … Online), затем любой ru
-        let voices = s.get_voices();
+    /// Русский голос: сначала «естественные» (Microsoft … Online/Natural), Google, затем любой ru.
+    fn russian(s: &SpeechSynthesis) -> Option<web_sys::SpeechSynthesisVoice> {
         let mut best: Option<(i32, web_sys::SpeechSynthesisVoice)> = None;
-        for v in voices.iter() {
-            let Ok(v) = wasm_bindgen::JsCast::dyn_into::<web_sys::SpeechSynthesisVoice>(v) else { continue };
+        for v in s.get_voices().iter() {
+            let Ok(v) = v.dyn_into::<web_sys::SpeechSynthesisVoice>() else { continue };
             if !v.lang().to_lowercase().starts_with("ru") {
                 continue;
             }
@@ -216,20 +217,87 @@ mod web {
                 best = Some((score, v));
             }
         }
-        if let Some((_, v)) = best {
-            u.set_voice(Some(&v));
+        best.map(|b| b.1)
+    }
+
+    /// Части текста по предложениям, не длиннее ~200 знаков: Chrome обрывает
+    /// одну длинную фразу примерно через 15 с.
+    fn chunks(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for w in text.split_inclusive(['.', '!', '?', ';', ',']) {
+            if !cur.is_empty() && cur.chars().count() + w.chars().count() > 200 {
+                out.push(std::mem::take(&mut cur));
+            }
+            cur.push_str(w);
         }
-        s.speak(&u);
+        if !cur.trim().is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+
+    pub fn speak(text: &str) {
+        let Some(s) = synth() else { return };
+        let g = GEN.with(|c| {
+            c.set(c.get().wrapping_add(1));
+            c.get()
+        });
+        ACTIVE.with(|a| a.set(None));
+        s.cancel();
+        let parts = chunks(text);
+        if parts.is_empty() {
+            return;
+        }
+        let voice = russian(&s);
+        // крайний срок: ~120 мс на знак + 5 с запаса (обычно речь ~70 мс на знак)
+        let deadline = js_sys::Date::now() + text.chars().count() as f64 * 120.0 + 5000.0;
+        ACTIVE.with(|a| a.set(Some((g, deadline))));
+        let n = parts.len();
+        for (i, part) in parts.into_iter().enumerate() {
+            let Ok(u) = SpeechSynthesisUtterance::new_with_text(&part) else { continue };
+            u.set_lang("ru-RU");
+            u.set_rate(1.0);
+            if let Some(v) = &voice {
+                u.set_voice(Some(v));
+            }
+            if i + 1 == n {
+                // конец последней части — озвучка закончена (если это ещё она)
+                let done = Closure::<dyn Fn()>::new(move || {
+                    ACTIVE.with(|a| {
+                        if a.get().is_some_and(|(k, _)| k == g) {
+                            a.set(None);
+                        }
+                    });
+                })
+                .into_js_value();
+                u.set_onend(Some(done.unchecked_ref()));
+                u.set_onerror(Some(done.unchecked_ref()));
+            }
+            s.speak(&u);
+        }
     }
 
     pub fn stop() {
+        GEN.with(|c| c.set(c.get().wrapping_add(1)));
+        ACTIVE.with(|a| a.set(None));
         if let Some(s) = synth() {
             s.cancel();
         }
     }
 
+    /// Озвучка ещё идёт: не пришло `end` последней части и не вышел срок
+    /// (после срока — пока браузер говорит, но не дольше 30 с).
     pub fn busy() -> bool {
-        synth().is_some_and(|s| s.speaking() || s.pending())
+        let now = js_sys::Date::now();
+        ACTIVE.with(|a| match a.get() {
+            Some((_, d)) if now < d || (now < d + 30_000.0 && synth().is_some_and(|s| s.speaking() || s.pending())) => true,
+            Some(_) => {
+                a.set(None);
+                false
+            }
+            None => false,
+        })
     }
 }
 

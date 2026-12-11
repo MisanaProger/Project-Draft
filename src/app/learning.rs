@@ -23,7 +23,8 @@ impl DgApp {
         p.step = p.step.min(n);
         let voice_on = self.settings.voice && voice::available();
         if p.playing {
-            // с озвучкой — следующий шаг, когда пояснение дочитано
+            // с озвучкой шаг не меняется, пока пояснение не дочитано до конца
+            // (событие `end` синтеза речи); затем — пауза 0,7 с
             if voice_on && voice::busy() {
                 p.last = now;
             }
