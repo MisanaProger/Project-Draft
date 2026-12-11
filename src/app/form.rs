@@ -90,10 +90,7 @@ pub(super) const BAR: &[&[BarItem]] = {
             Many("Способы преобразования чертежа", &[AuxPlane, Rotate, Move, Align]),
             Many("Натуральная величина, развёртки, линии построения, размеры и надписи", &[TrueLen, Unfold, EpLine, Annot]),
         ],
-        &[
-            One(Dimension),
-            Many("Ограничения", &[Coincident, Parallel, Perp, Horizontal, Vertical, Equal, Fix]),
-        ],
+        &[One(Dimension), Many("Ограничения", &[Coincident, Parallel, Perp, Horizontal, Vertical, Equal, Fix])],
         &[Many("Измерения в 3D", &[MeasDist, MeasAngle, MeasPointPlane, MeasLinePlane, MeasPlanes])],
     ]
 };
@@ -110,23 +107,8 @@ impl Tool {
         &[Tool::PointSurf, Tool::LineSurf, Tool::SurfPlane, Tool::SurfSurf, Tool::Tangent],
         &[Tool::AuxPlane, Tool::Rotate, Tool::Move, Tool::Align],
         &[Tool::TrueLen, Tool::EpLine, Tool::Annot, Tool::Unfold],
-        &[
-            Tool::Dimension,
-            Tool::Coincident,
-            Tool::Parallel,
-            Tool::Horizontal,
-            Tool::Vertical,
-            Tool::Perp,
-            Tool::Equal,
-            Tool::Fix,
-        ],
-        &[
-            Tool::MeasDist,
-            Tool::MeasAngle,
-            Tool::MeasPointPlane,
-            Tool::MeasLinePlane,
-            Tool::MeasPlanes,
-        ],
+        &[Tool::Dimension, Tool::Coincident, Tool::Parallel, Tool::Horizontal, Tool::Vertical, Tool::Perp, Tool::Equal, Tool::Fix],
+        &[Tool::MeasDist, Tool::MeasAngle, Tool::MeasPointPlane, Tool::MeasLinePlane, Tool::MeasPlanes],
     ];
 
     pub(super) fn icon(self) -> Icon {
@@ -237,57 +219,97 @@ impl Tool {
     pub(super) fn tip(self) -> &'static str {
         match self {
             Tool::Select => "Выбор и перемещение (Esc). Проекции точек на эпюре можно перетаскивать.",
-            Tool::Point => "Точка: по координатам или двумя щелчками на эпюре (π₂, затем π₁ на линии связи). \
-                            Щелчок по проекции прямой — точка на прямой.",
+            Tool::Point => {
+                "Точка: по координатам или двумя щелчками на эпюре (π₂, затем π₁ на линии связи). \
+                            Щелчок по проекции прямой — точка на прямой."
+            }
             Tool::Segment => "Отрезок по двум точкам",
             Tool::Line => "Прямая через две точки",
             Tool::Plane => "Плоскость: через прямую, уровня, проецирующая, ⊥ прямой, ∥ плоскости…",
             Tool::Plane3 => "Плоскость по трём точкам: щёлкните три точки",
-            Tool::Circle => "Окружность: уровня (центр, радиус), через три точки или по центру, точке \
-                             на окружности и точке её плоскости",
-            Tool::Arc => "Дуга окружности: через три точки или по центру, начальной точке и \
-                          направлению на конец",
-            Tool::Loft => "Поверхность по сечениям: щёлкайте линии-сечения по порядку (отрезки, кривые, \
-                           окружности); ✔ или Enter — готово",
-            Tool::Sweep => "Кинематическая поверхность: сечение (образующая) движется вдоль одной или \
-                            нескольких направляющих; ✔ или Enter — готово",
-            Tool::Prism => "Призма: щёлкайте вершины основания по порядку, щелчок по первой — замкнуть \
-                            основание; затем вершину верхнего основания над первой точкой (боковое ребро)",
-            Tool::Pyramid => "Пирамида: щёлкайте вершины основания по порядку, щелчок по первой — замкнуть \
-                              основание; затем вершину пирамиды",
-            Tool::Unfold => "Развёртка призмы, пирамиды, цилиндра или конуса: щёлкните тело. Линии сечений и \
-                             точки на теле переносятся на развёртку",
-            Tool::Spline => "Кривая через точки: щёлкайте точки по порядку; ✔ или Enter — готово, \
-                             щелчок по первой точке — замкнуть",
-            Tool::Bezier => "Кривая Безье по опорным точкам: щёлкайте точки по порядку (первая и последняя лежат \
-                             на кривой, остальные её «притягивают»); ✔ или Enter — готово",
-            Tool::CurveEq => "Параметрическая кривая x(t), y(t), z(t): винтовая линия, спираль, эллипс… \
-                              Можно отсчитывать координаты от точки",
-            Tool::Ruled => "Линейчатая поверхность: цилиндрическая, коническая, с двумя направляющими \
-                            (цилиндроид, косая плоскость); ограничивается направляющими или плоскостью",
+            Tool::Circle => {
+                "Окружность: уровня (центр, радиус), через три точки или по центру, точке \
+                             на окружности и точке её плоскости"
+            }
+            Tool::Arc => {
+                "Дуга окружности: через три точки или по центру, начальной точке и \
+                          направлению на конец"
+            }
+            Tool::Loft => {
+                "Поверхность по сечениям: щёлкайте линии-сечения по порядку (отрезки, кривые, \
+                           окружности); ✔ или Enter — готово"
+            }
+            Tool::Sweep => {
+                "Кинематическая поверхность: сечение (образующая) движется вдоль одной или \
+                            нескольких направляющих; ✔ или Enter — готово"
+            }
+            Tool::Prism => {
+                "Призма: щёлкайте вершины основания по порядку, щелчок по первой — замкнуть \
+                            основание; затем вершину верхнего основания над первой точкой (боковое ребро)"
+            }
+            Tool::Pyramid => {
+                "Пирамида: щёлкайте вершины основания по порядку, щелчок по первой — замкнуть \
+                              основание; затем вершину пирамиды"
+            }
+            Tool::Unfold => {
+                "Развёртка призмы, пирамиды, цилиндра или конуса: щёлкните тело. Линии сечений и \
+                             точки на теле переносятся на развёртку"
+            }
+            Tool::Spline => {
+                "Кривая через точки: щёлкайте точки по порядку; ✔ или Enter — готово, \
+                             щелчок по первой точке — замкнуть"
+            }
+            Tool::Bezier => {
+                "Кривая Безье по опорным точкам: щёлкайте точки по порядку (первая и последняя лежат \
+                             на кривой, остальные её «притягивают»); ✔ или Enter — готово"
+            }
+            Tool::CurveEq => {
+                "Параметрическая кривая x(t), y(t), z(t): винтовая линия, спираль, эллипс… \
+                              Можно отсчитывать координаты от точки"
+            }
+            Tool::Ruled => {
+                "Линейчатая поверхность: цилиндрическая, коническая, с двумя направляющими \
+                            (цилиндроид, косая плоскость); ограничивается направляющими или плоскостью"
+            }
             Tool::NonRuled => "Поверхность вращения (ось + образующая), сфера, тор",
             Tool::PointLL => "Точка пересечения двух прямых",
             Tool::PointLP => "Точка пересечения прямой и плоскости",
             Tool::LinePP => "Линия пересечения двух плоскостей",
-            Tool::SurfPlane => "Сечение поверхности плоскостью: щёлкните поверхность, затем секущую плоскость. \
-                                Натуральную величину сечения можно построить в свойствах (совмещением)",
-            Tool::LineSurf => "Точки входа и выхода прямой: щёлкните прямую (отрезок), затем поверхность. \
-                               Для выбранной точки показано решение через вспомогательную проецирующую плоскость",
-            Tool::SurfSurf => "Линия пересечения двух поверхностей: щёлкните обе. Построение показано способом \
-                               посредников (подбирается по поверхностям); способ и шаги — в свойствах линии",
-            Tool::PointSurf => "Точка на поверхности по одной проекции: щёлкните поверхность, затем место \
+            Tool::SurfPlane => {
+                "Сечение поверхности плоскостью: щёлкните поверхность, затем секущую плоскость. \
+                                Натуральную величину сечения можно построить в свойствах (совмещением)"
+            }
+            Tool::LineSurf => {
+                "Точки входа и выхода прямой: щёлкните прямую (отрезок), затем поверхность. \
+                               Для выбранной точки показано решение через вспомогательную проецирующую плоскость"
+            }
+            Tool::SurfSurf => {
+                "Линия пересечения двух поверхностей: щёлкните обе. Построение показано способом \
+                               посредников (подбирается по поверхностям); способ и шаги — в свойствах линии"
+            }
+            Tool::PointSurf => {
+                "Точка на поверхности по одной проекции: щёлкните поверхность, затем место \
                                 в любом поле — недостающая проекция строится по параллели (сечению уровня). \
-                                Точки ставятся цепочкой, Esc — завершить",
-            Tool::Through => "Прямая через точку: перпендикуляр к плоскости или прямой (с основанием — \
+                                Точки ставятся цепочкой, Esc — завершить"
+            }
+            Tool::Through => {
+                "Прямая через точку: перпендикуляр к плоскости или прямой (с основанием — \
                               расстояние от точки), нормаль к плоскости, прямая ∥ прямой. Щёлкните точку, \
-                              затем плоскость или прямую",
-            Tool::PlaneLines => "Главные линии плоскости через точку: горизонталь, фронталь, профильная прямая; \
+                              затем плоскость или прямую"
+            }
+            Tool::PlaneLines => {
+                "Главные линии плоскости через точку: горизонталь, фронталь, профильная прямая; \
                                  линия наибольшего наклона к π₁ или π₂ (угол плоскости с ней — в свойствах). \
-                                 Щёлкните плоскость, затем точку",
-            Tool::Tangent => "Касательная плоскость или нормаль к поверхности в её точке: щёлкните поверхность, \
-                              затем точку на ней (например, построенную инструментом «Точка на поверхности»)",
-            Tool::Dimension => "Размер в проекции: отрезок → длина проекции; две точки или точка и прямая → \
-                                расстояние; две прямые → угол",
+                                 Щёлкните плоскость, затем точку"
+            }
+            Tool::Tangent => {
+                "Касательная плоскость или нормаль к поверхности в её точке: щёлкните поверхность, \
+                              затем точку на ней (например, построенную инструментом «Точка на поверхности»)"
+            }
+            Tool::Dimension => {
+                "Размер в проекции: отрезок → длина проекции; две точки или точка и прямая → \
+                                расстояние; две прямые → угол"
+            }
             Tool::Coincident => "Совпадение проекций двух точек или принадлежность проекции точки проекции прямой",
             Tool::Parallel => "Параллельность проекций двух прямых или прямой и прямой через две точки; ось доп. плоскости ∥ прямой",
             Tool::Perp => "Перпендикулярность проекций двух прямых или прямой и прямой через две точки; ось доп. плоскости ⊥ прямой",
@@ -295,28 +317,44 @@ impl Tool {
             Tool::Vertical => "Проекция прямой (или двух точек) по линии связи — перпендикулярна оси",
             Tool::Equal => "Равенство длин проекций двух отрезков",
             Tool::Fix => "Закрепить точку: решатель её не двигает",
-            Tool::AuxPlane => "Способ замены плоскостей проекций: новая плоскость π₄ (π₅…) ⊥ π₁ или π₂. \
+            Tool::AuxPlane => {
+                "Способ замены плоскостей проекций: новая плоскость π₄ (π₅…) ⊥ π₁ или π₂. \
                                Щёлкните две точки новой оси в поле π₁ или π₂ — на эпюре появятся \
-                               новые проекции точек (Aᴵⱽ…), в 3D — сама плоскость",
-            Tool::TrueLen => "Метод прямоугольного треугольника: щёлкните проекцию отрезка — на ней строится \
-                              треугольник; гипотенуза — натуральная величина, угол — наклон к плоскости проекций",
-            Tool::Annot => "Оформление чертежа: линейный размер по ГОСТ 2.307 (выносные линии, стрелки, размерное \
+                               новые проекции точек (Aᴵⱽ…), в 3D — сама плоскость"
+            }
+            Tool::TrueLen => {
+                "Метод прямоугольного треугольника: щёлкните проекцию отрезка — на ней строится \
+                              треугольник; гипотенуза — натуральная величина, угол — наклон к плоскости проекций"
+            }
+            Tool::Annot => {
+                "Оформление чертежа: линейный размер по ГОСТ 2.307 (выносные линии, стрелки, размерное \
                             число), надпись и надпись с линией-выноской (ГОСТ 2.316). Попадают в PDF, SVG и DXF; \
-                            размер и надпись можно перетаскивать",
-            Tool::EpLine => "Линия построения — только на эпюре, в 3D не строится: два щелчка (по проекциям \
-                             точек — линия следует за ними); цепочкой, Esc — завершить",
-            Tool::Align => "Способ совмещения: плоскость поворачивается вокруг своего следа (или линии уровня) \
+                            размер и надпись можно перетаскивать"
+            }
+            Tool::EpLine => {
+                "Линия построения — только на эпюре, в 3D не строится: два щелчка (по проекциям \
+                             точек — линия следует за ними); цепочкой, Esc — завершить"
+            }
+            Tool::Align => {
+                "Способ совмещения: плоскость поворачивается вокруг своего следа (или линии уровня) \
                             до совмещения с плоскостью проекций — фигура в ней видна в натуральную величину; \
-                            есть и обратный поворот",
-            Tool::Move => "Плоскопараллельное перемещение: фигура движется параллельно плоскости проекций — \
+                            есть и обратный поворот"
+            }
+            Tool::Move => {
+                "Плоскопараллельное перемещение: фигура движется параллельно плоскости проекций — \
                            её проекция на эту плоскость сохраняет форму и размеры (поворот и сдвиг), на \
                            смежной плоскости точки движутся по прямым ∥ оси. Щёлкните опорную точку, затем \
-                           объекты; угол и сдвиг — в диалоге, копию можно перетаскивать на эпюре",
-            Tool::Rotate => "Способ вращения: поворот точки, отрезка, прямой или плоскости вокруг \
+                           объекты; угол и сдвиг — в диалоге, копию можно перетаскивать на эпюре"
+            }
+            Tool::Rotate => {
+                "Способ вращения: поворот точки, отрезка, прямой или плоскости вокруг \
                              проецирующей оси, проходящей через точку (ось ⊥ выбранной плоскости). \
-                             Щёлкните центр, затем объект; угол — в диалоге или «∥ оси»",
-            Tool::MeasDist => "Натуральная длина отрезка, расстояние между двумя точками или от точки до прямой. \
-                               Только для анализа: на эпюре не сохраняется",
+                             Щёлкните центр, затем объект; угол — в диалоге или «∥ оси»"
+            }
+            Tool::MeasDist => {
+                "Натуральная длина отрезка, расстояние между двумя точками или от точки до прямой. \
+                               Только для анализа: на эпюре не сохраняется"
+            }
             Tool::MeasAngle => "Натуральный угол между двумя прямыми (в т.ч. скрещивающимися)",
             Tool::MeasPointPlane => "Расстояние от точки до плоскости",
             Tool::MeasLinePlane => "Угол прямой с плоскостью",
@@ -327,14 +365,7 @@ impl Tool {
     pub(super) fn is_constraint(self) -> bool {
         matches!(
             self,
-            Tool::Dimension
-                | Tool::Coincident
-                | Tool::Parallel
-                | Tool::Horizontal
-                | Tool::Vertical
-                | Tool::Perp
-                | Tool::Equal
-                | Tool::Fix
+            Tool::Dimension | Tool::Coincident | Tool::Parallel | Tool::Horizontal | Tool::Vertical | Tool::Perp | Tool::Equal | Tool::Fix
         )
     }
 
@@ -433,12 +464,7 @@ pub(super) enum RuledMode {
 }
 
 impl RuledMode {
-    pub(super) const ALL: [RuledMode; 4] = [
-        RuledMode::Cylinder,
-        RuledMode::CylinderToPlane,
-        RuledMode::Cone,
-        RuledMode::TwoDirectrices,
-    ];
+    pub(super) const ALL: [RuledMode; 4] = [RuledMode::Cylinder, RuledMode::CylinderToPlane, RuledMode::Cone, RuledMode::TwoDirectrices];
     pub(super) fn title(self) -> &'static str {
         crate::i18n::tr(match self {
             RuledMode::Cylinder => "цилиндрическая (направляющая + образующая)",
@@ -488,8 +514,7 @@ pub(super) enum ThroughMode {
 }
 
 impl ThroughMode {
-    pub(super) const ALL: [ThroughMode; 4] =
-        [ThroughMode::PerpPlane, ThroughMode::PerpLine, ThroughMode::Normal, ThroughMode::Parallel];
+    pub(super) const ALL: [ThroughMode; 4] = [ThroughMode::PerpPlane, ThroughMode::PerpLine, ThroughMode::Normal, ThroughMode::Parallel];
     pub(super) fn title(self) -> &'static str {
         crate::i18n::tr(match self {
             ThroughMode::PerpPlane => "перпендикуляр к плоскости (с основанием)",
@@ -721,11 +746,9 @@ impl Form {
             Tool::Sweep => vec![("Сечение (образующая)", DIRX), ("Направляющая 1", DIRX)],
             Tool::Ruled => match self.ruled_mode {
                 RuledMode::Cylinder => vec![("Направляющая", DIRX), ("Образующая (отрезок)", LN)],
-                RuledMode::CylinderToPlane => vec![
-                    ("Направляющая", DIRX),
-                    ("Направление образующих", LN),
-                    ("Ограничивающая плоскость", PL),
-                ],
+                RuledMode::CylinderToPlane => {
+                    vec![("Направляющая", DIRX), ("Направление образующих", LN), ("Ограничивающая плоскость", PL)]
+                }
                 RuledMode::Cone => vec![("Направляющая", DIRX), ("Вершина", P)],
                 RuledMode::TwoDirectrices => vec![("Направляющая 1", DIRX), ("Направляющая 2", DIRX)],
             },
@@ -799,11 +822,7 @@ impl Form {
             },
             Tool::Plane3 => Def::Plane3P { a: ids[0], b: ids[1], c: ids[2] },
             Tool::Circle => match self.circle_mode {
-                CircleMode::Level => Def::Circle {
-                    c: ids[0],
-                    axis: self.axis.unwrap_or(Axis::Z),
-                    r: self.radius,
-                },
+                CircleMode::Level => Def::Circle { c: ids[0], axis: self.axis.unwrap_or(Axis::Z), r: self.radius },
                 CircleMode::ThreePoints => Def::Circle3P { a: ids[0], b: ids[1], c: ids[2] },
                 CircleMode::CenterPoint => Def::CircleCPP { c: ids[0], a: ids[1], b: ids[2] },
             },
@@ -824,9 +843,7 @@ impl Form {
             }
             Tool::Ruled => match self.ruled_mode {
                 RuledMode::Cylinder => Def::SurfCyl { dir: ids[0], genr: ids[1], bound: None },
-                RuledMode::CylinderToPlane => {
-                    Def::SurfCyl { dir: ids[0], genr: ids[1], bound: Some(ids[2]) }
-                }
+                RuledMode::CylinderToPlane => Def::SurfCyl { dir: ids[0], genr: ids[1], bound: Some(ids[2]) },
                 RuledMode::Cone => Def::SurfCone { dir: ids[0], apex: ids[1] },
                 RuledMode::TwoDirectrices => Def::SurfRuled { a: ids[0], b: ids[1] },
             },
@@ -838,25 +855,14 @@ impl Form {
                     let [rx, ry, rz] = self.semi;
                     Def::Ellipsoid { c: ids[0], rx, ry, rz }
                 }
-                SurfMode::Torus => Def::Torus {
-                    c: ids[0],
-                    axis: self.axis.unwrap_or(Axis::Z),
-                    big: self.radius,
-                    small: self.small,
-                },
+                SurfMode::Torus => Def::Torus { c: ids[0], axis: self.axis.unwrap_or(Axis::Z), big: self.radius, small: self.small },
             },
             Tool::Plane => match self.plane_mode {
                 PlaneMode::ThreePoints => Def::Plane3P { a: ids[0], b: ids[1], c: ids[2] },
                 PlaneMode::PointLine => Def::PlanePL { p: ids[0], line: ids[1] },
                 PlaneMode::TwoLines => Def::PlaneLL { a: ids[0], b: ids[1] },
-                PlaneMode::Level => Def::PlaneLevel {
-                    axis: self.axis.unwrap_or(Axis::Z),
-                    value: self.level,
-                },
-                PlaneMode::Projecting => Def::PlaneProj {
-                    kind: self.proj.unwrap_or(ProjKind::Horizontal),
-                    line: ids[0],
-                },
+                PlaneMode::Level => Def::PlaneLevel { axis: self.axis.unwrap_or(Axis::Z), value: self.level },
+                PlaneMode::Projecting => Def::PlaneProj { kind: self.proj.unwrap_or(ProjKind::Horizontal), line: ids[0] },
                 PlaneMode::Perp => Def::PlanePerp { p: ids[0], line: ids[1] },
                 PlaneMode::Parallel => Def::PlanePar { p: ids[0], plane: ids[1] },
                 PlaneMode::Traces => {
@@ -870,9 +876,7 @@ impl Form {
                 ThroughMode::Normal => Def::LinePerp { p: ids[0], to: ids[1] },
                 ThroughMode::Parallel => Def::LinePar { p: ids[0], line: ids[1] },
             },
-            Tool::PlaneLines => {
-                Def::PlaneLine { plane: ids[0], p: ids[1], kind: self.plane_line.unwrap_or(PlaneLineKind::H) }
-            }
+            Tool::PlaneLines => Def::PlaneLine { plane: ids[0], p: ids[1], kind: self.plane_line.unwrap_or(PlaneLineKind::H) },
             Tool::Tangent if self.tangent_normal => Def::LineNormal { surf: ids[0], p: ids[1] },
             Tool::Tangent => Def::PlaneTangent { surf: ids[0], p: ids[1] },
             _ => return Err("Это не построение".into()),
@@ -907,9 +911,7 @@ impl Form {
                 [Linear] if !finish => Step::Wait,
                 [Linear] if k[0].2 => Step::Done(CKind::Length { seg: id(0), value: 0.0 }),
                 [Linear] => Step::Err("Длину можно задать только отрезку".into()),
-                [Point, Point] | [Point, Linear] => {
-                    Step::Done(CKind::Distance { a: id(0), b: id(1), value: 0.0 })
-                }
+                [Point, Point] | [Point, Linear] => Step::Done(CKind::Distance { a: id(0), b: id(1), value: 0.0 }),
                 [Linear, Point] => Step::Done(CKind::Distance { a: id(1), b: id(0), value: 0.0 }),
                 [Linear, Linear] => Step::Done(CKind::Angle { a: id(0), b: id(1), value: 0.0 }),
                 _ => Step::Err("Неподходящие объекты".into()),
@@ -924,11 +926,9 @@ impl Form {
                 let perp = self.tool == Tool::Perp;
                 match kinds[..] {
                     [] | [_] | [Linear, Point] | [Point, Linear] | [Point, Point] => Step::Wait,
-                    [Linear, Linear] => Step::Done(if perp {
-                        CKind::Perp { a: id(0), b: id(1) }
-                    } else {
-                        CKind::Parallel { a: id(0), b: id(1) }
-                    }),
+                    [Linear, Linear] => {
+                        Step::Done(if perp { CKind::Perp { a: id(0), b: id(1) } } else { CKind::Parallel { a: id(0), b: id(1) } })
+                    }
                     [Linear, Point, Point] => Step::Done(CKind::DirPts { line: id(0), p: id(1), q: id(2), perp }),
                     [Point, Linear, Point] => Step::Done(CKind::DirPts { line: id(1), p: id(0), q: id(2), perp }),
                     [Point, Point, Linear] => Step::Done(CKind::DirPts { line: id(2), p: id(0), q: id(1), perp }),
@@ -946,11 +946,7 @@ impl Form {
             },
             Tool::Horizontal | Tool::Vertical => {
                 let mk = |a: Id, b: Option<Id>| {
-                    if self.tool == Tool::Horizontal {
-                        CKind::Horizontal { a, b }
-                    } else {
-                        CKind::Vertical { a, b }
-                    }
+                    if self.tool == Tool::Horizontal { CKind::Horizontal { a, b } } else { CKind::Vertical { a, b } }
                 };
                 match kinds[..] {
                     [] | [Point] => Step::Wait,

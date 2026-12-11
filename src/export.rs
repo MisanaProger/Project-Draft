@@ -12,10 +12,25 @@ use std::fmt::Write;
 /// Примитив чертежа в мм (ось y вверх).
 #[derive(Clone, Debug)]
 pub enum Prim {
-    Line { pts: Vec<(f64, f64)>, ln: Ln, color: Color32 },
-    Dot { c: (f64, f64), r: f64, color: Color32, fill: bool },
+    Line {
+        pts: Vec<(f64, f64)>,
+        ln: Ln,
+        color: Color32,
+    },
+    Dot {
+        c: (f64, f64),
+        r: f64,
+        color: Color32,
+        fill: bool,
+    },
     /// `angle` — поворот строки против часовой стрелки (радианы).
-    Text { pos: (f64, f64), h: f64, text: String, color: Color32, angle: f64 },
+    Text {
+        pos: (f64, f64),
+        h: f64,
+        text: String,
+        color: Color32,
+        angle: f64,
+    },
 }
 
 fn solid(c: Color32) -> bool {
@@ -143,11 +158,7 @@ fn width(ln: Ln) -> f64 {
 /// Образец штрихов с учётом скруглённых концов (штрих удлиняется на толщину).
 fn dashes(ln: Ln) -> Vec<f64> {
     let w = width(ln);
-    ln.pattern_mm()
-        .iter()
-        .enumerate()
-        .map(|(i, x)| if i % 2 == 0 { (*x as f64 - w).max(0.0) } else { *x as f64 + w })
-        .collect()
+    ln.pattern_mm().iter().enumerate().map(|(i, x)| if i % 2 == 0 { (*x as f64 - w).max(0.0) } else { *x as f64 + w }).collect()
 }
 
 fn hex(c: Color32) -> String {
@@ -195,11 +206,16 @@ pub fn to_svg(c: &Capture) -> String {
             }
             Prim::Dot { c: q, r, color, fill } => {
                 let col = hex(ink(*color, c.color));
-                let paint = if *fill { format!(r#"fill="{col}" stroke="none""#) } else { format!(r#"stroke="{col}" stroke-width="{:.2}""#, width(Ln::Thin)) };
+                let paint = if *fill {
+                    format!(r#"fill="{col}" stroke="none""#)
+                } else {
+                    format!(r#"stroke="{col}" stroke-width="{:.2}""#, width(Ln::Thin))
+                };
                 let _ = writeln!(o, r#"<circle cx="{:.3}" cy="{:.3}" r="{r:.2}" {paint}/>"#, x(*q), y(*q));
             }
             Prim::Text { pos, h, text, color, angle } => {
-                let _ = writeln!(o, r#"<g stroke="{}" stroke-width="{:.3}"><title>{}</title>"#, hex(ink(*color, c.color)), h / 10.0, esc(text));
+                let _ =
+                    writeln!(o, r#"<g stroke="{}" stroke-width="{:.3}"><title>{}</title>"#, hex(ink(*color, c.color)), h / 10.0, esc(text));
                 for poly in text_polys(*pos, *h, text, *angle) {
                     let _ = writeln!(o, r#"<polyline points="{}"/>"#, pts(&poly));
                 }

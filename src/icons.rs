@@ -76,15 +76,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
 
     match icon {
         Icon::Select => {
-            let pts = vec![
-                at(6.0, 3.0),
-                at(6.0, 19.0),
-                at(10.0, 15.0),
-                at(13.0, 21.0),
-                at(15.5, 20.0),
-                at(12.5, 14.0),
-                at(18.0, 14.0),
-            ];
+            let pts = vec![at(6.0, 3.0), at(6.0, 19.0), at(10.0, 15.0), at(13.0, 21.0), at(15.5, 20.0), at(12.5, 14.0), at(18.0, 14.0)];
             p.add(Shape::closed_line(pts, st));
         }
         Icon::Point => {
@@ -131,13 +123,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
                     Stroke::NONE,
                 ));
             }
-            p.text(
-                at(12.0, 7.5),
-                egui::Align2::CENTER_CENTER,
-                "50",
-                egui::FontId::proportional(7.5 * s),
-                acc,
-            );
+            p.text(at(12.0, 7.5), egui::Align2::CENTER_CENTER, "50", egui::FontId::proportional(7.5 * s), acc);
         }
         Icon::Coincident => {
             line(at(3.0, 19.0), at(21.0, 5.0), st);
@@ -151,10 +137,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
         Icon::Perp => {
             line(at(4.0, 19.0), at(20.0, 19.0), st);
             line(at(12.0, 4.0), at(12.0, 19.0), Stroke::new(1.6 * s, acc));
-            p.add(Shape::line(
-                vec![at(12.0, 15.0), at(16.0, 15.0), at(16.0, 19.0)],
-                thin,
-            ));
+            p.add(Shape::line(vec![at(12.0, 15.0), at(16.0, 15.0), at(16.0, 19.0)], thin));
         }
         Icon::Horizontal => {
             line(at(3.0, 14.0), at(21.0, 14.0), Stroke::new(1.8 * s, acc));
@@ -173,11 +156,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             line(at(5.0, 15.0), at(19.0, 15.0), Stroke::new(2.2 * s, acc));
         }
         Icon::Plane3 => {
-            p.add(Shape::convex_polygon(
-                vec![at(4.0, 19.0), at(12.0, 4.0), at(20.0, 16.0)],
-                fill,
-                thin,
-            ));
+            p.add(Shape::convex_polygon(vec![at(4.0, 19.0), at(12.0, 4.0), at(20.0, 16.0)], fill, thin));
             dot(at(4.0, 19.0), 2.4, acc);
             dot(at(12.0, 4.0), 2.4, acc);
             dot(at(20.0, 16.0), 2.4, acc);
@@ -214,12 +193,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
         }
         Icon::EpLine => {
             // лист эпюра с линией построения, без 3D
-            p.add(Shape::rect_stroke(
-                egui::Rect::from_min_max(at(3.0, 4.0), at(21.0, 20.0)),
-                1.0 * s,
-                thin,
-                egui::StrokeKind::Middle,
-            ));
+            p.add(Shape::rect_stroke(egui::Rect::from_min_max(at(3.0, 4.0), at(21.0, 20.0)), 1.0 * s, thin, egui::StrokeKind::Middle));
             p.extend(Shape::dashed_line(&[at(5.0, 17.0), at(19.0, 7.0)], Stroke::new(1.6 * s, acc), 2.5 * s, 1.5 * s));
             dot(at(5.0, 17.0), 2.0, c);
             dot(at(19.0, 7.0), 2.0, c);
@@ -299,7 +273,11 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
                 quad([at(x, 8.0), at(x + 5.5, 8.0), at(x + 5.5, 16.0), at(x, 16.0)], fill);
             }
             p.add(Shape::convex_polygon(vec![at(9.5, 8.0), at(15.0, 8.0), at(12.2, 3.0)], Color32::TRANSPARENT, Stroke::new(1.3 * s, acc)));
-            p.add(Shape::convex_polygon(vec![at(9.5, 16.0), at(15.0, 16.0), at(12.2, 21.0)], Color32::TRANSPARENT, Stroke::new(1.3 * s, acc)));
+            p.add(Shape::convex_polygon(
+                vec![at(9.5, 16.0), at(15.0, 16.0), at(12.2, 21.0)],
+                Color32::TRANSPARENT,
+                Stroke::new(1.3 * s, acc),
+            ));
         }
         Icon::SurfPlane => {
             // цилиндр и наклонное сечение
@@ -386,10 +364,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
             p.add(Shape::line(ell(12.0, 8.5), Stroke::new(1.3 * s, acc)));
             p.add(Shape::line(ell(19.0, 6.0), Stroke::new(1.3 * s, acc)));
             for sx in [-1.0f32, 1.0] {
-                let side: Vec<Pos2> = [(5.0, 5.0), (12.0, 8.5), (19.0, 6.0)]
-                    .iter()
-                    .map(|(y, r)| at(12.0 + sx * r, *y))
-                    .collect();
+                let side: Vec<Pos2> = [(5.0, 5.0), (12.0, 8.5), (19.0, 6.0)].iter().map(|(y, r)| at(12.0 + sx * r, *y)).collect();
                 p.add(Shape::line(side, st));
             }
         }
@@ -437,13 +412,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
                 })
                 .collect();
             p.add(Shape::line(pts, st));
-            p.text(
-                at(6.0, 9.0),
-                egui::Align2::CENTER_CENTER,
-                "ƒ",
-                egui::FontId::proportional(13.0 * s),
-                acc,
-            );
+            p.text(at(6.0, 9.0), egui::Align2::CENTER_CENTER, "ƒ", egui::FontId::proportional(13.0 * s), acc);
         }
         Icon::Ruled => {
             // две направляющие и образующие между ними
@@ -522,11 +491,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32, acc: Color32) {
         }
         Icon::MeasDist => {
             // линейка с размером «3D»
-            p.add(Shape::convex_polygon(
-                vec![at(2.0, 14.0), at(22.0, 14.0), at(22.0, 20.0), at(2.0, 20.0)],
-                fill,
-                thin,
-            ));
+            p.add(Shape::convex_polygon(vec![at(2.0, 14.0), at(22.0, 14.0), at(22.0, 20.0), at(2.0, 20.0)], fill, thin));
             for i in 0..6 {
                 let x = 4.0 + i as f32 * 3.4;
                 line(at(x, 14.0), at(x, if i % 2 == 0 { 17.5 } else { 16.0 }), thin);
@@ -606,18 +571,9 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str) -> egui::R
     };
     ui.painter().rect_filled(rect, 4.0, bg);
     if active {
-        ui.painter().rect_stroke(
-            rect,
-            4.0,
-            Stroke::new(1.0, Color32::from_rgb(70, 130, 210)),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, Color32::from_rgb(70, 130, 210)), egui::StrokeKind::Inside);
     }
-    let c = if active {
-        themed(Color32::from_rgb(20, 70, 150), Color32::from_rgb(170, 210, 255))
-    } else {
-        visuals.text_color()
-    };
+    let c = if active { themed(Color32::from_rgb(20, 70, 150), Color32::from_rgb(170, 210, 255)) } else { visuals.text_color() };
     let acc = Color32::from_rgb(33, 118, 220);
     paint(ui.painter(), rect.shrink(4.0), icon, c, acc);
     resp.on_hover_text(tip)
@@ -645,11 +601,7 @@ pub fn drop_arrow(ui: &mut egui::Ui, active: bool) -> egui::Response {
     if resp.hovered() {
         ui.painter().rect_filled(rect, 3.0, gray(232));
     }
-    let c = if active {
-        themed(Color32::from_rgb(20, 70, 150), Color32::from_rgb(170, 210, 255))
-    } else {
-        ui.visuals().weak_text_color()
-    };
+    let c = if active { themed(Color32::from_rgb(20, 70, 150), Color32::from_rgb(170, 210, 255)) } else { ui.visuals().weak_text_color() };
     let m = rect.center() + Vec2::new(0.0, 1.0);
     ui.painter().add(egui::Shape::convex_polygon(
         vec![m + Vec2::new(-3.5, -2.0), m + Vec2::new(3.5, -2.0), m + Vec2::new(0.0, 2.5)],
@@ -662,13 +614,7 @@ pub fn drop_arrow(ui: &mut egui::Ui, active: bool) -> egui::Response {
 /// Малый значок для дерева построений.
 pub fn small(ui: &mut egui::Ui, icon: Icon) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-    paint(
-        ui.painter(),
-        rect,
-        icon,
-        ui.visuals().text_color(),
-        Color32::from_rgb(33, 118, 220),
-    );
+    paint(ui.painter(), rect, icon, ui.visuals().text_color(), Color32::from_rgb(33, 118, 220));
 }
 
 /// Кнопки проигрывателя (монохромные): в начало, назад, пуск, пауза, вперёд, в конец.
@@ -692,7 +638,11 @@ pub fn media_button(ui: &mut egui::Ui, m: Media, tip: &str) -> egui::Response {
     let o = rect.center();
     let tri = |dir: f32, x: f32| {
         let (w, h) = (6.0, 5.5);
-        vec![Pos2::new(o.x + x - dir * w * 0.5, o.y - h), Pos2::new(o.x + x + dir * w * 0.5, o.y), Pos2::new(o.x + x - dir * w * 0.5, o.y + h)]
+        vec![
+            Pos2::new(o.x + x - dir * w * 0.5, o.y - h),
+            Pos2::new(o.x + x + dir * w * 0.5, o.y),
+            Pos2::new(o.x + x - dir * w * 0.5, o.y + h),
+        ]
     };
     let bar = |x: f32| Rect::from_center_size(Pos2::new(o.x + x, o.y), Vec2::new(2.0, 11.0));
     match m {
@@ -761,4 +711,3 @@ pub fn eye(ui: &mut egui::Ui, visible: bool) -> egui::Response {
     }
     resp
 }
-

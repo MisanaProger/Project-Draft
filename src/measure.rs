@@ -60,10 +60,7 @@ pub enum MStep {
 /// Разобрать выбранные объекты: `(id, вид, это отрезок)`.
 pub fn step(kind: MKind, picks: &[(Id, Kind, bool)]) -> MStep {
     use Kind::*;
-    let k: Vec<Kind> = picks
-        .iter()
-        .map(|p| if p.1 == Aux { Plane } else { p.1 })
-        .collect();
+    let k: Vec<Kind> = picks.iter().map(|p| if p.1 == Aux { Plane } else { p.1 }).collect();
     let id = |i: usize| picks[i].0;
     let done = |a: Id, b: Option<Id>| MStep::Done(Measure { kind, a, b });
     match kind {
@@ -163,24 +160,12 @@ pub fn eval(m: &Measure, scene: &Scene, geo: &HashMap<Id, Geo>, bx: &Aabb) -> Op
     let res = |text: String, lines: Vec<(V3, V3)>, at: V3| Some(MResult { text, lines, at });
     match m.kind {
         MKind::Dist => match (ga, gb) {
-            (Geo::Segment(a, b), None) => res(
-                format!("|{na}| = {}", fmt((*b - *a).len())),
-                vec![(*a, *b)],
-                (*a + *b) * 0.5,
-            ),
-            (Geo::Point(p), Some(Geo::Point(q))) => res(
-                format!("|{na}{nb}| = {}", fmt((*q - *p).len())),
-                vec![(*p, *q)],
-                (*p + *q) * 0.5,
-            ),
+            (Geo::Segment(a, b), None) => res(format!("|{na}| = {}", fmt((*b - *a).len())), vec![(*a, *b)], (*a + *b) * 0.5),
+            (Geo::Point(p), Some(Geo::Point(q))) => res(format!("|{na}{nb}| = {}", fmt((*q - *p).len())), vec![(*p, *q)], (*p + *q) * 0.5),
             (Geo::Point(p), Some(g)) => {
                 let l = g.as_line()?;
                 let f = foot_on_line(*p, l);
-                res(
-                    format!("d({na}, {nb}) = {}", fmt((*p - f).len())),
-                    vec![(*p, f)],
-                    (*p + f) * 0.5,
-                )
+                res(format!("d({na}, {nb}) = {}", fmt((*p - f).len())), vec![(*p, f)], (*p + f) * 0.5)
             }
             _ => None,
         },
@@ -188,11 +173,7 @@ pub fn eval(m: &Measure, scene: &Scene, geo: &HashMap<Id, Geo>, bx: &Aabb) -> Op
             let p = ga.as_point()?;
             let pl = gb?.as_plane()?;
             let f = p - pl.n * pl.signed_dist(p);
-            res(
-                format!("d({na}, {nb}) = {}", fmt(pl.signed_dist(p).abs())),
-                vec![(p, f)],
-                (p + f) * 0.5,
-            )
+            res(format!("d({na}, {nb}) = {}", fmt(pl.signed_dist(p).abs())), vec![(p, f)], (p + f) * 0.5)
         }
         MKind::Angle => {
             let (a, b) = (ga.as_line()?, gb?.as_line()?);
@@ -205,11 +186,7 @@ pub fn eval(m: &Measure, scene: &Scene, geo: &HashMap<Id, Geo>, bx: &Aabb) -> Op
             match closest(a, b) {
                 None => {
                     let f = foot_on_line(a.p, b);
-                    res(
-                        format!("{na} ∥ {nb}: угол 0°, расстояние {}", fmt((a.p - f).len())),
-                        vec![(a.p, f)],
-                        (a.p + f) * 0.5,
-                    )
+                    res(format!("{na} ∥ {nb}: угол 0°, расстояние {}", fmt((a.p - f).len())), vec![(a.p, f)], (a.p + f) * 0.5)
                 }
                 Some((pa, pb)) => {
                     let dist = (pa - pb).len();
@@ -217,11 +194,7 @@ pub fn eval(m: &Measure, scene: &Scene, geo: &HashMap<Id, Geo>, bx: &Aabb) -> Op
                     if dist > 1e-6 * (1.0 + r) {
                         // скрещивающиеся: общий перпендикуляр и параллельный перенос второй прямой
                         lines.push((pa, pb));
-                        res(
-                            format!("∠({na}, {nb}) = {} (скрещ., расстояние {})", deg(ang), fmt(dist)),
-                            lines,
-                            pa,
-                        )
+                        res(format!("∠({na}, {nb}) = {} (скрещ., расстояние {})", deg(ang), fmt(dist)), lines, pa)
                     } else {
                         res(format!("∠({na}, {nb}) = {}", deg(ang)), lines, pa)
                     }
@@ -237,11 +210,7 @@ pub fn eval(m: &Measure, scene: &Scene, geo: &HashMap<Id, Geo>, bx: &Aabb) -> Op
             match intersect_line_plane(l, pl) {
                 None => {
                     let f = l.p - pl.n * pl.signed_dist(l.p);
-                    res(
-                        format!("{na} ∥ {nb}: угол 0°, расстояние {}", fmt(pl.signed_dist(l.p).abs())),
-                        vec![(l.p, f)],
-                        (l.p + f) * 0.5,
-                    )
+                    res(format!("{na} ∥ {nb}: угол 0°, расстояние {}", fmt(pl.signed_dist(l.p).abs())), vec![(l.p, f)], (l.p + f) * 0.5)
                 }
                 Some(i) => {
                     // направление прямой «от плоскости» и его проекция на плоскость
@@ -272,11 +241,7 @@ pub fn eval(m: &Measure, scene: &Scene, geo: &HashMap<Id, Geo>, bx: &Aabb) -> Op
                 None => {
                     let p = near_center(Line3 { p: p1.n * p1.d, d: p1.n.any_perp() }, bx);
                     let f = p - p2.n * p2.signed_dist(p);
-                    res(
-                        format!("{na} ∥ {nb}: угол 0°, расстояние {}", fmt(p2.signed_dist(p).abs())),
-                        vec![(p, f)],
-                        (p + f) * 0.5,
-                    )
+                    res(format!("{na} ∥ {nb}: угол 0°, расстояние {}", fmt(p2.signed_dist(p).abs())), vec![(p, f)], (p + f) * 0.5)
                 }
                 Some(l) => {
                     let mut lines = Vec::new();

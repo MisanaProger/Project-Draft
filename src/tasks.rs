@@ -116,7 +116,6 @@ fn dist_pl(p: V3, pl: Plane3) -> f64 {
     pl.signed_dist(p).abs() / pl.n.len().max(1e-12)
 }
 
-
 fn by_name(s: &Scene, g: &HashMap<Id, Geo>, name: &str) -> Option<Geo> {
     s.objects.iter().find(|o| o.name == name).and_then(|o| g.get(&o.id).cloned())
 }
@@ -259,7 +258,10 @@ fn steps_two_planes(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Optio
     let (Some(a), Some(b)) = (plane3(s, g, "A", "B", "C"), plane3(s, g, "D", "E", "F")) else { return vec![] };
     let common = move |x: &Geo| point_on(x, a) && point_on(x, b);
     let mut v = vec![
-        ("Найдите первую общую точку: пересечение стороны одного треугольника с другой плоскостью (через проецирующую плоскость).", Some(test(common))),
+        (
+            "Найдите первую общую точку: пересечение стороны одного треугольника с другой плоскостью (через проецирующую плоскость).",
+            Some(test(common)),
+        ),
         ("Так же найдите вторую общую точку (другая сторона).", Some(test(common))),
     ];
     v.extend(steps_from_answers(s, g, TASKS[2].answer));
@@ -308,7 +310,12 @@ fn steps_pyramid_unfold(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, O
     let sp = pt(s, g, "S");
     let mut v: Vec<(&'static str, Option<Expect>)> = ["A", "B", "C"]
         .iter()
-        .map(|n| ("Определите натуральную величину бокового ребра (прямоугольным треугольником или вращением).", Some(Expect::Length((pt(s, g, n) - sp).len()))))
+        .map(|n| {
+            (
+                "Определите натуральную величину бокового ребра (прямоугольным треугольником или вращением).",
+                Some(Expect::Length((pt(s, g, n) - sp).len())),
+            )
+        })
         .collect();
     v.push(("Постройте грани по трём сторонам, затем основание.", None));
     v.extend(steps_from_answers(s, g, TASKS[6].answer));
@@ -333,7 +340,9 @@ fn steps_point_line_dist(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, 
     vec![
         (
             "Через C проведите плоскость ⊥ AB (горизонталь h′ ⊥ A′B′, фронталь f″ ⊥ A″B″).",
-            Some(test(move |x| x.as_plane().is_some_and(|pl| pl.n.normalized().cross(dir.normalized()).len() < 1e-3 && dist_pl(c, pl) < 0.5))),
+            Some(test(move |x| {
+                x.as_plane().is_some_and(|pl| pl.n.normalized().cross(dir.normalized()).len() < 1e-3 && dist_pl(c, pl) < 0.5)
+            })),
         ),
         ("Найдите точку M пересечения AB с этой плоскостью.", Some(Expect::Point(a + dir * ((c - a).dot(dir) / dir.dot(dir))))),
         ("Натуральная величина CM — искомое расстояние.", Some(Expect::Length(point_line_dist(c, a, b)))),
@@ -346,9 +355,7 @@ fn point_line_dist(c: V3, a: V3, b: V3) -> f64 {
 }
 
 fn steps_main_lines(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
-    let mut v = vec![
-        ("Горизонталь: её фронтальная проекция h″ ∥ оси x; найдите, где h″ пересекает стороны, и перенесите на π₁.", None),
-    ];
+    let mut v = vec![("Горизонталь: её фронтальная проекция h″ ∥ оси x; найдите, где h″ пересекает стороны, и перенесите на π₁.", None)];
     v.extend(steps_from_answers(s, g, main_lines_answer));
     v
 }
@@ -424,7 +431,8 @@ fn main_lines() -> Scene {
 /// Точка A — в плоскости α: высота по её горизонтальной проекции.
 fn put_a_on_plane(s: &mut Scene) {
     let g = s.evaluate();
-    let (Some(pl), Some(a)) = (by_name(s, &g, "α").and_then(|x| x.as_plane()), s.objects.iter().find(|o| o.name == "A").map(|o| o.id)) else {
+    let (Some(pl), Some(a)) = (by_name(s, &g, "α").and_then(|x| x.as_plane()), s.objects.iter().find(|o| o.name == "A").map(|o| o.id))
+    else {
         return;
     };
     let p = pt(s, &g, "A");
@@ -488,13 +496,11 @@ pub const TASKS: [Task; 11] = [
         build: two_planes,
         steps: steps_two_planes,
         fixup: no_fix,
-        answer: |s, g| {
-            match (plane3(s, g, "A", "B", "C"), plane3(s, g, "D", "E", "F")) {
-                (Some(a), Some(b)) => intersect_planes(a, b)
-                    .map(|l| vec![("прямая α ∩ β".to_string(), Expect::Line(l.p, l.p + l.d * 50.0))])
-                    .unwrap_or_default(),
-                _ => vec![],
+        answer: |s, g| match (plane3(s, g, "A", "B", "C"), plane3(s, g, "D", "E", "F")) {
+            (Some(a), Some(b)) => {
+                intersect_planes(a, b).map(|l| vec![("прямая α ∩ β".to_string(), Expect::Line(l.p, l.p + l.d * 50.0))]).unwrap_or_default()
             }
+            _ => vec![],
         },
     },
     Task {
@@ -556,10 +562,7 @@ pub const TASKS: [Task; 11] = [
                 return vec![];
             }
             let q = disc.sqrt();
-            vec![
-                ("первая точка".into(), Expect::Point(d + u * (-b - q))),
-                ("вторая точка".into(), Expect::Point(d + u * (-b + q))),
-            ]
+            vec![("первая точка".into(), Expect::Point(d + u * (-b - q))), ("вторая точка".into(), Expect::Point(d + u * (-b + q)))]
         },
     },
     Task {
@@ -675,9 +678,7 @@ fn matches(e: &Expect, g: &Geo, tol: f64) -> bool {
             };
             off(*a) < tol && off(*b) < tol
         }
-        (Expect::Length(l), Geo::Flat(segs, _)) => {
-            segs.iter().any(|(a, b)| ((b.0 - a.0).hypot(b.1 - a.1) - l).abs() < tol.max(l * 0.01))
-        }
+        (Expect::Length(l), Geo::Flat(segs, _)) => segs.iter().any(|(a, b)| ((b.0 - a.0).hypot(b.1 - a.1) - l).abs() < tol.max(l * 0.01)),
         (Expect::Curve(pts), _) => {
             let parts: Vec<Vec<V3>> = match g {
                 Geo::Curve(p, closed) => vec![closed_pts(p, *closed)],
@@ -686,8 +687,7 @@ fn matches(e: &Expect, g: &Geo, tol: f64) -> bool {
             };
             let near = |p: V3| parts.iter().map(|q| dist_poly(p, q)).fold(f64::INFINITY, f64::min);
             // каждая точка ответа — у построенной кривой, и наоборот
-            pts.iter().all(|p| near(*p) < tol * 2.0)
-                && parts.iter().flatten().all(|p| dist_poly(*p, pts) < tol * 2.0)
+            pts.iter().all(|p| near(*p) < tol * 2.0) && parts.iter().flatten().all(|p| dist_poly(*p, pts) < tol * 2.0)
         }
         (Expect::Test(f), g) => (f.0)(g),
         (Expect::Area(a), Geo::Sheet(sh)) => (sh.area() - a).abs() < a * 0.02,
@@ -708,7 +708,9 @@ fn matches(e: &Expect, g: &Geo, tol: f64) -> bool {
                     .fold(f64::INFINITY, f64::min)
             };
             let close = |x: &[Seg2], y: &[Seg2]| {
-                x.iter().all(|(a, b)| d2(*a, y) < tol * 2.0 && d2(*b, y) < tol * 2.0 && d2(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), y) < tol * 2.0)
+                x.iter().all(|(a, b)| {
+                    d2(*a, y) < tol * 2.0 && d2(*b, y) < tol * 2.0 && d2(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), y) < tol * 2.0
+                })
             };
             !want.is_empty() && close(want, have) && close(have, want)
         }
@@ -742,7 +744,9 @@ pub fn check(task: &Task, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) 
 /// Сопоставить ожидаемые ответы с построенными объектами.
 pub fn check_answers(ans: Vec<(String, Expect)>, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) -> Vec<Verdict> {
     if ans.is_empty() {
-        return vec![Verdict { what: "исходные данные изменены так, что у задачи нет решения".into(), ok: false, by: None }];
+        return vec![Verdict {
+            what: "исходные данные изменены так, что у задачи нет решения".into(), ok: false, by: None
+        }];
     }
     let tol = 1.0;
     let mut used: HashSet<Id> = HashSet::new();
@@ -964,12 +968,7 @@ impl TaskFile {
             let ans: Vec<Id> = self.answers.iter().filter_map(|a| a.object.as_deref().and_then(|n| self.id_of(n))).collect();
             let ans_set: HashSet<Id> = ans.iter().copied().collect();
             // всё, что не зависит от ответов
-            self.scene
-                .objects
-                .iter()
-                .filter(|o| closure(&self.scene, [o.id]).is_disjoint(&ans_set))
-                .map(|o| o.id)
-                .collect()
+            self.scene.objects.iter().filter(|o| closure(&self.scene, [o.id]).is_disjoint(&ans_set)).map(|o| o.id).collect()
         } else {
             closure(&self.scene, self.given.iter().filter_map(|n| self.id_of(n)))
         }
@@ -1073,7 +1072,11 @@ pub fn task_from_scene(s: &Scene, title: &str, text: &str, hint: &str, given: &[
         given: given.iter().map(name).collect(),
         answers: answers
             .iter()
-            .map(|id| AnswerSpec { label: s.get(*id).map(|o| answer_label(s, o, given)).unwrap_or_default(), object: Some(name(id)), ..Default::default() })
+            .map(|id| AnswerSpec {
+                label: s.get(*id).map(|o| answer_label(s, o, given)).unwrap_or_default(),
+                object: Some(name(id)),
+                ..Default::default()
+            })
             .collect(),
     }
 }

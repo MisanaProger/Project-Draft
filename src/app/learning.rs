@@ -75,7 +75,9 @@ impl DgApp {
             None if !self.scene.about.trim().is_empty() => self.scene.about.clone(),
             None => "исходное состояние: пустой эпюр".into(),
         };
-        ui.add(egui::Label::new(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240)))).wrap());
+        ui.add(
+            egui::Label::new(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240)))).wrap(),
+        );
         // комментарии к шагу: пользователей (здесь) и ИИ-агентов (window.projectDraft.addComment)
         let step_id = p.step.checked_sub(1).and_then(|i| steps.get(i)).copied();
         let list = self.scene.comments_mut(step_id).map(|c| c.clone()).unwrap_or_default();
@@ -102,7 +104,11 @@ impl DgApp {
             let w = (ui.available_width() - 90.0).max(120.0);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.comment_draft)
-                    .hint_text(if p.step == 0 { "вопрос или замечание к условию…" } else { "вопрос или замечание к этому шагу…" })
+                    .hint_text(if p.step == 0 {
+                        "вопрос или замечание к условию…"
+                    } else {
+                        "вопрос или замечание к этому шагу…"
+                    })
                     .desired_width(w),
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -130,7 +136,9 @@ impl DgApp {
             self.dirty = true;
         }
         // клавиши: ← → и пробел
-        let (left, right, space) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space)));
+        let (left, right, space) = ui
+            .ctx()
+            .input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space)));
         if ui.ctx().memory(|m| m.focused().is_none()) {
             if left {
                 p.step = p.step.saturating_sub(1);
@@ -187,8 +195,9 @@ impl DgApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Встроенные").strong());
                     ui.label("— вариант");
-                    ui.add(egui::DragValue::new(&mut self.task_variant).range(0..=9999))
-                        .on_hover_text("0 — исходные данные; другой номер — свои координаты точек (задача решается, ответ проверяется так же)");
+                    ui.add(egui::DragValue::new(&mut self.task_variant).range(0..=9999)).on_hover_text(
+                        "0 — исходные данные; другой номер — свои координаты точек (задача решается, ответ проверяется так же)",
+                    );
                     if ui.small_button("🎲").on_hover_text("Случайный вариант").clicked() {
                         let t = ui.input(|i| i.time);
                         self.task_variant = 1 + ((t * 1000.0) as u64 % 9999) as u32;
@@ -217,7 +226,10 @@ impl DgApp {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     import = ui.button("Импорт из JSON…").clicked();
-                    author = ui.button("Создать из текущей сцены…").on_hover_text("Постройте решение, отметьте исходные данные и ответы — получится задание в JSON").clicked();
+                    author = ui
+                        .button("Создать из текущей сцены…")
+                        .on_hover_text("Постройте решение, отметьте исходные данные и ответы — получится задание в JSON")
+                        .clicked();
                     export = ui.add_enabled(!self.custom_tasks.is_empty(), egui::Button::new("Сохранить мои задания…")).clicked();
                 });
             });
@@ -281,10 +293,7 @@ impl DgApp {
                         hint = ui.button("Подсказка").clicked();
                     }
                     if matches!(src, TaskSrc::Builtin(_)) {
-                        check_steps = ui
-                            .button("По шагам")
-                            .on_hover_text("Какие шаги решения уже сделаны и что делать дальше")
-                            .clicked();
+                        check_steps = ui.button("По шагам").on_hover_text("Какие шаги решения уже сделаны и что делать дальше").clicked();
                     }
                     restart = ui.button("Начать заново").on_hover_text("Удалить построения и вернуть исходные данные").clicked();
                 });

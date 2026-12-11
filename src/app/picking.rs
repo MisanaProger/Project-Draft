@@ -44,13 +44,8 @@ impl DgApp {
             if self.form.slots.contains(&id) {
                 return;
             }
-            let mut picks: Vec<(Id, Option<Proj>)> = self
-                .form
-                .slots
-                .iter()
-                .enumerate()
-                .map(|(i, id)| (*id, self.form.slot_projs.get(i).copied().flatten()))
-                .collect();
+            let mut picks: Vec<(Id, Option<Proj>)> =
+                self.form.slots.iter().enumerate().map(|(i, id)| (*id, self.form.slot_projs.get(i).copied().flatten())).collect();
             picks.push((id, proj));
             if self.try_aux_align(tool, &picks) {
                 return;
@@ -236,8 +231,7 @@ impl DgApp {
                     self.form.message = Some((true, "Задайте угол (или «∥ оси») и нажмите ✔ / Enter.".into()));
                     self.form.refocus = true;
                 } else if tool == Tool::Sweep {
-                    self.form.message =
-                        Some((true, "Щёлкните ещё направляющие или нажмите ✔ / Enter.".into()));
+                    self.form.message = Some((true, "Щёлкните ещё направляющие или нажмите ✔ / Enter.".into()));
                 } else {
                     self.create_object();
                 }
@@ -285,11 +279,7 @@ impl DgApp {
                 }
                 Kind::Linear => {
                     let pr = c.obj_proj.unwrap_or(c.proj);
-                    if let Some(p) = geo
-                        .get(&id)
-                        .and_then(|g| g.as_line())
-                        .and_then(|l| point_on_line_from_projection(l, pr, c.raw))
-                    {
+                    if let Some(p) = geo.get(&id).and_then(|g| g.as_line()).and_then(|l| point_on_line_from_projection(l, pr, c.raw)) {
                         let r = |v: f64| (v * 100.0).round() / 100.0;
                         let p = V3::new(r(p.x), r(p.y), r(p.z));
                         let pid = self.scene.add(self.form.name.clone(), Def::Point { p });
@@ -345,9 +335,7 @@ impl DgApp {
     /// Точка эпюра по щелчку: проекция точки (привязка к ней) или место чертежа.
     fn ep_of_click(&self, c: &Click2D) -> EpPt {
         match (c.obj, c.obj_proj) {
-            (Some(id), Some(pr)) if self.scene.get(id).is_some_and(|o| o.def.kind() == Kind::Point) => {
-                EpPt::On(id, RotPlane::Main(pr))
-            }
+            (Some(id), Some(pr)) if self.scene.get(id).is_some_and(|o| o.def.kind() == Kind::Point) => EpPt::On(id, RotPlane::Main(pr)),
             _ => {
                 let r = |v: f64| (v * 2.0).round() / 2.0;
                 EpPt::Fixed([r(c.epure.0), r(c.epure.1)])
@@ -389,10 +377,14 @@ impl DgApp {
                     self.form.message = Some((false, "Введите текст надписи в диалоге".into()));
                     return;
                 }
-                Def::Note { at: EpPt::Fixed(match pt {
-                    EpPt::Fixed(w) => w,
-                    EpPt::On(..) => [c.epure.0, c.epure.1],
-                }), text, leader: None }
+                Def::Note {
+                    at: EpPt::Fixed(match pt {
+                        EpPt::Fixed(w) => w,
+                        EpPt::On(..) => [c.epure.0, c.epure.1],
+                    }),
+                    text,
+                    leader: None,
+                }
             }
             (AnnotMode::Leader, [target, ..]) => {
                 if text.is_empty() {
@@ -507,11 +499,7 @@ impl DgApp {
     }
 
     pub(super) fn add_point_at(&mut self, p: V3) -> Id {
-        let name = if self.form.tool == Tool::Point {
-            self.form.name.clone()
-        } else {
-            self.scene.suggest_name(Kind::Point)
-        };
+        let name = if self.form.tool == Tool::Point { self.form.name.clone() } else { self.scene.suggest_name(Kind::Point) };
         let id = self.scene.add(name, Def::Point { p });
         let n = o_name(&self.scene, id);
         self.form.message = Some((true, format!("Точка {n} ({}; {}; {})", fmt(p.x), fmt(p.y), fmt(p.z))));
@@ -678,10 +666,7 @@ impl DgApp {
         self.set_cur_plane(p);
         self.form.pt_axis = Some(axis);
         self.plane_menu = None;
-        self.form.message = Some((
-            true,
-            format!("Текущая плоскость {}, ось {}", self.plane_name(p), self.axis_label(axis.0, axis.1)),
-        ));
+        self.form.message = Some((true, format!("Текущая плоскость {}, ось {}", self.plane_name(p), self.axis_label(axis.0, axis.1))));
     }
     /// Окно меню замены плоскостей.
     pub(super) fn plane_menu_window(&mut self, ctx: &egui::Context, anchor: egui::Pos2, geo: &HashMap<Id, Geo>) {
@@ -689,41 +674,34 @@ impl DgApp {
         let axes = self.all_axes(geo);
         let mut pick: Option<((PlaneRef, PlaneRef), usize)> = None;
         let mut close = false;
-        egui::Area::new(egui::Id::unique("plane_menu"))
-            .fixed_pos(anchor)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong("Замена плоскостей проекций");
-                        if ui.small_button("✖").clicked() {
-                            close = true;
-                        }
-                    });
-                    ui.label(
-                        RichText::new("↑↓ — ось, ←→ — плоскость, Enter — выбрать, Esc — закрыть")
-                            .small()
-                            .color(gray(110)),
-                    );
-                    ui.separator();
-                    egui::Grid::new("plane_menu_grid").spacing([10.0, 4.0]).show(ui, |ui| {
-                        for (k, a) in axes.iter().enumerate() {
-                            use crate::view2d::subscript;
-                            let cur = k == i;
-                            let t = format!("x{}{}", subscript(self.plane_index(a.0)), subscript(self.plane_index(a.1)));
-                            ui.label(if cur { RichText::new(t).strong() } else { RichText::new(t) });
-                            for (sd, p) in [(0usize, a.0), (1, a.1)] {
-                                let on = cur && sd == side;
-                                let txt = if self.cur_plane() == p { format!("{} •", self.plane_name(p)) } else { self.plane_name(p) };
-                                if ui.selectable_label(on, txt).clicked() {
-                                    pick = Some((*a, sd));
-                                }
+        egui::Area::new(egui::Id::unique("plane_menu")).fixed_pos(anchor).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Замена плоскостей проекций");
+                    if ui.small_button("✖").clicked() {
+                        close = true;
+                    }
+                });
+                ui.label(RichText::new("↑↓ — ось, ←→ — плоскость, Enter — выбрать, Esc — закрыть").small().color(gray(110)));
+                ui.separator();
+                egui::Grid::new("plane_menu_grid").spacing([10.0, 4.0]).show(ui, |ui| {
+                    for (k, a) in axes.iter().enumerate() {
+                        use crate::view2d::subscript;
+                        let cur = k == i;
+                        let t = format!("x{}{}", subscript(self.plane_index(a.0)), subscript(self.plane_index(a.1)));
+                        ui.label(if cur { RichText::new(t).strong() } else { RichText::new(t) });
+                        for (sd, p) in [(0usize, a.0), (1, a.1)] {
+                            let on = cur && sd == side;
+                            let txt = if self.cur_plane() == p { format!("{} •", self.plane_name(p)) } else { self.plane_name(p) };
+                            if ui.selectable_label(on, txt).clicked() {
+                                pick = Some((*a, sd));
                             }
-                            ui.end_row();
                         }
-                    });
+                        ui.end_row();
+                    }
                 });
             });
+        });
         if let Some((a, sd)) = pick {
             self.apply_plane_menu(a, sd);
         } else if close {
@@ -732,13 +710,7 @@ impl DgApp {
     }
     pub(super) fn axis_label(&self, a: PlaneRef, b: PlaneRef) -> String {
         use crate::view2d::subscript;
-        format!(
-            "x{}{} ({} / {})",
-            subscript(self.plane_index(a)),
-            subscript(self.plane_index(b)),
-            self.plane_name(a),
-            self.plane_name(b)
-        )
+        format!("x{}{} ({} / {})", subscript(self.plane_index(a)), subscript(self.plane_index(b)), self.plane_name(a), self.plane_name(b))
     }
     pub(super) fn plane_frame(&self, p: PlaneRef, geo: &HashMap<Id, Geo>) -> Option<Frame> {
         match p {
@@ -837,10 +809,7 @@ impl DgApp {
         if field != self.form.aux_field
             && let (Some(a), Some(b)) = (self.form.aux_field, field)
         {
-            self.form.message = Some((
-                false,
-                format!("Обе точки новой оси должны быть в одном поле ({}, а не {})", a.name(), b.name()),
-            ));
+            self.form.message = Some((false, format!("Обе точки новой оси должны быть в одном поле ({}, а не {})", a.name(), b.name())));
             return;
         }
         if (w.0 - w0.0).hypot(w.1 - w0.1) < 1e-6 {
@@ -859,10 +828,7 @@ impl DgApp {
         let def = Def::AuxProj { base, parent, p: [p.0, p.1], q: [q.0, q.1], side, align: None };
         let id = self.scene.add(self.form.name.clone(), def);
         let n = o_name(&self.scene, id);
-        self.form.message = Some((
-            true,
-            format!("Создана плоскость {n} ⊥ {bname}. Следующая будет строиться от {n} (база — в диалоге)."),
-        ));
+        self.form.message = Some((true, format!("Создана плоскость {n} ⊥ {bname}. Следующая будет строиться от {n} (база — в диалоге).")));
         self.form.name = self.scene.suggest_name(Kind::Aux);
         self.form.reset_input();
         // дальнейший перенос — от только что построенной плоскости

@@ -282,10 +282,7 @@ impl DgApp {
                     None => (None, None),
                 };
                 let tip_u = format!("Отменить (Ctrl+Z){}", ul.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
-                let tip_r = format!(
-                    "Повторить (Ctrl+Y, Ctrl+Shift+Z){}",
-                    rl.as_ref().map(|l| format!("\n{l}")).unwrap_or_default()
-                );
+                let tip_r = format!("Повторить (Ctrl+Y, Ctrl+Shift+Z){}", rl.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
                 if ui.add_enabled_ui(ul.is_some(), |ui| icons::button(ui, Icon::Undo, false, &tip_u)).inner.clicked() {
                     self.undo();
                 }
@@ -421,10 +418,7 @@ impl DgApp {
                 }
                 let r = ui.selectable_label(sel, txt);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icons::eye(ui, o.visible)
-                        .on_hover_text(if o.visible { "Скрыть" } else { "Показать" })
-                        .clicked()
-                    {
+                    if icons::eye(ui, o.visible).on_hover_text(if o.visible { "Скрыть" } else { "Показать" }).clicked() {
                         o.visible = !o.visible;
                     }
                     if !o.comments.is_empty() {
@@ -432,10 +426,21 @@ impl DgApp {
                         let list: Vec<String> = o
                             .comments
                             .iter()
-                            .map(|c| format!("{}{}: {}", if c.author.is_empty() { "без имени" } else { &c.author }, if c.ai { " (ИИ)" } else { "" }, c.text))
+                            .map(|c| {
+                                format!(
+                                    "{}{}: {}",
+                                    if c.author.is_empty() { "без имени" } else { &c.author },
+                                    if c.ai { " (ИИ)" } else { "" },
+                                    c.text
+                                )
+                            })
                             .collect();
-                        ui.label(RichText::new(format!("✉ {}", o.comments.len())).small().color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))))
-                            .on_hover_text(format!("Комментарии к шагу ({ai} от ИИ):\n{}", list.join("\n")));
+                        ui.label(
+                            RichText::new(format!("✉ {}", o.comments.len()))
+                                .small()
+                                .color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))),
+                        )
+                        .on_hover_text(format!("Комментарии к шагу ({ai} от ИИ):\n{}", list.join("\n")));
                     }
                 });
                 r
@@ -484,12 +489,9 @@ impl DgApp {
 
         ui.add_space(8.0);
         ui.separator();
-        egui::CollapsingHeader::new(RichText::new(format!(
-            "{} ({})",
-            crate::i18n::tr("Ограничения"),
-            self.scene.constraints.len()
-        ))
-        .strong())
+        egui::CollapsingHeader::new(
+            RichText::new(format!("{} ({})", crate::i18n::tr("Ограничения"), self.scene.constraints.len())).strong(),
+        )
         .default_open(true)
         .show(ui, |ui| self.constraint_list(ui, geo));
 
@@ -531,21 +533,17 @@ impl DgApp {
     pub(super) fn measure_list(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
         // измерения удалённых объектов исчезают
         let scene = &self.scene;
-        self.measures
-            .retain(|m| scene.get(m.a).is_some() && m.b.is_none_or(|b| scene.get(b).is_some()));
+        self.measures.retain(|m| scene.get(m.a).is_some() && m.b.is_none_or(|b| scene.get(b).is_some()));
         if self.measures.is_empty() {
             ui.label(
-                RichText::new(crate::i18n::tr("Натуральные величины: инструменты справа на панели. На эпюре не показываются."))
-                    .weak(),
+                RichText::new(crate::i18n::tr("Натуральные величины: инструменты справа на панели. На эпюре не показываются.")).weak(),
             );
             return;
         }
         let bx = work_box(geo);
         let mut delete = None;
         for (i, m) in self.measures.iter().enumerate() {
-            let text = measure::eval(m, &self.scene, geo, &bx)
-                .map(|r| r.text)
-                .unwrap_or_else(|| "— не определено".into());
+            let text = measure::eval(m, &self.scene, geo, &bx).map(|r| r.text).unwrap_or_else(|| "— не определено".into());
             ui.horizontal(|ui| {
                 icons::small(
                     ui,
@@ -584,15 +582,7 @@ impl DgApp {
             .scene
             .constraints
             .iter()
-            .map(|c| {
-                (
-                    c.id,
-                    constraints::describe(c, &self.scene),
-                    constraints::error(c, geo),
-                    c.kind.clone(),
-                    c.enabled,
-                )
-            })
+            .map(|c| (c.id, constraints::describe(c, &self.scene), constraints::error(c, geo), c.kind.clone(), c.enabled))
             .collect();
         for (id, desc, err, kind, enabled) in rows {
             let ok = err.is_some_and(|e| e <= constraints::SATISFIED);
@@ -612,12 +602,11 @@ impl DgApp {
                             .color(red())
                             .background_color(themed(Color32::from_rgb(255, 225, 225), Color32::from_rgb(90, 35, 35)));
                     }
-                    ui.selectable_label(self.selected_c == Some(id), txt)
-                        .on_hover_text(match err {
-                            Some(_) if ok => "выполнено".to_string(),
-                            Some(e) => format!("не выполнено, невязка {}", fmt(e)),
-                            None => "геометрия не определена".into(),
-                        })
+                    ui.selectable_label(self.selected_c == Some(id), txt).on_hover_text(match err {
+                        Some(_) if ok => "выполнено".to_string(),
+                        Some(e) => format!("не выполнено, невязка {}", fmt(e)),
+                        None => "геометрия не определена".into(),
+                    })
                 })
                 .inner;
             if r.clicked() {
@@ -680,8 +669,7 @@ impl DgApp {
             return "Введите значение размера и нажмите Enter (Esc — оставить как есть).".into();
         }
         if matches!(self.form.tool, Tool::Parallel | Tool::Perp) && !self.form.slots.is_empty() {
-            let kinds: Vec<Kind> =
-                self.form.slots.iter().filter_map(|id| self.scene.get(*id).map(|o| o.def.kind())).collect();
+            let kinds: Vec<Kind> = self.form.slots.iter().filter_map(|id| self.scene.get(*id).map(|o| o.def.kind())).collect();
             let pts = kinds.iter().filter(|k| **k == Kind::Point).count();
             let lines = kinds.len() - pts;
             let pr = self.form.cproj.map(|p| format!(" в поле {}", p.name())).unwrap_or_default();
@@ -701,14 +689,10 @@ impl DgApp {
             let ax = self.axis_label(a, b);
             let (src, dst) = self.point_planes(a, b);
             return match self.form.pending_aux {
-                None => format!(
-                    "Точка по оси {ax}: щёлкните положение проекции на исходной плоскости {}.",
-                    self.plane_name(src)
-                ),
-                Some(_) => format!(
-                    "Теперь — положение на плоскости {}: щелчок переносится на линию связи (Esc — отмена).",
-                    self.plane_name(dst)
-                ),
+                None => format!("Точка по оси {ax}: щёлкните положение проекции на исходной плоскости {}.", self.plane_name(src)),
+                Some(_) => {
+                    format!("Теперь — положение на плоскости {}: щелчок переносится на линию связи (Esc — отмена).", self.plane_name(dst))
+                }
             };
         }
         self.form.hint()

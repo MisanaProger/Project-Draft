@@ -6,22 +6,12 @@ impl DgApp {
     pub(super) fn properties(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
         // выбранное ограничение
         if let Some(cid) = self.selected_c {
-            let desc = self
-                .scene
-                .constraints
-                .iter()
-                .find(|c| c.id == cid)
-                .map(|c| constraints::describe(c, &self.scene));
+            let desc = self.scene.constraints.iter().find(|c| c.id == cid).map(|c| constraints::describe(c, &self.scene));
             let Some(desc) = desc else {
                 self.selected_c = None;
                 return;
             };
-            let err = self
-                .scene
-                .constraints
-                .iter()
-                .find(|c| c.id == cid)
-                .and_then(|c| constraints::error(c, geo));
+            let err = self.scene.constraints.iter().find(|c| c.id == cid).and_then(|c| constraints::error(c, geo));
             let mut changed = false;
             let mut delete = false;
             let c = self.scene.constraints.iter_mut().find(|c| c.id == cid).unwrap();
@@ -143,8 +133,7 @@ impl DgApp {
             ui.end_row();
             if o.def.kind() != Kind::Epure {
                 ui.label("Только на эпюре");
-                ui.checkbox(&mut o.hide3d, "")
-                    .on_hover_text("Не показывать объект в 3D — например, вспомогательные построения");
+                ui.checkbox(&mut o.hide3d, "").on_hover_text("Не показывать объект в 3D — например, вспомогательные построения");
                 ui.end_row();
             }
             ui.label("Задание");
@@ -194,7 +183,7 @@ impl DgApp {
                     ui.end_row();
                 }
                 Def::SurfInter { method, meds, step, .. } => {
-                    use crate::mediators::{describe_monge, describe_step, method_title, METHODS};
+                    use crate::mediators::{METHODS, describe_monge, describe_step, method_title};
                     use crate::scene::InterMethod;
                     ui.label(crate::i18n::tr("Построение"));
                     let r = egui::ComboBox::from_id_salt("inter_method")
@@ -225,13 +214,20 @@ impl DgApp {
                             let cur = if *step > n { 0 } else { *step };
                             ui.label("Шаг");
                             ui.horizontal(|ui| {
-                                if ui.add_enabled(cur != 1 && n > 0, egui::Button::new("◀")).on_hover_text("Предыдущий шаг").clicked() {
+                                if ui.add_enabled(cur != 1 && n > 0, egui::Button::new("◀")).on_hover_text("Предыдущий шаг").clicked()
+                                {
                                     *step = (if cur == 0 { n } else { cur }).saturating_sub(1).max(1);
                                     changed = true;
                                 }
                                 ui.label(if cur == 0 { format!("все ({n})") } else { format!("{cur} из {n}") });
                                 if ui.add_enabled(n > 0, egui::Button::new("▶")).on_hover_text("Следующий шаг").clicked() {
-                                    *step = if cur == 0 { 1 } else if cur >= n { 0 } else { cur + 1 };
+                                    *step = if cur == 0 {
+                                        1
+                                    } else if cur >= n {
+                                        0
+                                    } else {
+                                        cur + 1
+                                    };
                                     changed = true;
                                 }
                                 if ui.add_enabled(cur != 0, egui::Button::new("Все")).clicked() {
@@ -329,11 +325,7 @@ impl DgApp {
                     ui.label(crate::i18n::tr("Угол, °"));
                     ui.vertical(|ui| {
                         ui.label(RichText::new(fmt(*angle)).strong());
-                        ui.label(
-                            RichText::new(format!("подбирается по ограничениям: {}", rot_driven.join("; ")))
-                                .small()
-                                .weak(),
-                        );
+                        ui.label(RichText::new(format!("подбирается по ограничениям: {}", rot_driven.join("; "))).small().weak());
                     });
                     ui.end_row();
                 }
@@ -349,7 +341,8 @@ impl DgApp {
                 Def::PointMove { angle, shift, .. } => {
                     let old = (*angle, *shift);
                     ui.label("Поворот, °");
-                    let mut ch = reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(angle).speed(1.0).range(-360.0..=360.0))).changed();
+                    let mut ch =
+                        reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(angle).speed(1.0).range(-360.0..=360.0))).changed();
                     ui.end_row();
                     ui.label("Сдвиг на эпюре →, ↓");
                     ui.horizontal(|ui| {
@@ -369,7 +362,8 @@ impl DgApp {
                     ui.label("Угол h₀ / f₀ с осью x, °");
                     ui.horizontal(|ui| {
                         for v in [ah, af] {
-                            changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(1.0).range(-180.0..=180.0))).changed();
+                            changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(1.0).range(-180.0..=180.0)))
+                                .changed();
                         }
                     });
                     ui.end_row();
@@ -377,14 +371,17 @@ impl DgApp {
                 Def::PlaneLine { kind, .. } => {
                     ui.label("Линия");
                     let old = *kind;
-                    underline(&egui::ComboBox::from_id_salt("prop_plane_line")
-                        .width(220.0)
-                        .selected_text(kind.title())
-                        .show_ui(ui, |ui| {
-                            for m in PlaneLineKind::ALL {
-                                ui.selectable_value(kind, m, m.title());
-                            }
-                        }).response);
+                    underline(
+                        &egui::ComboBox::from_id_salt("prop_plane_line")
+                            .width(220.0)
+                            .selected_text(kind.title())
+                            .show_ui(ui, |ui| {
+                                for m in PlaneLineKind::ALL {
+                                    ui.selectable_value(kind, m, m.title());
+                                }
+                            })
+                            .response,
+                    );
                     changed |= *kind != old;
                     ui.end_row();
                 }
@@ -402,7 +399,8 @@ impl DgApp {
                     ui.label("Полуоси x / y / z");
                     ui.horizontal(|ui| {
                         for v in [rx, ry, rz] {
-                            changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(0.5).range(0.1..=1000.0))).changed();
+                            changed |=
+                                reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(v).speed(0.5).range(0.1..=1000.0))).changed();
                         }
                     });
                     ui.end_row();
@@ -415,8 +413,10 @@ impl DgApp {
                 Def::Torus { big, small, .. } => {
                     ui.label("R / r");
                     ui.horizontal(|ui| {
-                        changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(big).speed(0.5).range(0.1..=1000.0))).changed();
-                        changed |= reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(small).speed(0.25).range(0.1..=1000.0))).changed();
+                        changed |=
+                            reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(big).speed(0.5).range(0.1..=1000.0))).changed();
+                        changed |=
+                            reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(small).speed(0.25).range(0.1..=1000.0))).changed();
                     });
                     ui.end_row();
                 }
@@ -425,7 +425,8 @@ impl DgApp {
                         ui.label(crate::i18n::tr("Ось"));
                         ui.horizontal(|ui| {
                             ui.label(format!("{} проекции {lname}", if *perp { "⊥" } else { "∥" }));
-                            if ui.small_button("Снять").on_hover_text("Оставить ось в текущем положении").clicked() {
+                            if ui.small_button("Снять").on_hover_text("Оставить ось в текущем положении").clicked()
+                            {
                                 *align = None;
                                 *p = *fp;
                                 *q = *fq;
@@ -466,12 +467,9 @@ impl DgApp {
                 Def::CurveEq { x, y, z, t0, t1, .. } => {
                     for (c, f) in [("x(t) =", x), ("y(t) =", y), ("z(t) =", z)] {
                         ui.label(c);
-                        changed |= reg(
-                            &mut self.form.fields,
-                            false,
-                            ui.add(egui::TextEdit::singleline(f).desired_width(170.0).code_editor()),
-                        )
-                        .changed();
+                        changed |=
+                            reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(f).desired_width(170.0).code_editor()))
+                                .changed();
                         ui.end_row();
                     }
                     ui.label(crate::i18n::tr("t от … до"));
@@ -522,19 +520,11 @@ impl DgApp {
                     ui.label(fmt(d.len()));
                     ui.end_row();
                     ui.label("Проекции");
-                    ui.label(format!(
-                        "|π₁| = {}, |π₂| = {}",
-                        fmt(d.x.hypot(d.y)),
-                        fmt(d.x.hypot(d.z))
-                    ));
+                    ui.label(format!("|π₁| = {}, |π₂| = {}", fmt(d.x.hypot(d.y)), fmt(d.x.hypot(d.z))));
                     ui.end_row();
                     ui.label("Наклон к π₁, π₂");
                     let dn = d.normalized();
-                    ui.label(format!(
-                        "{}°, {}°",
-                        fmt(dn.z.abs().asin().to_degrees()),
-                        fmt(dn.y.abs().asin().to_degrees())
-                    ));
+                    ui.label(format!("{}°, {}°", fmt(dn.z.abs().asin().to_degrees()), fmt(dn.y.abs().asin().to_degrees())));
                     ui.end_row();
                 }
                 Some(Geo::Plane(pl, _)) => {
@@ -568,11 +558,7 @@ impl DgApp {
                 Some(Geo::Line(l)) => {
                     let dn = l.d.normalized();
                     ui.label("Наклон к π₁, π₂");
-                    ui.label(format!(
-                        "{}°, {}°",
-                        fmt(dn.z.abs().asin().to_degrees()),
-                        fmt(dn.y.abs().asin().to_degrees())
-                    ));
+                    ui.label(format!("{}°, {}°", fmt(dn.z.abs().asin().to_degrees()), fmt(dn.y.abs().asin().to_degrees())));
                     ui.end_row();
                 }
                 Some(Geo::Invalid(e)) => {
@@ -598,7 +584,8 @@ impl DgApp {
         if let Some((x, ah, af)) = to_traces {
             let name = self.scene.suggest_name(Kind::Plane);
             self.scene.add(name.clone(), Def::PlaneTraces { x, ah, af });
-            self.form.message = Some((true, format!("Плоскость {name} задана следами: X = {}, h₀ — {}°, f₀ — {}°", fmt(x), fmt(ah), fmt(af))));
+            self.form.message =
+                Some((true, format!("Плоскость {name} задана следами: X = {}, h₀ — {}°, f₀ — {}°", fmt(x), fmt(ah), fmt(af))));
             self.dirty = true;
         }
         if let Some(onto) = true_shape {

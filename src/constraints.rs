@@ -52,18 +52,14 @@ impl CKind {
             | CKind::Equal { a, b }
             | CKind::Distance { a, b, .. }
             | CKind::Angle { a, b, .. } => vec![a, b],
-            CKind::Horizontal { a, b } | CKind::Vertical { a, b } => {
-                std::iter::once(a).chain(b).collect()
-            }
+            CKind::Horizontal { a, b } | CKind::Vertical { a, b } => std::iter::once(a).chain(b).collect(),
             CKind::Length { seg, .. } => vec![seg],
             CKind::DirPts { line, p, q, .. } => vec![line, p, q],
         }
     }
     pub fn value_mut(&mut self) -> Option<&mut f64> {
         match self {
-            CKind::Distance { value, .. }
-            | CKind::Length { value, .. }
-            | CKind::Angle { value, .. } => Some(value),
+            CKind::Distance { value, .. } | CKind::Length { value, .. } | CKind::Angle { value, .. } => Some(value),
             _ => None,
         }
     }
@@ -235,12 +231,7 @@ pub const SATISFIED: f64 = 1e-3;
 /// Наибольшая невязка включённых ограничений сцены (без пересчёта решателем).
 pub fn max_error(scene: &Scene) -> f64 {
     let geo = scene.evaluate();
-    scene
-        .constraints
-        .iter()
-        .filter(|c| c.enabled)
-        .filter_map(|c| error(c, &geo))
-        .fold(0.0, f64::max)
+    scene.constraints.iter().filter(|c| c.enabled).filter_map(|c| error(c, &geo)).fold(0.0, f64::max)
 }
 
 /// Совместна ли система ограничений: решаем копию сцены.
@@ -321,11 +312,7 @@ pub fn duplicate(scene: &Scene, kind: &CKind, proj: Proj) -> Option<Id> {
         (std::mem::discriminant(k), r)
     };
     let kk = key(kind);
-    scene
-        .constraints
-        .iter()
-        .find(|c| key(&c.kind) == kk && (c.proj == proj || matches!(kind, CKind::Fix { .. })))
-        .map(|c| c.id)
+    scene.constraints.iter().find(|c| key(&c.kind) == kk && (c.proj == proj || matches!(kind, CKind::Fix { .. }))).map(|c| c.id)
 }
 
 /// Текстовое описание ограничения с обозначениями проекций (A₂B₂ ∥ C₂D₂).
@@ -390,10 +377,9 @@ pub fn validate(kind: &CKind, scene: &Scene) -> Result<(), String> {
     let lin = |id: Id| k(id) == Some(Kind::Linear);
     let seg = |id: Id| matches!(scene.get(id).map(|o| &o.def), Some(Def::Segment { .. }));
     let (ok, msg) = match *kind {
-        CKind::Fix { p } => (
-            matches!(scene.get(p).map(|o| &o.def), Some(Def::Point { .. })),
-            "Закрепить можно только точку, заданную координатами",
-        ),
+        CKind::Fix { p } => {
+            (matches!(scene.get(p).map(|o| &o.def), Some(Def::Point { .. })), "Закрепить можно только точку, заданную координатами")
+        }
         CKind::Coincident { a, b } => (pt(a) && (pt(b) || lin(b)), "Нужны точка и точка/прямая"),
         CKind::Parallel { a, b } | CKind::Perp { a, b } | CKind::Angle { a, b, .. } => {
             (lin(a) && lin(b), "Нужны две прямые или два отрезка")
@@ -403,10 +389,7 @@ pub fn validate(kind: &CKind, scene: &Scene) -> Result<(), String> {
             None => (lin(a), "Нужны прямая или две точки"),
         },
         CKind::Equal { a, b } => (seg(a) && seg(b), "Нужны два отрезка"),
-        CKind::Distance { a, b, .. } => (
-            (pt(a) && (pt(b) || lin(b))) || (lin(a) && pt(b)),
-            "Размер: точка–точка или точка–прямая",
-        ),
+        CKind::Distance { a, b, .. } => ((pt(a) && (pt(b) || lin(b))) || (lin(a) && pt(b)), "Размер: точка–точка или точка–прямая"),
         CKind::Length { seg: s, .. } => (seg(s), "Длина задаётся для отрезка"),
         CKind::DirPts { line, p, q, .. } => (lin(line) && pt(p) && pt(q) && p != q, "Нужны прямая и две разные точки"),
     };
@@ -430,12 +413,7 @@ pub fn solve(scene: &mut Scene, drags: &[(Id, [bool; 3])]) -> f64 {
 
 /// Решение с притяжением координат `drags` к текущим значениям с весом `w`.
 fn solve_weighted(scene: &mut Scene, drags: &[(Id, [bool; 3])], w: f64) -> f64 {
-    let active: Vec<Constraint> = scene
-        .constraints
-        .iter()
-        .filter(|c| c.enabled && !matches!(c.kind, CKind::Fix { .. }))
-        .cloned()
-        .collect();
+    let active: Vec<Constraint> = scene.constraints.iter().filter(|c| c.enabled && !matches!(c.kind, CKind::Fix { .. })).cloned().collect();
     if active.is_empty() {
         return 0.0;
     }
@@ -475,8 +453,10 @@ fn solve_weighted(scene: &mut Scene, drags: &[(Id, [bool; 3])], w: f64) -> f64 {
                     .objects
                     .iter()
                     .enumerate()
-                    .filter(|(_, x)| matches!(x.def, Def::PointRot { c: c2, plane: p2, angle: a2, .. }
-                        if c2 == c && p2 == plane && (a2 - angle).abs() < 1e-12))
+                    .filter(|(_, x)| {
+                        matches!(x.def, Def::PointRot { c: c2, plane: p2, angle: a2, .. }
+                        if c2 == c && p2 == plane && (a2 - angle).abs() < 1e-12)
+                    })
                     .map(|(i, _)| i)
                     .collect();
                 rot_groups.push((c, plane, angle, members));
@@ -505,10 +485,7 @@ fn solve_weighted(scene: &mut Scene, drags: &[(Id, [bool; 3])], w: f64) -> f64 {
     }
     if vars.is_empty() {
         let geo = scene.evaluate();
-        return active
-            .iter()
-            .filter_map(|k| error(k, &geo))
-            .fold(0.0, f64::max);
+        return active.iter().filter_map(|k| error(k, &geo)).fold(0.0, f64::max);
     }
     if !pulls.is_empty() {
         // 1) ограничения + притяжение к положению курсора / удерживаемым точкам

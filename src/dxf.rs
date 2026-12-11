@@ -237,9 +237,19 @@ mod tests {
                 // полупрозрачная подсветка не экспортируется
                 Shape::circle_filled(Pos2::new(0.0, 0.0), 7.0, Color32::from_rgba_unmultiplied(255, 170, 0, 100)),
                 Shape::line(vec![Pos2::new(0.0, 0.0), Pos2::new(2.0, 0.0), Pos2::new(2.0, 2.0)], Stroke::new(1.0, Color32::BLACK)),
-                crate::gost::tagged(crate::gost::Ln::Hidden, vec![Pos2::new(0.0, 0.0), Pos2::new(4.0, 0.0)], Stroke::new(1.0, Color32::BLACK)),
+                crate::gost::tagged(
+                    crate::gost::Ln::Hidden,
+                    vec![Pos2::new(0.0, 0.0), Pos2::new(4.0, 0.0)],
+                    Stroke::new(1.0, Color32::BLACK),
+                ),
             ],
-            texts: vec![crate::gost::CapText { pos: Pos2::new(102.0, 96.0), h: 9.0, text: "A′ π₁".into(), color: Color32::BLACK, angle: 0.0 }],
+            texts: vec![crate::gost::CapText {
+                pos: Pos2::new(102.0, 96.0),
+                h: 9.0,
+                text: "A′ π₁".into(),
+                color: Color32::BLACK,
+                angle: 0.0,
+            }],
         };
         let d = to_dxf(&cap);
         assert_eq!(d.matches("\nLINE\n").count(), 2);

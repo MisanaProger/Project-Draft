@@ -118,11 +118,7 @@ pub(super) fn paste(scene: &mut Scene, text: &str) -> Result<Vec<Id>, String> {
         return Err("в буфере обмена нет объектов Project Draft".into());
     }
     // сдвиг свободных точек, чтобы копия не легла на оригинал
-    let free: Vec<V3> = clip
-        .objects
-        .iter()
-        .filter_map(|o| if let Def::Point { p } = o.def { Some(p) } else { None })
-        .collect();
+    let free: Vec<V3> = clip.objects.iter().filter_map(|o| if let Def::Point { p } = o.def { Some(p) } else { None }).collect();
     let taken = |d: f64| {
         free.iter().any(|p| {
             scene.objects.iter().any(|o| {
@@ -139,17 +135,13 @@ pub(super) fn paste(scene: &mut Scene, text: &str) -> Result<Vec<Id>, String> {
         if let Def::Point { p } = &mut def {
             p.x += shift;
         }
-        if def.kind() == Kind::Aux {
-            if let Some(e) = scene.objects.iter().find(|e| e.def == def) {
-                map.insert(o.id, e.id);
-                continue;
-            }
+        if def.kind() == Kind::Aux
+            && let Some(e) = scene.objects.iter().find(|e| e.def == def)
+        {
+            map.insert(o.id, e.id);
+            continue;
         }
-        let name = if scene.objects.iter().any(|e| e.name == o.name) {
-            scene.suggest_name(def.kind())
-        } else {
-            o.name.clone()
-        };
+        let name = if scene.objects.iter().any(|e| e.name == o.name) { scene.suggest_name(def.kind()) } else { o.name.clone() };
         let id = scene.add(name, def);
         if let Some(n) = scene.objects.iter_mut().find(|n| n.id == id) {
             n.color = o.color;

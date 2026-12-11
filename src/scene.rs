@@ -349,11 +349,7 @@ pub fn align_axis(pl: Plane3, onto: Proj, h: f64, flip: bool) -> Result<(Line3, 
     // поворот вокруг k = u/|u| переводит n в e на угол θ ∈ (0, π), в −e — на θ − π
     let th = u.len().atan2(c);
     let small = if th <= std::f64::consts::FRAC_PI_2 { th } else { th - std::f64::consts::PI };
-    let ang = if flip {
-        if small > 0.0 { small - std::f64::consts::PI } else { small + std::f64::consts::PI }
-    } else {
-        small
-    };
+    let ang = if flip { if small > 0.0 { small - std::f64::consts::PI } else { small + std::f64::consts::PI } } else { small };
     Ok((Line3 { p: p0, d: u.normalized() }, ang))
 }
 
@@ -574,11 +570,7 @@ impl Def {
                 RotPlane::Aux(a) => vec![p, c, a],
                 RotPlane::Main(_) => vec![p, c],
             },
-            Def::PointLL { a, b }
-            | Def::Segment { a, b }
-            | Def::Line { a, b }
-            | Def::LinePP { a, b }
-            | Def::PlaneLL { a, b } => vec![a, b],
+            Def::PointLL { a, b } | Def::Segment { a, b } | Def::Line { a, b } | Def::LinePP { a, b } | Def::PlaneLL { a, b } => vec![a, b],
             Def::PointLP { line, plane } => vec![line, plane],
             Def::SectionTrue { sect, .. } => vec![sect],
             Def::Pyramid { ref base, apex } => base.iter().copied().chain([apex]).collect(),
@@ -727,10 +719,7 @@ impl Frame {
     }
     /// Точка эпюра по координатам поля.
     pub fn epure(&self, st: (f64, f64)) -> (f64, f64) {
-        (
-            self.o2.0 + self.du.0 * st.0 + self.dv.0 * st.1,
-            self.o2.1 + self.du.1 * st.0 + self.dv.1 * st.1,
-        )
+        (self.o2.0 + self.du.0 * st.0 + self.dv.0 * st.1, self.o2.1 + self.du.1 * st.0 + self.dv.1 * st.1)
     }
     /// Проекция точки на эпюре.
     pub fn epure_of(&self, a: V3) -> (f64, f64) {
@@ -859,12 +848,9 @@ impl Geo {
             Geo::Segment(a, b) => Some((vec![*a, *b], false)),
             Geo::Curve(p, c) => Some((p.clone(), *c)),
             // самая длинная часть
-            Geo::Curves(v) => v
-                .iter()
-                .max_by(|a, b| {
-                    crate::sections::poly_len(&a.0, a.1).total_cmp(&crate::sections::poly_len(&b.0, b.1))
-                })
-                .cloned(),
+            Geo::Curves(v) => {
+                v.iter().max_by(|a, b| crate::sections::poly_len(&a.0, a.1).total_cmp(&crate::sections::poly_len(&b.0, b.1))).cloned()
+            }
             _ => None,
         }
     }
@@ -912,16 +898,8 @@ fn yes() -> bool {
     true
 }
 
-const PALETTE: [[u8; 3]; 8] = [
-    [220, 50, 47],
-    [38, 139, 210],
-    [133, 153, 0],
-    [211, 54, 130],
-    [203, 75, 22],
-    [42, 161, 152],
-    [108, 113, 196],
-    [181, 137, 0],
-];
+const PALETTE: [[u8; 3]; 8] =
+    [[220, 50, 47], [38, 139, 210], [133, 153, 0], [211, 54, 130], [203, 75, 22], [42, 161, 152], [108, 113, 196], [181, 137, 0]];
 
 const PLANE_NAMES: [&str; 12] = ["α", "β", "γ", "δ", "ε", "ζ", "θ", "λ", "μ", "σ", "τ", "ω"];
 
@@ -1002,33 +980,17 @@ impl Scene {
         let names: std::collections::HashSet<&str> = self.objects.iter().map(|o| o.name.as_str()).collect();
         let taken = |n: &str| names.contains(n);
         let candidates: Vec<String> = match k {
-            Kind::Point => ('A'..='Z')
-                .filter(|c| *c != 'O')
-                .map(|c| c.to_string())
-                .collect(),
-            Kind::Linear => ('a'..='z')
-                .filter(|c| !matches!(c, 'x' | 'y' | 'z' | 'o'))
-                .map(|c| c.to_string())
-                .collect(),
+            Kind::Point => ('A'..='Z').filter(|c| *c != 'O').map(|c| c.to_string()).collect(),
+            Kind::Linear => ('a'..='z').filter(|c| !matches!(c, 'x' | 'y' | 'z' | 'o')).map(|c| c.to_string()).collect(),
             Kind::Plane => PLANE_NAMES.iter().map(|s| s.to_string()).collect(),
-            Kind::Curve => ["k", "l", "n", "q", "r", "s", "t", "u", "v", "w"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            Kind::Curve => ["k", "l", "n", "q", "r", "s", "t", "u", "v", "w"].iter().map(|s| s.to_string()).collect(),
             Kind::Aux => ["π₄", "π₅", "π₆", "π₇", "π₈"].iter().map(|s| s.to_string()).collect(),
             Kind::Epure => (1..=9).map(|i| format!("c{}", crate::view2d::subscript(i))).collect(),
-            Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"].iter().map(|s| s.to_string()).collect(),
         };
         for round in 0.. {
             for c in &candidates {
-                let n = if round == 0 {
-                    c.clone()
-                } else {
-                    format!("{c}{round}")
-                };
+                let n = if round == 0 { c.clone() } else { format!("{c}{round}") };
                 if !taken(&n) {
                     return n;
                 }
@@ -1040,22 +1002,9 @@ impl Scene {
     pub fn add(&mut self, name: String, def: Def) -> Id {
         let id = self.next_id;
         self.next_id += 1;
-        let name = if name.trim().is_empty() {
-            self.suggest_name(def.kind())
-        } else {
-            name.trim().to_string()
-        };
+        let name = if name.trim().is_empty() { self.suggest_name(def.kind()) } else { name.trim().to_string() };
         let color = PALETTE[(id as usize) % PALETTE.len()];
-        self.objects.push(Object {
-            id,
-            name,
-            def,
-            color,
-            visible: true,
-            hide3d: false,
-            note: String::new(),
-            comments: Vec::new(),
-        });
+        self.objects.push(Object { id, name, def, color, visible: true, hide3d: false, note: String::new(), comments: Vec::new() });
         id
     }
 
@@ -1073,30 +1022,19 @@ impl Scene {
     pub fn remove_cascade(&mut self, id: Id) {
         let dead = self.dependents(id);
         self.objects.retain(|o| !dead.contains(&o.id));
-        self.constraints
-            .retain(|c| !c.kind.refs().iter().any(|r| dead.contains(r)));
+        self.constraints.retain(|c| !c.kind.refs().iter().any(|r| dead.contains(r)));
     }
 
     pub fn add_constraint(&mut self, kind: CKind, proj: Proj) -> Id {
         let id = self.next_id;
         self.next_id += 1;
-        self.constraints.push(Constraint {
-            id,
-            kind,
-            proj,
-            enabled: true,
-        });
+        self.constraints.push(Constraint { id, kind, proj, enabled: true });
         id
     }
 
     /// Номер дополнительной плоскости проекций (π₄ → 4, π₅ → 5…).
     pub fn aux_index(&self, id: Id) -> u8 {
-        let k = self
-            .objects
-            .iter()
-            .take_while(|o| o.id != id)
-            .filter(|o| o.def.kind() == Kind::Aux)
-            .count();
+        let k = self.objects.iter().take_while(|o| o.id != id).filter(|o| o.def.kind() == Kind::Aux).count();
         4 + k.min(4) as u8
     }
 
@@ -1122,11 +1060,7 @@ impl Scene {
     }
 
     pub fn describe(&self, def: &Def) -> String {
-        let n = |id: Id| {
-            self.get(id)
-                .map(|o| o.name.clone())
-                .unwrap_or_else(|| "?".into())
-        };
+        let n = |id: Id| self.get(id).map(|o| o.name.clone()).unwrap_or_else(|| "?".into());
         match *def {
             Def::Point { p } => format!("({}; {}; {})", fmt(p.x), fmt(p.y), fmt(p.z)),
             Def::PointLL { a, b } => format!("{} ∩ {}", n(a), n(b)),
@@ -1141,11 +1075,15 @@ impl Scene {
             Def::Dim { a, b, ref text, .. } | Def::Note { at: a, leader: Some(b), ref text } => {
                 let e = |p: EpPt| match p {
                     EpPt::Fixed(w) => format!("({}; {})", fmt(w[0]), fmt(w[1])),
-                    EpPt::On(id, RotPlane::Main(pr)) => format!("{}{}", n(id), match pr {
-                        Proj::H => "′",
-                        Proj::V => "″",
-                        Proj::W => "‴",
-                    }),
+                    EpPt::On(id, RotPlane::Main(pr)) => format!(
+                        "{}{}",
+                        n(id),
+                        match pr {
+                            Proj::H => "′",
+                            Proj::V => "″",
+                            Proj::W => "‴",
+                        }
+                    ),
                     EpPt::On(id, RotPlane::Aux(a)) => format!("{} на {}", n(id), n(a)),
                 };
                 if matches!(def, Def::Dim { .. }) {
@@ -1158,11 +1096,15 @@ impl Scene {
             Def::EpLine { a, b, dashed, ext } => {
                 let e = |p: EpPt| match p {
                     EpPt::Fixed(w) => format!("({}; {})", fmt(w[0]), fmt(w[1])),
-                    EpPt::On(id, RotPlane::Main(pr)) => format!("{}{}", n(id), match pr {
-                        Proj::H => "′",
-                        Proj::V => "″",
-                        Proj::W => "‴",
-                    }),
+                    EpPt::On(id, RotPlane::Main(pr)) => format!(
+                        "{}{}",
+                        n(id),
+                        match pr {
+                            Proj::H => "′",
+                            Proj::V => "″",
+                            Proj::W => "‴",
+                        }
+                    ),
                     EpPt::On(id, RotPlane::Aux(a)) => format!("{} на {}", n(id), n(a)),
                 };
                 format!(
@@ -1299,16 +1241,12 @@ impl Scene {
             Def::SurfLoft { ref sects } => {
                 format!("по сечениям: {}", sects.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "))
             }
-            Def::SurfSweep { sect, ref guides } => format!(
-                "кинематическая: сечение {}, направляющие {}",
-                n(sect),
-                guides.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", ")
-            ),
-            Def::Spline { ref pts, closed } => format!(
-                "кривая ({}){}",
-                pts.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "),
-                if closed { ", замкнутая" } else { "" }
-            ),
+            Def::SurfSweep { sect, ref guides } => {
+                format!("кинематическая: сечение {}, направляющие {}", n(sect), guides.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "))
+            }
+            Def::Spline { ref pts, closed } => {
+                format!("кривая ({}){}", pts.iter().map(|p| n(*p)).collect::<Vec<_>>().join(", "), if closed { ", замкнутая" } else { "" })
+            }
             Def::Bezier { ref pts } => format!(
                 "кривая Безье {}-й степени ({})",
                 pts.len().saturating_sub(1),
@@ -1331,10 +1269,9 @@ impl Scene {
             Def::Torus { c, big, small, .. } => {
                 format!("тор ({}, R = {}, r = {})", n(c), fmt(big), fmt(small))
             }
-            Def::AuxProj { base, parent, .. } => format!(
-                "доп. плоскость проекций ⊥ {}",
-                parent.map(n).unwrap_or_else(|| base.name().to_string())
-            ),
+            Def::AuxProj { base, parent, .. } => {
+                format!("доп. плоскость проекций ⊥ {}", parent.map(n).unwrap_or_else(|| base.name().to_string()))
+            }
         }
     }
 
@@ -1351,10 +1288,7 @@ impl Scene {
         // Классическое решение: через d проводим вспомогательную
         // горизонтально-проецирующую плоскость Σ, строим линию пересечения
         // m = α ∩ Σ, искомая точка K = d ∩ m.
-        let sigma = s.add(
-            "Σ".into(),
-            Def::PlaneProj { kind: ProjKind::Horizontal, line: de },
-        );
+        let sigma = s.add("Σ".into(), Def::PlaneProj { kind: ProjKind::Horizontal, line: de });
         if let Some(o) = s.get_mut(sigma) {
             o.color = [140, 140, 150];
         }
@@ -1403,10 +1337,10 @@ impl Scene {
     pub fn place_unfold(&mut self, id: Id) -> Result<(), String> {
         let g = self.evaluate();
         let sheet_box = |sh: &crate::unfold::Sheet| {
-            sh.outline.iter().flat_map(|(a, b)| [*a, *b]).fold(
-                (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
-                |(x0, y0, x1, y1), p| (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1)),
-            )
+            sh.outline
+                .iter()
+                .flat_map(|(a, b)| [*a, *b])
+                .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), p| (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1)))
         };
         let sh = match g.get(&id) {
             Some(Geo::Sheet(sh)) => sh,
@@ -1643,7 +1577,14 @@ impl Scene {
         let d1 = s.add("D₁".into(), Def::Point { p: V3::new(400.0, 32.0, 14.0) });
         let pr = s.add("Ψ".into(), Def::Prism { base: vec![d, e, f], top: d1 });
         s.add("n".into(), Def::SurfInter { a: pyr, b: pr, method: InterMethod::Edges, meds: 5, step: 0 });
-        for (id, col) in [(cone1, [70, 150, 220]), (cone2, [220, 140, 60]), (tor, [120, 180, 90]), (cone3, [70, 150, 220]), (pyr, [70, 150, 220]), (pr, [220, 140, 60])] {
+        for (id, col) in [
+            (cone1, [70, 150, 220]),
+            (cone2, [220, 140, 60]),
+            (tor, [120, 180, 90]),
+            (cone3, [70, 150, 220]),
+            (pyr, [70, 150, 220]),
+            (pr, [220, 140, 60]),
+        ] {
             if let Some(o) = s.get_mut(id) {
                 o.color = col;
             }
@@ -1796,7 +1737,9 @@ impl Scene {
         let d = s.add("р1".into(), Def::Dim { a: on(m2[&a]), b: on(m2[&b]), off: -12.0, text: String::new() });
         let nt = s.add(
             "н1".into(),
-            Def::Note { at: EpPt::Fixed([-95.0, 105.0]), text: "Натуральная величина ΔABC".into(), leader: Some(on(m2[&c])) },
+            Def::Note {
+                at: EpPt::Fixed([-95.0, 105.0]), text: "Натуральная величина ΔABC".into(), leader: Some(on(m2[&c]))
+            },
         );
         for id in [d, nt] {
             if let Some(o) = s.get_mut(id) {
@@ -1823,10 +1766,7 @@ impl Scene {
         let pts = [V3::new(80.0, 15.0, 10.0), V3::new(30.0, 45.0, 50.0), V3::new(60.0, 50.0, 25.0)];
         let (p, q) = ((84.0, 22.0), (34.0, 52.0));
         let side = Frame::main(Proj::H).auto_side(p, q, &pts);
-        let p4 = s.add(
-            "π₄".into(),
-            Def::AuxProj { base: Proj::H, parent: None, p: [p.0, p.1], q: [q.0, q.1], side, align: None },
-        );
+        let p4 = s.add("π₄".into(), Def::AuxProj { base: Proj::H, parent: None, p: [p.0, p.1], q: [q.0, q.1], side, align: None });
         // ось x₄₅ ⊥ AᴵⱽBᴵⱽ — на π₅ отрезок AB проецируется в точку
         let g = s.evaluate();
         if let Some(Geo::Aux(ag)) = g.get(&p4) {
@@ -1838,10 +1778,7 @@ impl Scene {
             let q = (p.0 - w.1 * 40.0, p.1 + w.0 * 40.0);
             let pts: Vec<V3> = g.values().filter_map(|x| x.as_point()).collect();
             let side = f.auto_side(p, q, &pts);
-            s.add(
-                "π₅".into(),
-                Def::AuxProj { base: Proj::H, parent: Some(p4), p: [p.0, p.1], q: [q.0, q.1], side, align: None },
-            );
+            s.add("π₅".into(), Def::AuxProj { base: Proj::H, parent: Some(p4), p: [p.0, p.1], q: [q.0, q.1], side, align: None });
         }
         s
     }
@@ -1857,20 +1794,14 @@ pub fn axis_vec(a: Axis) -> V3 {
 
 pub fn fmt(v: f64) -> String {
     let r = (v * 100.0).round() / 100.0;
-    if (r - r.round()).abs() < 1e-9 {
-        format!("{}", r.round() as i64)
-    } else {
-        format!("{r}")
-    }
+    if (r - r.round()).abs() < 1e-9 { format!("{}", r.round() as i64) } else { format!("{r}") }
 }
 
 fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
     use Geo::Invalid;
     let name = |id: Id| scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
     let point = |id: Id| -> Result<V3, Geo> {
-        g.get(&id)
-            .and_then(|x| x.as_point())
-            .ok_or_else(|| Invalid(format!("точка {} не определена", name(id))))
+        g.get(&id).and_then(|x| x.as_point()).ok_or_else(|| Invalid(format!("точка {} не определена", name(id))))
     };
     let line = |id: Id| -> Result<Line3, Geo> {
         g.get(&id)
@@ -1879,20 +1810,14 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
             .ok_or_else(|| Invalid(format!("прямая {} не определена", name(id))))
     };
     let path = |id: Id| -> Result<(Vec<V3>, bool), Geo> {
-        g.get(&id)
-            .and_then(|x| x.as_path())
-            .ok_or_else(|| Invalid(format!("линия {} не определена (нужен отрезок или кривая)", name(id))))
+        g.get(&id).and_then(|x| x.as_path()).ok_or_else(|| Invalid(format!("линия {} не определена (нужен отрезок или кривая)", name(id))))
     };
     let plane = |id: Id| -> Result<Plane3, Geo> {
-        g.get(&id)
-            .and_then(|x| x.as_plane())
-            .ok_or_else(|| Invalid(format!("плоскость {} не определена", name(id))))
+        g.get(&id).and_then(|x| x.as_plane()).ok_or_else(|| Invalid(format!("плоскость {} не определена", name(id))))
     };
 
     let surf = |id: Id| -> Result<Vec<crate::sections::Tri>, Geo> {
-        g.get(&id)
-            .and_then(crate::sections::solid_tris)
-            .ok_or_else(|| Invalid(format!("поверхность {} не определена", name(id))))
+        g.get(&id).and_then(crate::sections::solid_tris).ok_or_else(|| Invalid(format!("поверхность {} не определена", name(id))))
     };
 
     let r: Result<Geo, Geo> = (|| {
@@ -1925,15 +1850,10 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                     (Some(Geo::Poly(pg)), Some(d)) => {
                         let nm = |i: Id| name(i);
                         let names = match d {
-                            Def::Pyramid { base, apex } => {
-                                Some((base.iter().map(|i| nm(*i)).collect(), vec![nm(*apex); base.len()]))
-                            }
+                            Def::Pyramid { base, apex } => Some((base.iter().map(|i| nm(*i)).collect(), vec![nm(*apex); base.len()])),
                             Def::Prism { base, top } => Some((
                                 base.iter().map(|i| nm(*i)).collect(),
-                                base.iter()
-                                    .enumerate()
-                                    .map(|(k, i)| if k == 0 { nm(*top) } else { format!("{}₁", nm(*i)) })
-                                    .collect(),
+                                base.iter().enumerate().map(|(k, i)| if k == 0 { nm(*top) } else { format!("{}₁", nm(*i)) }).collect(),
                             )),
                             _ => None,
                         };
@@ -2027,10 +1947,7 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 }
             }
             Def::SectionTrue { sect, onto, flip } => {
-                let parts = g
-                    .get(&sect)
-                    .and_then(|x| x.parts())
-                    .ok_or_else(|| Invalid(format!("сечение {} не определено", name(sect))))?;
+                let parts = g.get(&sect).and_then(|x| x.parts()).ok_or_else(|| Invalid(format!("сечение {} не определено", name(sect))))?;
                 let pl = match scene.get(sect).map(|o| &o.def) {
                     Some(Def::SurfSection { plane: p, .. }) => plane(*p)?,
                     _ => return Err(Invalid(format!("{} — не сечение плоскостью", name(sect)))),
@@ -2111,26 +2028,18 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                     Err(e) => Invalid(e),
                 }
             }
-            Def::PointLL { a, b } => {
-                match intersect_lines(line(a)?, line(b)?, tol.max(1e-6)) {
-                    LineLineResult::Point(p) => Geo::Point(p),
-                    LineLineResult::Parallel => Invalid("прямые параллельны".into()),
-                    LineLineResult::Skew(d) => {
-                        Invalid(format!("прямые скрещиваются (расстояние {})", fmt(d)))
-                    }
-                }
-            }
+            Def::PointLL { a, b } => match intersect_lines(line(a)?, line(b)?, tol.max(1e-6)) {
+                LineLineResult::Point(p) => Geo::Point(p),
+                LineLineResult::Parallel => Invalid("прямые параллельны".into()),
+                LineLineResult::Skew(d) => Invalid(format!("прямые скрещиваются (расстояние {})", fmt(d))),
+            },
             Def::PointLP { line: l, plane: p } => match intersect_line_plane(line(l)?, plane(p)?) {
                 Some(x) => Geo::Point(x),
                 None => Invalid("прямая параллельна плоскости".into()),
             },
             Def::Segment { a, b } => {
                 let (a, b) = (point(a)?, point(b)?);
-                if (a - b).len() < EPS {
-                    Invalid("точки совпадают".into())
-                } else {
-                    Geo::Segment(a, b)
-                }
+                if (a - b).len() < EPS { Invalid("точки совпадают".into()) } else { Geo::Segment(a, b) }
             }
             Def::Line { a, b } => {
                 let (a, b) = (point(a)?, point(b)?);
@@ -2305,12 +2214,10 @@ fn eval_def(def: &Def, g: &HashMap<Id, Geo>, scene: &Scene, tol: f64) -> Geo {
                 let ang = if big { ang - std::f64::consts::TAU } else { ang };
                 Geo::Curve(sf::arc(pc, pa, nrm, ang, 64, false), false)
             }
-            Def::Circle3P { a, b, c } => {
-                match sf::circle_3p(point(a)?, point(b)?, point(c)?, 96) {
-                    Some(p) => Geo::Curve(p, true),
-                    None => Invalid("точки лежат на одной прямой".into()),
-                }
-            }
+            Def::Circle3P { a, b, c } => match sf::circle_3p(point(a)?, point(b)?, point(c)?, 96) {
+                Some(p) => Geo::Curve(p, true),
+                None => Invalid("точки лежат на одной прямой".into()),
+            },
             Def::Spline { ref pts, closed } => {
                 let p: Vec<V3> = pts.iter().map(|id| point(*id)).collect::<Result<_, _>>()?;
                 if p.len() < 2 || (closed && p.len() < 3) {
@@ -2486,6 +2393,237 @@ pub fn eval_curve_eq(f: [&str; 3], t0: f64, t1: f64, n: usize) -> Result<(Vec<V3
         pts.pop();
     }
     Ok((pts, closed))
+}
+
+/// Плоскость по следам (см. `Def::PlaneTraces`).
+pub fn traces_plane(x: f64, ah: f64, af: f64) -> Option<Plane3> {
+    let (ah, af) = (ah.to_radians(), af.to_radians());
+    let dh = V3::new(ah.cos(), ah.sin(), 0.0);
+    let df = V3::new(af.cos(), 0.0, af.sin());
+    let n = dh.cross(df);
+    if n.len() < 1e-9 {
+        return None;
+    }
+    Plane3::from_point_normal(V3::new(x, 0.0, 0.0), n)
+}
+
+/// Обратное к `traces_plane`: точка схода следов на оси x и углы следов h₀ (в π₁,
+/// y ≥ 0) и f₀ (в π₂, z ≥ 0) с осью x в градусах. `None` — плоскость ∥ оси x (точки
+/// схода нет) или сама плоскость проекций π₁/π₂.
+pub fn plane_to_traces(pl: Plane3) -> Option<(f64, f64, f64)> {
+    let n = pl.n.normalized();
+    if n.x.abs() < 1e-9 {
+        return None;
+    }
+    let x = pl.d / pl.n.x;
+    let mut dh = V3::new(n.y, -n.x, 0.0);
+    let mut df = V3::new(n.z, 0.0, -n.x);
+    if dh.y < 0.0 || (dh.y == 0.0 && dh.x < 0.0) {
+        dh = -dh;
+    }
+    if df.z < 0.0 || (df.z == 0.0 && df.x < 0.0) {
+        df = -df;
+    }
+    let ah = dh.y.atan2(dh.x).to_degrees();
+    let af = df.z.atan2(df.x).to_degrees();
+    traces_plane(x, ah, af)?;
+    Some((x, ah, af))
+}
+
+/// Линия плоскости `pl` вида `kind` через точку `p` (точка вне плоскости
+/// сначала проецируется на неё по нормали; для горизонтали — на высоте точки).
+pub fn plane_line(pl: Plane3, p: V3, kind: PlaneLineKind) -> Result<Line3, String> {
+    let e = kind.level();
+    let level_dir = pl.n.cross(e);
+    let what = match e {
+        V3 { z, .. } if z != 0.0 => "π₁",
+        V3 { y, .. } if y != 0.0 => "π₂",
+        _ => "π₃",
+    };
+    if level_dir.len() < 1e-9 {
+        return Err(match kind {
+            PlaneLineKind::SlopeH | PlaneLineKind::SlopeV => format!("плоскость ∥ {what} — линии наибольшего наклона к ней нет"),
+            _ => format!("плоскость ∥ {what} — любая её прямая параллельна {what}"),
+        });
+    }
+    let on = p - pl.n * pl.signed_dist(p);
+    let d = match kind {
+        PlaneLineKind::SlopeH | PlaneLineKind::SlopeV => pl.n.cross(level_dir),
+        _ => level_dir,
+    };
+    // главная линия — на уровне самой точки (горизонталь на её высоте и т. д.)
+    let base = match kind {
+        PlaneLineKind::H | PlaneLineKind::F | PlaneLineKind::P => match intersect_planes(pl, Plane3 { n: e, d: e.dot(p) }) {
+            Some(l) => {
+                let u = l.d.normalized();
+                l.p + u * u.dot(p - l.p)
+            }
+            None => on,
+        },
+        _ => on,
+    };
+    Ok(Line3 { p: base, d: d.normalized() })
+}
+
+/// Отрезок прямой `l` внутри плоского выпуклого многоугольника `fig` (фигуры плоскости).
+pub fn clip_to_polygon(l: Line3, fig: &[V3]) -> Option<(V3, V3)> {
+    if fig.len() < 3 {
+        return None;
+    }
+    let d = l.d.normalized();
+    let n = (fig[1] - fig[0]).cross(fig[2] - fig[0]);
+    if n.len() < 1e-12 {
+        return None;
+    }
+    let scale = fig.iter().map(|p| (*p - fig[0]).len()).fold(0.0, f64::max).max(1e-9);
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for k in 0..fig.len() {
+        let (a, b) = (fig[k], fig[(k + 1) % fig.len()]);
+        // пересечение прямой со стороной ab в плоскости: l.p + d t = a + (b − a) s
+        let e = b - a;
+        let w = d.cross(e);
+        let den = w.dot(w);
+        if den < 1e-18 * scale * scale {
+            continue;
+        }
+        let r = a - l.p;
+        let t = r.cross(e).dot(w) / den;
+        let s = r.cross(d).dot(w) / den;
+        if (-1e-9..=1.0 + 1e-9).contains(&s) {
+            lo = lo.min(t);
+            hi = hi.max(t);
+        }
+    }
+    (hi > lo).then(|| (l.p + d * lo, l.p + d * hi))
+}
+
+/// Размер (диагональ габарита) поверхности или многогранника.
+fn geo_extent(g: &Geo) -> Option<f64> {
+    let tris = crate::sections::solid_tris(g)?;
+    let mut lo = V3::new(f64::MAX, f64::MAX, f64::MAX);
+    let mut hi = V3::new(f64::MIN, f64::MIN, f64::MIN);
+    for t in &tris {
+        for p in t {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+    }
+    (!tris.is_empty()).then(|| (hi - lo).len())
+}
+
+/// Ближайшая к `p` точка треугольника abc и её барицентрические координаты.
+fn closest_on_tri(p: V3, a: V3, b: V3, c: V3) -> (V3, [f64; 3]) {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (a + ab * v, [1.0 - v, v, 0.0]);
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (a + ac * w, [1.0 - w, 0.0, w]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (b + (c - b) * w, [0.0, 1.0 - w, w]);
+    }
+    let den = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * den, vc * den);
+    (a + ab * v + ac * w, [1.0 - v - w, v, w])
+}
+
+/// Нормаль к поверхности `surf` в её точке `p`. Для сферы — точно (по центру),
+/// для остальных поверхностей — по сетке (нормали в узлах, интерполированные по
+/// ближайшему треугольнику), для многогранника — нормаль грани.
+pub fn surface_normal(scene: &Scene, g: &HashMap<Id, Geo>, surf: Id, p: V3) -> Result<V3, String> {
+    let geo = g.get(&surf).ok_or("поверхность не определена")?;
+    let ext = geo_extent(geo).ok_or("укажите поверхность или многогранник")?;
+    let center = match scene.get(surf).map(|o| &o.def) {
+        Some(Def::Sphere { c, .. } | Def::SphereCP { c, .. } | Def::Ellipsoid { c, .. }) => g.get(c).and_then(|x| x.as_point()),
+        _ => None,
+    };
+    // точка должна лежать на поверхности (допуск — на огрубление сеткой)
+    let mut best: Option<(f64, V3, usize, usize, usize, [f64; 3])> = None;
+    match geo {
+        Geo::Surface(sg) => {
+            let nv = sg.nv();
+            for (i0, i1) in sg.cells_u() {
+                for j in 0..nv.saturating_sub(1) {
+                    let quad = [(i0, j), (i1, j), (i1, j + 1), (i0, j + 1)];
+                    for tri in [[0, 1, 2], [0, 2, 3]] {
+                        let [a, b, c] = tri.map(|k| sg.grid[quad[k].0][quad[k].1]);
+                        let (q, w) = closest_on_tri(p, a, b, c);
+                        let d = (q - p).len();
+                        // вырожденные треугольники (у вершины конуса) дают NaN — пропускаем
+                        if d.is_finite() && w.iter().all(|x| x.is_finite()) && best.is_none_or(|x| d < x.0) {
+                            // номер узла: i * nv + j
+                            let id = |k: usize| quad[tri[k]].0 * nv + quad[tri[k]].1;
+                            best = Some((d, q, id(0), id(1), id(2), w));
+                        }
+                    }
+                }
+            }
+        }
+        Geo::Poly(pg) => {
+            for (k, t) in pg.tris().iter().enumerate() {
+                let (q, w) = closest_on_tri(p, t[0], t[1], t[2]);
+                let d = (q - p).len();
+                if d.is_finite() && best.is_none_or(|x| d < x.0) {
+                    best = Some((d, q, k, k, k, w));
+                }
+            }
+        }
+        _ => return Err("укажите поверхность или многогранник".into()),
+    }
+    let Some((dist, _, i0, i1, i2, w)) = best else { return Err("пустая поверхность".into()) };
+    if dist > 0.02 * ext {
+        return Err(format!("точка не лежит на поверхности (до неё {})", fmt(dist)));
+    }
+    if let Some(c) = center
+        && let Some(Def::Sphere { .. } | Def::SphereCP { .. }) = scene.get(surf).map(|o| &o.def)
+    {
+        if (p - c).len() < 1e-9 {
+            return Err("точка совпадает с центром сферы".into());
+        }
+        return Ok((p - c).normalized());
+    }
+    let n = match geo {
+        Geo::Surface(sg) => {
+            let nv = sg.nv();
+            let ns = sg.normals();
+            // вырожденные узлы (вершина конуса) дают нулевую или неопределённую нормаль
+            let at = |k: usize| {
+                let v = ns[k / nv][k % nv];
+                if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() { v } else { V3::ZERO }
+            };
+            at(i0) * w[0] + at(i1) * w[1] + at(i2) * w[2]
+        }
+        Geo::Poly(pg) => {
+            let t = pg.tris()[i0];
+            (t[1] - t[0]).cross(t[2] - t[0])
+        }
+        _ => V3::ZERO,
+    };
+    if n.len() < 1e-6 {
+        return Err("в этой точке (вершина, ребро) касательная плоскость не определена".into());
+    }
+    Ok(n.normalized())
 }
 
 #[cfg(test)]
@@ -2743,11 +2881,7 @@ mod tests {
         let Geo::Sheet(sh) = &g[&id("Φ₀")] else { panic!() };
         let (p, c) = &parts[0];
         let l3 = crate::sections::poly_len(p, *c);
-        let l2: f64 = sh
-            .map_polyline(p, *c)
-            .iter()
-            .flat_map(|l| l.windows(2).map(|w| (w[0].0 - w[1].0).hypot(w[0].1 - w[1].1)))
-            .sum();
+        let l2: f64 = sh.map_polyline(p, *c).iter().flat_map(|l| l.windows(2).map(|w| (w[0].0 - w[1].0).hypot(w[0].1 - w[1].1))).sum();
         assert!((l2 - l3).abs() < 1e-6 * l3, "{l2} {l3}");
     }
 
@@ -2786,7 +2920,10 @@ mod tests {
                     matches!(g.get(&o.id), Some(x) if !matches!(x, Geo::Invalid(_))),
                     "{} не вычислен: {:?}",
                     o.name,
-                    g.get(&o.id).map(|g| match g { Geo::Invalid(e) => e.clone(), _ => String::new() })
+                    g.get(&o.id).map(|g| match g {
+                        Geo::Invalid(e) => e.clone(),
+                        _ => String::new(),
+                    })
                 );
             }
         }
@@ -2800,9 +2937,7 @@ mod tests {
         let g = s.evaluate();
         let k = s.objects.iter().find(|o| o.name == "K").unwrap();
         let p = g[&k.id].as_point().expect("K must exist");
-        let pl = g[&s.objects.iter().find(|o| o.name == "α").unwrap().id]
-            .as_plane()
-            .unwrap();
+        let pl = g[&s.objects.iter().find(|o| o.name == "α").unwrap().id].as_plane().unwrap();
         assert!(pl.signed_dist(p).abs() < 1e-6);
     }
 
@@ -2813,237 +2948,4 @@ mod tests {
         s.remove_cascade(a);
         assert!(s.objects.iter().all(|o| o.name != "α" && o.name != "K"));
     }
-}
-
-/// Плоскость по следам (см. `Def::PlaneTraces`).
-pub fn traces_plane(x: f64, ah: f64, af: f64) -> Option<Plane3> {
-    let (ah, af) = (ah.to_radians(), af.to_radians());
-    let dh = V3::new(ah.cos(), ah.sin(), 0.0);
-    let df = V3::new(af.cos(), 0.0, af.sin());
-    let n = dh.cross(df);
-    if n.len() < 1e-9 {
-        return None;
-    }
-    Plane3::from_point_normal(V3::new(x, 0.0, 0.0), n)
-}
-
-/// Обратное к `traces_plane`: точка схода следов на оси x и углы следов h₀ (в π₁,
-/// y ≥ 0) и f₀ (в π₂, z ≥ 0) с осью x в градусах. `None` — плоскость ∥ оси x (точки
-/// схода нет) или сама плоскость проекций π₁/π₂.
-pub fn plane_to_traces(pl: Plane3) -> Option<(f64, f64, f64)> {
-    let n = pl.n.normalized();
-    if n.x.abs() < 1e-9 {
-        return None;
-    }
-    let x = pl.d / pl.n.x;
-    let mut dh = V3::new(n.y, -n.x, 0.0);
-    let mut df = V3::new(n.z, 0.0, -n.x);
-    if dh.y < 0.0 || (dh.y == 0.0 && dh.x < 0.0) {
-        dh = -dh;
-    }
-    if df.z < 0.0 || (df.z == 0.0 && df.x < 0.0) {
-        df = -df;
-    }
-    let ah = dh.y.atan2(dh.x).to_degrees();
-    let af = df.z.atan2(df.x).to_degrees();
-    traces_plane(x, ah, af)?;
-    Some((x, ah, af))
-}
-
-/// Линия плоскости `pl` вида `kind` через точку `p` (точка вне плоскости
-/// сначала проецируется на неё по нормали; для горизонтали — на высоте точки).
-pub fn plane_line(pl: Plane3, p: V3, kind: PlaneLineKind) -> Result<Line3, String> {
-    let e = kind.level();
-    let level_dir = pl.n.cross(e);
-    let what = match e {
-        V3 { z, .. } if z != 0.0 => "π₁",
-        V3 { y, .. } if y != 0.0 => "π₂",
-        _ => "π₃",
-    };
-    if level_dir.len() < 1e-9 {
-        return Err(match kind {
-            PlaneLineKind::SlopeH | PlaneLineKind::SlopeV => format!("плоскость ∥ {what} — линии наибольшего наклона к ней нет"),
-            _ => format!("плоскость ∥ {what} — любая её прямая параллельна {what}"),
-        });
-    }
-    let on = p - pl.n * pl.signed_dist(p);
-    let d = match kind {
-        PlaneLineKind::SlopeH | PlaneLineKind::SlopeV => pl.n.cross(level_dir),
-        _ => level_dir,
-    };
-    // главная линия — на уровне самой точки (горизонталь на её высоте и т. д.)
-    let base = match kind {
-        PlaneLineKind::H | PlaneLineKind::F | PlaneLineKind::P => {
-            match intersect_planes(pl, Plane3 { n: e, d: e.dot(p) }) {
-                Some(l) => {
-                    let u = l.d.normalized();
-                    l.p + u * u.dot(p - l.p)
-                }
-                None => on,
-            }
-        }
-        _ => on,
-    };
-    Ok(Line3 { p: base, d: d.normalized() })
-}
-
-/// Отрезок прямой `l` внутри плоского выпуклого многоугольника `fig` (фигуры плоскости).
-pub fn clip_to_polygon(l: Line3, fig: &[V3]) -> Option<(V3, V3)> {
-    if fig.len() < 3 {
-        return None;
-    }
-    let d = l.d.normalized();
-    let n = (fig[1] - fig[0]).cross(fig[2] - fig[0]);
-    if n.len() < 1e-12 {
-        return None;
-    }
-    let scale = fig.iter().map(|p| (*p - fig[0]).len()).fold(0.0, f64::max).max(1e-9);
-    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-    for k in 0..fig.len() {
-        let (a, b) = (fig[k], fig[(k + 1) % fig.len()]);
-        // пересечение прямой со стороной ab в плоскости: l.p + d t = a + (b − a) s
-        let e = b - a;
-        let w = d.cross(e);
-        let den = w.dot(w);
-        if den < 1e-18 * scale * scale {
-            continue;
-        }
-        let r = a - l.p;
-        let t = r.cross(e).dot(w) / den;
-        let s = r.cross(d).dot(w) / den;
-        if (-1e-9..=1.0 + 1e-9).contains(&s) {
-            lo = lo.min(t);
-            hi = hi.max(t);
-        }
-    }
-    (hi > lo).then(|| (l.p + d * lo, l.p + d * hi))
-}
-
-/// Размер (диагональ габарита) поверхности или многогранника.
-fn geo_extent(g: &Geo) -> Option<f64> {
-    let tris = crate::sections::solid_tris(g)?;
-    let mut lo = V3::new(f64::MAX, f64::MAX, f64::MAX);
-    let mut hi = V3::new(f64::MIN, f64::MIN, f64::MIN);
-    for t in &tris {
-        for p in t {
-            lo = lo.min(*p);
-            hi = hi.max(*p);
-        }
-    }
-    (!tris.is_empty()).then(|| (hi - lo).len())
-}
-
-/// Ближайшая к `p` точка треугольника abc и её барицентрические координаты.
-fn closest_on_tri(p: V3, a: V3, b: V3, c: V3) -> (V3, [f64; 3]) {
-    let (ab, ac, ap) = (b - a, c - a, p - a);
-    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return (a, [1.0, 0.0, 0.0]);
-    }
-    let bp = p - b;
-    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
-    if d3 >= 0.0 && d4 <= d3 {
-        return (b, [0.0, 1.0, 0.0]);
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return (a + ab * v, [1.0 - v, v, 0.0]);
-    }
-    let cp = p - c;
-    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
-    if d6 >= 0.0 && d5 <= d6 {
-        return (c, [0.0, 0.0, 1.0]);
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return (a + ac * w, [1.0 - w, 0.0, w]);
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return (b + (c - b) * w, [0.0, 1.0 - w, w]);
-    }
-    let den = 1.0 / (va + vb + vc);
-    let (v, w) = (vb * den, vc * den);
-    (a + ab * v + ac * w, [1.0 - v - w, v, w])
-}
-
-/// Нормаль к поверхности `surf` в её точке `p`. Для сферы — точно (по центру),
-/// для остальных поверхностей — по сетке (нормали в узлах, интерполированные по
-/// ближайшему треугольнику), для многогранника — нормаль грани.
-pub fn surface_normal(scene: &Scene, g: &HashMap<Id, Geo>, surf: Id, p: V3) -> Result<V3, String> {
-    let geo = g.get(&surf).ok_or("поверхность не определена")?;
-    let ext = geo_extent(geo).ok_or("укажите поверхность или многогранник")?;
-    let center = match scene.get(surf).map(|o| &o.def) {
-        Some(Def::Sphere { c, .. } | Def::SphereCP { c, .. } | Def::Ellipsoid { c, .. }) => g.get(c).and_then(|x| x.as_point()),
-        _ => None,
-    };
-    // точка должна лежать на поверхности (допуск — на огрубление сеткой)
-    let mut best: Option<(f64, V3, usize, usize, usize, [f64; 3])> = None;
-    match geo {
-        Geo::Surface(sg) => {
-            let nv = sg.nv();
-            for (i0, i1) in sg.cells_u() {
-                for j in 0..nv.saturating_sub(1) {
-                    let quad = [(i0, j), (i1, j), (i1, j + 1), (i0, j + 1)];
-                    for tri in [[0, 1, 2], [0, 2, 3]] {
-                        let [a, b, c] = tri.map(|k| sg.grid[quad[k].0][quad[k].1]);
-                        let (q, w) = closest_on_tri(p, a, b, c);
-                        let d = (q - p).len();
-                        // вырожденные треугольники (у вершины конуса) дают NaN — пропускаем
-                        if d.is_finite() && w.iter().all(|x| x.is_finite()) && best.is_none_or(|x| d < x.0) {
-                            // номер узла: i * nv + j
-                            let id = |k: usize| quad[tri[k]].0 * nv + quad[tri[k]].1;
-                            best = Some((d, q, id(0), id(1), id(2), w));
-                        }
-                    }
-                }
-            }
-        }
-        Geo::Poly(pg) => {
-            for (k, t) in pg.tris().iter().enumerate() {
-                let (q, w) = closest_on_tri(p, t[0], t[1], t[2]);
-                let d = (q - p).len();
-                if d.is_finite() && best.is_none_or(|x| d < x.0) {
-                    best = Some((d, q, k, k, k, w));
-                }
-            }
-        }
-        _ => return Err("укажите поверхность или многогранник".into()),
-    }
-    let Some((dist, _, i0, i1, i2, w)) = best else { return Err("пустая поверхность".into()) };
-    if dist > 0.02 * ext {
-        return Err(format!("точка не лежит на поверхности (до неё {})", fmt(dist)));
-    }
-    if let Some(c) = center
-        && let Some(Def::Sphere { .. } | Def::SphereCP { .. }) = scene.get(surf).map(|o| &o.def)
-    {
-        if (p - c).len() < 1e-9 {
-            return Err("точка совпадает с центром сферы".into());
-        }
-        return Ok((p - c).normalized());
-    }
-    let n = match geo {
-        Geo::Surface(sg) => {
-            let nv = sg.nv();
-            let ns = sg.normals();
-            // вырожденные узлы (вершина конуса) дают нулевую или неопределённую нормаль
-            let at = |k: usize| {
-                let v = ns[k / nv][k % nv];
-                if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() { v } else { V3::ZERO }
-            };
-            at(i0) * w[0] + at(i1) * w[1] + at(i2) * w[2]
-        }
-        Geo::Poly(pg) => {
-            let t = pg.tris()[i0];
-            (t[1] - t[0]).cross(t[2] - t[0])
-        }
-        _ => V3::ZERO,
-    };
-    if n.len() < 1e-6 {
-        return Err("в этой точке (вершина, ребро) касательная плоскость не определена".into());
-    }
-    Ok(n.normalized())
 }

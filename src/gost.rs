@@ -7,8 +7,8 @@
 //! режиме листа, по ГОСТ в миллиметрах бумаги. Экспорт (DXF, SVG, PDF) берёт
 //! помеченные ломаные целиком и задаёт тип линии сам.
 
-use egui::epaint::{CircleShape, PathShape, PathStroke};
 use crate::gostfont::SLANT;
+use egui::epaint::{CircleShape, PathShape, PathStroke};
 use egui::{Color32, Pos2, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -102,9 +102,7 @@ pub fn tagged(kind: Ln, pts: Vec<Pos2>, stroke: Stroke) -> Shape {
 pub fn tag_of(sh: &Shape) -> Option<(Ln, &PathShape)> {
     let Shape::Vec(v) = sh else { return None };
     match v.as_slice() {
-        [Shape::Circle(c), Shape::Path(p)] if c.center.x == MARK_X => {
-            Some((Ln::ALL[(c.center.y as usize).min(Ln::ALL.len() - 1)], p))
-        }
+        [Shape::Circle(c), Shape::Path(p)] if c.center.x == MARK_X => Some((Ln::ALL[(c.center.y as usize).min(Ln::ALL.len() - 1)], p)),
         _ => None,
     }
 }
@@ -302,8 +300,7 @@ pub fn text_shapes(t: &CapText, s: &Style) -> Vec<Shape> {
     crate::gostfont::strokes(&t.text, t.h)
         .into_iter()
         .map(|poly| {
-            let pts: Vec<Pos2> =
-                poly.iter().map(|p| t.pos + Vec2::new(p[0] * cs - p[1] * sn, -(p[0] * sn + p[1] * cs))).collect();
+            let pts: Vec<Pos2> = poly.iter().map(|p| t.pos + Vec2::new(p[0] * cs - p[1] * sn, -(p[0] * sn + p[1] * cs))).collect();
             if pts.len() == 2 && (pts[0] - pts[1]).length() < 0.3 * w {
                 Shape::circle_filled(pts[0], w * 0.6, st.color)
             } else {
@@ -516,7 +513,8 @@ pub fn sheet_draw(d: &SheetDoc) -> SheetDraw {
     let mut c = |a: f32, b: f32, cc: f32, dd: f32, hh: f32, t: &str, center: bool| {
         cell(&mut texts, x0 + a, y0 + b, x0 + cc, y0 + dd, hh, t, center)
     };
-    for (a, b, t) in [(0.0, 7.0, "Изм."), (7.0, 17.0, "Лист"), (17.0, 40.0, "№ докум."), (40.0, 55.0, "Подп."), (55.0, 65.0, "Дата")] {
+    for (a, b, t) in [(0.0, 7.0, "Изм."), (7.0, 17.0, "Лист"), (17.0, 40.0, "№ докум."), (40.0, 55.0, "Подп."), (55.0, 65.0, "Дата")]
+    {
         c(a, 20.0, b, 25.0, 2.5, t, true);
     }
     let rows = [
@@ -604,7 +602,9 @@ mod tests {
 
     #[test]
     fn title_block() {
-        let d = SheetDoc { title: "Пересечение поверхностей вращения".into(), author: "Иванов".into(), ..Default::default() };
+        let d = SheetDoc {
+            title: "Пересечение поверхностей вращения".into(), author: "Иванов".into(), ..Default::default()
+        };
         let s = sheet_draw(&d);
         // все линии — внутри листа
         assert!(s.lines.iter().all(|(_, [a, b])| [a, b].iter().all(|p| p.0 >= 0.0 && p.0 <= 210.0 && p.1 >= 0.0 && p.1 <= 297.0)));

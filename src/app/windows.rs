@@ -30,36 +30,29 @@ impl DgApp {
             .unwrap_or_else(|| ctx.content_rect().center());
         let mut commit = false;
         let mut cancel = false;
-        egui::Area::new(egui::Id::unique("dim_editor"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let r = ui.add(
-                            egui::TextEdit::singleline(text)
-                                .desired_width(64.0)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        if !r.has_focus() && !r.lost_focus() {
-                            r.request_focus();
-                        }
-                        if angle {
-                            ui.label("°");
-                        }
-                        if ui.small_button("✔").clicked() {
+        egui::Area::new(egui::Id::unique("dim_editor")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(64.0).font(egui::TextStyle::Monospace));
+                    if !r.has_focus() && !r.lost_focus() {
+                        r.request_focus();
+                    }
+                    if angle {
+                        ui.label("°");
+                    }
+                    if ui.small_button("✔").clicked() {
+                        commit = true;
+                    }
+                    if r.lost_focus() {
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             commit = true;
+                        } else {
+                            cancel = true;
                         }
-                        if r.lost_focus() {
-                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                commit = true;
-                            } else {
-                                cancel = true;
-                            }
-                        }
-                    });
+                    }
                 });
             });
+        });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             cancel = true;
         }
@@ -83,11 +76,9 @@ impl DgApp {
         let Some((id, name)) = &mut self.renaming else { return };
         let mut done = false;
         let mut cancel = false;
-        egui::Window::new("Переименовать")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+        egui::Window::new("Переименовать").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(
+            ctx,
+            |ui| {
                 let r = ui.text_edit_singleline(name);
                 r.request_focus();
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -97,7 +88,8 @@ impl DgApp {
                     done |= ui.button("OK").clicked();
                     cancel = ui.button(crate::i18n::tr("Отмена")).clicked();
                 });
-            });
+            },
+        );
         if done {
             let (id, name) = (*id, name.trim().to_string());
             if !name.is_empty()
@@ -208,27 +200,24 @@ impl DgApp {
         let Some((text, err)) = &mut self.json else { return };
         let mut open = true;
         let mut load = None;
-        egui::Window::new("Сцена в формате JSON")
-            .open(&mut open)
-            .default_size([420.0, 420.0])
-            .show(ctx, |ui| {
-                ui.label("Скопируйте текст, чтобы сохранить сцену, или вставьте свой и нажмите «Загрузить».");
-                if ui.button("Загрузить").clicked() {
-                    match serde_json::from_str::<Scene>(text) {
-                        Ok(mut s) => {
-                            s.migrate_plane_names();
-                            load = Some(s)
-                        }
-                        Err(e) => *err = Some(e.to_string()),
+        egui::Window::new("Сцена в формате JSON").open(&mut open).default_size([420.0, 420.0]).show(ctx, |ui| {
+            ui.label("Скопируйте текст, чтобы сохранить сцену, или вставьте свой и нажмите «Загрузить».");
+            if ui.button("Загрузить").clicked() {
+                match serde_json::from_str::<Scene>(text) {
+                    Ok(mut s) => {
+                        s.migrate_plane_names();
+                        load = Some(s)
                     }
+                    Err(e) => *err = Some(e.to_string()),
                 }
-                if let Some(e) = err {
-                    ui.colored_label(red(), e.as_str());
-                }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY));
-                });
+            }
+            if let Some(e) = err {
+                ui.colored_label(red(), e.as_str());
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(text).code_editor().desired_width(f32::INFINITY));
             });
+        });
         if let Some(mut s) = load {
             let max_c = s.constraints.iter().map(|c| c.id + 1).max().unwrap_or(0);
             s.next_id = s.objects.iter().map(|o| o.id + 1).max().unwrap_or(0).max(max_c).max(s.next_id);
@@ -267,10 +256,7 @@ impl DgApp {
             ep_first: if self.form.tool == Tool::EpLine { self.form.ep_first.and_then(|p| p.resolve(geo)) } else { None },
             hl_planes: menu
                 .map(|((a, b), side)| {
-                    [(a, side == 0), (b, side == 1)]
-                        .into_iter()
-                        .filter_map(|(p, on)| self.hl_plane(p, geo).map(|h| (h, on)))
-                        .collect()
+                    [(a, side == 0), (b, side == 1)].into_iter().filter_map(|(p, on)| self.hl_plane(p, geo).map(|h| (h, on))).collect()
                 })
                 .unwrap_or_default(),
         };
@@ -281,8 +267,7 @@ impl DgApp {
                         at,
                         proj: c.proj,
                         text: constraints::glyph(&c.kind),
-                        ok: !self.conflicts.contains(&c.id)
-                            && constraints::error(c, geo).is_some_and(|e| e <= constraints::SATISFIED),
+                        ok: !self.conflicts.contains(&c.id) && constraints::error(c, geo).is_some_and(|e| e <= constraints::SATISFIED),
                         selected: self.selected_c == Some(c.id),
                         cid: c.id,
                     });

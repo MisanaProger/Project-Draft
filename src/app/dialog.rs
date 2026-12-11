@@ -27,10 +27,7 @@ impl DgApp {
         let mut enter_last = false;
         if let Some(i) = cur {
             let (down, up) = ctx.input_mut(|inp| {
-                (
-                    inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                    inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                )
+                (inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp))
             });
             let enter = ctx.input(|inp| inp.key_pressed(egui::Key::Enter));
             if down || enter {
@@ -60,11 +57,7 @@ impl DgApp {
             .default_pos(anchor)
             .resizable(false)
             .collapsible(true)
-            .frame(
-                egui::Frame::window(&ctx.global_style())
-                    .inner_margin(egui::Margin::same(8))
-                    .corner_radius(6.0),
-            )
+            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::same(8)).corner_radius(6.0))
             .show(ctx, |ui| {
                 ui.set_width(280.0);
                 // поля ввода и кнопки без заливки
@@ -74,7 +67,9 @@ impl DgApp {
                 // (толщина 0 — рамки нет, а цвет остаётся цветом выделенного текста)
                 v.selection.stroke.width = 0.0;
                 let w = &mut v.widgets;
-                for (st, box_fill) in [(&mut w.inactive, gray(225)), (&mut w.hovered, gray(205)), (&mut w.active, gray(190)), (&mut w.open, gray(205))] {
+                for (st, box_fill) in
+                    [(&mut w.inactive, gray(225)), (&mut w.hovered, gray(205)), (&mut w.active, gray(190)), (&mut w.open, gray(205))]
+                {
                     // bg_fill — только квадратик флажка и кружок переключателя
                     st.bg_fill = box_fill;
                     st.weak_bg_fill = Color32::TRANSPARENT;
@@ -86,7 +81,12 @@ impl DgApp {
                         icons::small_mono(ui, i);
                     }
                     ui.label(
-                        RichText::new(if tool == Tool::Select { crate::i18n::tr("Свойства") } else { crate::i18n::tr("Построение") }).weak(),
+                        RichText::new(if tool == Tool::Select {
+                            crate::i18n::tr("Свойства")
+                        } else {
+                            crate::i18n::tr("Построение")
+                        })
+                        .weak(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -141,12 +141,7 @@ impl DgApp {
 
     pub(super) fn selection_box(&mut self, ui: &mut egui::Ui, label: &str, idx: usize) {
         ui.label(label);
-        let txt = self
-            .form
-            .slots
-            .get(idx)
-            .and_then(|id| self.scene.get(*id))
-            .map(|o| o.name.clone());
+        let txt = self.form.slots.get(idx).and_then(|id| self.scene.get(*id)).map(|o| o.name.clone());
         let filled = txt.is_some();
         let active = idx == self.form.slots.len();
         // без заливки и рамки — нижняя линия; у ожидающего выбора поля она синяя
@@ -164,7 +159,8 @@ impl DgApp {
             .response;
         let (w, c) = if active && !filled { (1.5, accent) } else { (1.0, gray(190)) };
         ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 0.5, egui::Stroke::new(w, c));
-        if filled && resp.interact(egui::Sense::click()).on_hover_text(crate::i18n::tr("Щёлкните, чтобы очистить")).clicked() {
+        if filled && resp.interact(egui::Sense::click()).on_hover_text(crate::i18n::tr("Щёлкните, чтобы очистить")).clicked()
+        {
             if (matches!(self.form.tool, Tool::Rotate | Tool::Move | Tool::Sweep) && idx >= 2)
                 || self.form.tool == Tool::Loft
                 || (self.form.tool == Tool::Align && idx >= self.form.slot_spec().len())
@@ -189,16 +185,19 @@ impl DgApp {
         );
         match tool {
             Tool::Plane => {
-                underline(&egui::ComboBox::from_id_salt("dlg_plane_mode")
-                    .width(260.0)
-                    .selected_text(self.form.plane_mode.title())
-                    .show_ui(ui, |ui| {
-                        for m in PlaneMode::ALL {
-                            if m != PlaneMode::ThreePoints {
-                                ui.selectable_value(&mut self.form.plane_mode, m, m.title());
+                underline(
+                    &egui::ComboBox::from_id_salt("dlg_plane_mode")
+                        .width(260.0)
+                        .selected_text(self.form.plane_mode.title())
+                        .show_ui(ui, |ui| {
+                            for m in PlaneMode::ALL {
+                                if m != PlaneMode::ThreePoints {
+                                    ui.selectable_value(&mut self.form.plane_mode, m, m.title());
+                                }
                             }
-                        }
-                    }).response);
+                        })
+                        .response,
+                );
             }
             Tool::Circle => {
                 ui.horizontal_wrapped(|ui| {
@@ -217,24 +216,30 @@ impl DgApp {
                 }
             }
             Tool::Ruled => {
-                underline(&egui::ComboBox::from_id_salt("dlg_ruled_mode")
-                    .width(260.0)
-                    .selected_text(self.form.ruled_mode.title())
-                    .show_ui(ui, |ui| {
-                        for m in RuledMode::ALL {
-                            ui.selectable_value(&mut self.form.ruled_mode, m, m.title());
-                        }
-                    }).response);
+                underline(
+                    &egui::ComboBox::from_id_salt("dlg_ruled_mode")
+                        .width(260.0)
+                        .selected_text(self.form.ruled_mode.title())
+                        .show_ui(ui, |ui| {
+                            for m in RuledMode::ALL {
+                                ui.selectable_value(&mut self.form.ruled_mode, m, m.title());
+                            }
+                        })
+                        .response,
+                );
             }
             Tool::Through => {
-                underline(&egui::ComboBox::from_id_salt("dlg_through_mode")
-                    .width(260.0)
-                    .selected_text(self.form.through_mode.title())
-                    .show_ui(ui, |ui| {
-                        for m in ThroughMode::ALL {
-                            ui.selectable_value(&mut self.form.through_mode, m, m.title());
-                        }
-                    }).response);
+                underline(
+                    &egui::ComboBox::from_id_salt("dlg_through_mode")
+                        .width(260.0)
+                        .selected_text(self.form.through_mode.title())
+                        .show_ui(ui, |ui| {
+                            for m in ThroughMode::ALL {
+                                ui.selectable_value(&mut self.form.through_mode, m, m.title());
+                            }
+                        })
+                        .response,
+                );
             }
             Tool::PlaneLines => {
                 let k = self.form.plane_line.get_or_insert(PlaneLineKind::H);
@@ -251,14 +256,17 @@ impl DgApp {
                 });
             }
             Tool::NonRuled => {
-                underline(&egui::ComboBox::from_id_salt("dlg_surf_mode")
-                    .width(260.0)
-                    .selected_text(self.form.surf_mode.title())
-                    .show_ui(ui, |ui| {
-                        for m in SurfMode::ALL {
-                            ui.selectable_value(&mut self.form.surf_mode, m, m.title());
-                        }
-                    }).response);
+                underline(
+                    &egui::ComboBox::from_id_salt("dlg_surf_mode")
+                        .width(260.0)
+                        .selected_text(self.form.surf_mode.title())
+                        .show_ui(ui, |ui| {
+                            for m in SurfMode::ALL {
+                                ui.selectable_value(&mut self.form.surf_mode, m, m.title());
+                            }
+                        })
+                        .response,
+                );
             }
             _ => {}
         }
@@ -282,18 +290,21 @@ impl DgApp {
             let mut pick = cur;
             ui.horizontal(|ui| {
                 ui.label(crate::i18n::tr("Новая плоскость ⊥"));
-                underline(&egui::ComboBox::from_id_salt("dlg_aux_base")
-                    .width(150.0)
-                    .selected_text(match cur {
-                        PlaneRef::Main(_) => "π₁ / π₂ / π₃ (по полю щелчка)".to_string(),
-                        PlaneRef::Aux(_) => self.plane_name(cur),
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut pick, PlaneRef::Main(self.form.cur_main), "π₁ / π₂ / π₃ (по полю щелчка)");
-                        for p in self.planes().into_iter().filter(|p| matches!(p, PlaneRef::Aux(_))) {
-                            ui.selectable_value(&mut pick, p, self.plane_name(p));
-                        }
-                    }).response);
+                underline(
+                    &egui::ComboBox::from_id_salt("dlg_aux_base")
+                        .width(150.0)
+                        .selected_text(match cur {
+                            PlaneRef::Main(_) => "π₁ / π₂ / π₃ (по полю щелчка)".to_string(),
+                            PlaneRef::Aux(_) => self.plane_name(cur),
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pick, PlaneRef::Main(self.form.cur_main), "π₁ / π₂ / π₃ (по полю щелчка)");
+                            for p in self.planes().into_iter().filter(|p| matches!(p, PlaneRef::Aux(_))) {
+                                ui.selectable_value(&mut pick, p, self.plane_name(p));
+                            }
+                        })
+                        .response,
+                );
             });
             if pick != cur {
                 self.set_cur_plane(pick);
@@ -315,11 +326,7 @@ impl DgApp {
             }
             ui.horizontal(|ui| {
                 ui.label(if self.form.annot_mode == AnnotMode::Dim { "Текст (пусто — длина)" } else { "Текст" });
-                reg(
-                    &mut self.form.fields,
-                    false,
-                    ui.add(egui::TextEdit::singleline(&mut self.form.annot_text).desired_width(170.0)),
-                );
+                reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.annot_text).desired_width(170.0)));
             });
             if self.form.annot_mode == AnnotMode::Dim {
                 ui.horizontal_wrapped(|ui| {
@@ -358,9 +365,10 @@ impl DgApp {
                 self.form.reset_input();
             }
             ui.checkbox(&mut self.form.align_flip, "повернуть в другую сторону");
-            ui.checkbox(&mut self.form.align_back, "обратно: из совмещённого положения на плоскость")
-                .on_hover_text("Точки, построенные в совмещённой плоскости (например, правильный многоугольник), \
-                                возвращаются на исходную плоскость");
+            ui.checkbox(&mut self.form.align_back, "обратно: из совмещённого положения на плоскость").on_hover_text(
+                "Точки, построенные в совмещённой плоскости (например, правильный многоугольник), \
+                                возвращаются на исходную плоскость",
+            );
             ui.horizontal(|ui| {
                 ui.label(crate::i18n::tr("Положение"));
                 let mut pct = self.form.align_frac * 100.0;
@@ -375,25 +383,24 @@ impl DgApp {
             let align = self.rot_align_angle();
             ui.horizontal(|ui| {
                 ui.label(if tool == Tool::Move { "Перемещение ∥" } else { "Ось вращения ⊥" });
-                underline(&egui::ComboBox::from_id_salt("dlg_rot_plane")
-                    .width(120.0)
-                    .selected_text(self.plane_name(cur))
-                    .show_ui(ui, |ui| {
-                        for p in self.planes() {
-                            ui.selectable_value(&mut pick, p, self.plane_name(p));
-                        }
-                    }).response);
+                underline(
+                    &egui::ComboBox::from_id_salt("dlg_rot_plane")
+                        .width(120.0)
+                        .selected_text(self.plane_name(cur))
+                        .show_ui(ui, |ui| {
+                            for p in self.planes() {
+                                ui.selectable_value(&mut pick, p, self.plane_name(p));
+                            }
+                        })
+                        .response,
+                );
             });
             if pick != cur {
                 self.form.rot_plane = Some(pick);
             }
             ui.horizontal(|ui| {
                 ui.label(crate::i18n::tr("Угол, °"));
-                reg(
-                    &mut self.form.fields,
-                    true,
-                    ui.add(egui::DragValue::new(&mut self.form.rot_angle).speed(1.0).range(-360.0..=360.0)),
-                );
+                reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.rot_angle).speed(1.0).range(-360.0..=360.0)));
                 if ui
                     .add_enabled(align.is_some(), egui::Button::new(crate::i18n::tr("∥ оси")))
                     .on_hover_text(
@@ -422,14 +429,17 @@ impl DgApp {
                 let mut pick = cur;
                 ui.horizontal(|ui| {
                     ui.label(crate::i18n::tr("Ось перехода"));
-                    underline(&egui::ComboBox::from_id_salt("dlg_pt_axis")
-                        .width(170.0)
-                        .selected_text(self.axis_label(cur.0, cur.1))
-                        .show_ui(ui, |ui| {
-                            for a in &axes {
-                                ui.selectable_value(&mut pick, *a, self.axis_label(a.0, a.1));
-                            }
-                        }).response);
+                    underline(
+                        &egui::ComboBox::from_id_salt("dlg_pt_axis")
+                            .width(170.0)
+                            .selected_text(self.axis_label(cur.0, cur.1))
+                            .show_ui(ui, |ui| {
+                                for a in &axes {
+                                    ui.selectable_value(&mut pick, *a, self.axis_label(a.0, a.1));
+                                }
+                            })
+                            .response,
+                    );
                 });
                 if pick != cur || self.form.pt_axis.is_none() {
                     if pick != cur {
@@ -452,22 +462,25 @@ impl DgApp {
             if tool == Tool::CurveEq {
                 ui.label(crate::i18n::tr("Готовая"));
                 let mut pick = None;
-                underline(&egui::ComboBox::from_id_salt("dlg_eq_preset")
-                    .width(170.0)
-                    .selected_text(
-                        EQ_PRESETS
-                            .iter()
-                            .find(|(_, f)| f[..3] == self.form.eq.each_ref().map(|s| s.as_str()))
-                            .map(|(n, _)| *n)
-                            .unwrap_or("своя"),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (i, (n, _)) in EQ_PRESETS.iter().enumerate() {
-                            if ui.selectable_label(false, *n).clicked() {
-                                pick = Some(i);
+                underline(
+                    &egui::ComboBox::from_id_salt("dlg_eq_preset")
+                        .width(170.0)
+                        .selected_text(
+                            EQ_PRESETS
+                                .iter()
+                                .find(|(_, f)| f[..3] == self.form.eq.each_ref().map(|s| s.as_str()))
+                                .map(|(n, _)| *n)
+                                .unwrap_or("своя"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (i, (n, _)) in EQ_PRESETS.iter().enumerate() {
+                                if ui.selectable_label(false, *n).clicked() {
+                                    pick = Some(i);
+                                }
                             }
-                        }
-                    }).response);
+                        })
+                        .response,
+                );
                 if let Some(i) = pick {
                     self.form.set_eq_preset(i);
                 }
@@ -484,11 +497,7 @@ impl DgApp {
                 ui.label(crate::i18n::tr("t от … до"));
                 ui.horizontal(|ui| {
                     for i in 0..2 {
-                        reg(
-                            &mut self.form.fields,
-                            false,
-                            ui.add(egui::TextEdit::singleline(&mut self.form.eq_t[i]).desired_width(78.0)),
-                        );
+                        reg(&mut self.form.fields, false, ui.add(egui::TextEdit::singleline(&mut self.form.eq_t[i]).desired_width(78.0)));
                     }
                 });
                 ui.end_row();
@@ -500,9 +509,7 @@ impl DgApp {
                 // проверка формул на лету
                 let check = eval_const(&self.form.eq_t[0])
                     .and_then(|a| Ok((a, eval_const(&self.form.eq_t[1])?)))
-                    .and_then(|(a, b)| {
-                        eval_curve_eq(self.form.eq.each_ref().map(|s| s.as_str()), a, b, CURVE_EQ_SAMPLES)
-                    });
+                    .and_then(|(a, b)| eval_curve_eq(self.form.eq.each_ref().map(|s| s.as_str()), a, b, CURVE_EQ_SAMPLES));
                 ui.label("");
                 match check {
                     Ok((pts, closed)) => {
@@ -548,11 +555,7 @@ impl DgApp {
             if tool == Tool::NonRuled && self.form.surf_mode == SurfMode::Ellipsoid {
                 for (i, c) in ["Полуось по x", "Полуось по y", "Полуось по z"].iter().enumerate() {
                     ui.label(*c);
-                    reg(
-                        &mut self.form.fields,
-                        true,
-                        ui.add(egui::DragValue::new(&mut self.form.semi[i]).speed(0.5).range(0.1..=1000.0)),
-                    );
+                    reg(&mut self.form.fields, true, ui.add(egui::DragValue::new(&mut self.form.semi[i]).speed(0.5).range(0.1..=1000.0)));
                     ui.end_row();
                 }
             }
@@ -641,26 +644,40 @@ impl DgApp {
         });
         let note = match tool {
             Tool::Point => "✔ — создать по координатам, или щёлкните на эпюре.",
-            Tool::Align => "Создаются копии A → A₀ в совмещённом положении: в поле плоскости проекций они \
+            Tool::Align => {
+                "Создаются копии A → A₀ в совмещённом положении: в поле плоскости проекций они \
                             в натуральную величину и следуют за исходными. На эпюре — пути точек (⊥ оси) и, \
                             для выбранной точки, построение радиуса прямоугольным треугольником. \
-                            «Положение» — промежуточные положения при повороте (наглядно в 3D).",
-            Tool::Move => "Угол: плюс — против часовой стрелки; сдвиг — смещение проекции на эпюре (вправо, вниз). \
+                            «Положение» — промежуточные положения при повороте (наглядно в 3D)."
+            }
+            Tool::Move => {
+                "Угол: плюс — против часовой стрелки; сдвиг — смещение проекции на эпюре (вправо, вниз). \
                            Создаётся перемещённая копия (A → A₁); её проекцию в поле плоскости можно \
-                           перетаскивать — вместе с ней сдвигается вся фигура.",
-            Tool::Rotate => "Плюс — против часовой стрелки на эпюре. Создаётся повёрнутая копия (A → A₁), \
-                             она следует за исходным объектом.",
+                           перетаскивать — вместе с ней сдвигается вся фигура."
+            }
+            Tool::Rotate => {
+                "Плюс — против часовой стрелки на эпюре. Создаётся повёрнутая копия (A → A₁), \
+                             она следует за исходным объектом."
+            }
             Tool::Spline => "✔ / Enter — готово; щелчок по первой точке — замкнуть кривую.",
-            Tool::Bezier => "Кривая проходит через первую и последнюю точки и касается опорной ломаной \
-                             (на эпюре — штриховая). ✔ / Enter — готово; щелчок по первой точке — замкнуть.",
-            Tool::Loft => "Сечения соединяются гладко (два — прямыми); все сечения — замкнутые или все \
-                           незамкнутые. Порядок выбора — порядок сечений.",
-            Tool::Sweep => "С одной направляющей сечение переносится параллельно; с несколькими — точки \
+            Tool::Bezier => {
+                "Кривая проходит через первую и последнюю точки и касается опорной ломаной \
+                             (на эпюре — штриховая). ✔ / Enter — готово; щелчок по первой точке — замкнуть."
+            }
+            Tool::Loft => {
+                "Сечения соединяются гладко (два — прямыми); все сечения — замкнутые или все \
+                           незамкнутые. Порядок выбора — порядок сечений."
+            }
+            Tool::Sweep => {
+                "С одной направляющей сечение переносится параллельно; с несколькими — точки \
                             сечения у начал направляющих скользят по ним, остальные смещаются плавно. \
-                            Начинайте направляющие на сечении.",
-            Tool::CurveEq => "Переменная t; π — pi; функции sin, cos, tan, sqrt, exp, ln, abs, atan2…; \
+                            Начинайте направляющие на сечении."
+            }
+            Tool::CurveEq => {
+                "Переменная t; π — pi; функции sin, cos, tan, sqrt, exp, ln, abs, atan2…; \
                               степень — ^; умножение можно не писать: 2t, 25cos(t). Ось x — к началу координат O, \
-                              y — к наблюдателю, z — вверх.",
+                              y — к наблюдателю, z — вверх."
+            }
             Tool::Ruled => match self.form.ruled_mode {
                 RuledMode::Cylinder => "Образующие ∥ отрезку и равны ему по длине.",
                 RuledMode::CylinderToPlane => "Образующие ∥ прямой, проведены от направляющей до плоскости.",

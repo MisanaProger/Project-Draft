@@ -157,9 +157,7 @@ pub fn add_comment(scene: &mut Scene, target: &str, text: &str, author: &str, ai
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn comments_json(scene: &Scene) -> serde_json::Value {
     let steps = scene.steps();
-    let row = |step: Option<usize>, obj: Option<&str>, c: &Comment| {
-        serde_json::json!({ "step": step, "object": obj, "author": c.author, "text": c.text, "ai": c.ai, "time": c.time })
-    };
+    let row = |step: Option<usize>, obj: Option<&str>, c: &Comment| serde_json::json!({ "step": step, "object": obj, "author": c.author, "text": c.text, "ai": c.ai, "time": c.time });
     let mut out: Vec<serde_json::Value> = scene.comments.iter().map(|c| row(Some(0), None, c)).collect();
     for o in &scene.objects {
         let k = steps.iter().position(|id| *id == o.id).map(|i| i + 1);
@@ -355,18 +353,20 @@ mod tests {
         assert!(matches!(parse("#example=hw3"), Some(Link::Scene(_, true, _))));
         assert!(matches!(parse("demo=poly&play"), Some(Link::Scene(_, true, _))));
         assert!(matches!(parse("demo=aux"), Some(Link::Scene(_, false, _))));
-        assert!(matches!(parse("demo=move&axo=iso"), Some(Link::View(crate::view3d::Axo::Iso, Some(l))) if matches!(*l, Link::Scene(_, false, _))));
-        assert!(matches!(parse("demo=poly&axo=dim&play"), Some(Link::View(crate::view3d::Axo::Dim, Some(l))) if matches!(*l, Link::Scene(_, true, _))));
+        assert!(
+            matches!(parse("demo=move&axo=iso"), Some(Link::View(crate::view3d::Axo::Iso, Some(l))) if matches!(*l, Link::Scene(_, false, _)))
+        );
+        assert!(
+            matches!(parse("demo=poly&axo=dim&play"), Some(Link::View(crate::view3d::Axo::Dim, Some(l))) if matches!(*l, Link::Scene(_, true, _)))
+        );
         assert!(matches!(parse("axo=persp"), Some(Link::View(crate::view3d::Axo::Persp, None))));
         assert!(matches!(parse("demo=move&lang=en"), Some(Link::Lang(true, Some(l))) if matches!(*l, Link::Scene(..))));
         assert!(matches!(parse("lang=ru"), Some(Link::Lang(false, None))));
         assert!(matches!(parse("demo=nope"), Some(Link::Bad(_))));
         assert!(parse("").is_none() && parse("#top").is_none());
         let json = serde_json::to_string(&Scene::demo()).unwrap();
-        let enc: String = json
-            .bytes()
-            .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
-            .collect();
+        let enc: String =
+            json.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
         match parse(&format!("#scene={enc}")) {
             Some(Link::Scene(s, false, _)) => assert_eq!(serde_json::to_string(&*s).unwrap(), json),
             _ => panic!("scene"),

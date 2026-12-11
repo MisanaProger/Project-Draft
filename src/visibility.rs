@@ -365,9 +365,7 @@ mod tests {
         // окружность на поверхности на середине высоты: передняя половина видна, задняя — нет
         let ring: Vec<V3> = (0..=48).map(|i| (sg.grid[i % 48][0] + sg.grid[i % 48][1]) * 0.5).collect();
         let runs = v.split_polyline(&ring, 99);
-        let len = |vis: bool| -> f64 {
-            runs.iter().filter(|r| r.0 == vis).flat_map(|r| r.1.windows(2).map(|w| (w[1] - w[0]).len())).sum()
-        };
+        let len = |vis: bool| -> f64 { runs.iter().filter(|r| r.0 == vis).flat_map(|r| r.1.windows(2).map(|w| (w[1] - w[0]).len())).sum() };
         let (lv, lh) = (len(true), len(false));
         assert!((lv - lh).abs() < 0.05 * (lv + lh), "{lv} {lh}");
         // ось цилиндра внутри — закрыта на π₂

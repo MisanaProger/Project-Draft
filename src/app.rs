@@ -245,11 +245,7 @@ fn kind_icon(def: &Def) -> Icon {
         Def::Bezier { .. } => Icon::Bezier,
         Def::CurveEq { .. } => Icon::CurveEq,
         Def::SurfCyl { .. } | Def::SurfCone { .. } | Def::SurfRuled { .. } => Icon::Ruled,
-        Def::SurfRev { .. }
-        | Def::Sphere { .. }
-        | Def::SphereCP { .. }
-        | Def::Ellipsoid { .. }
-        | Def::Torus { .. } => Icon::NonRuled,
+        Def::SurfRev { .. } | Def::Sphere { .. } | Def::SphereCP { .. } | Def::Ellipsoid { .. } | Def::Torus { .. } => Icon::NonRuled,
         Def::AuxProj { .. } => Icon::AuxPlane,
         Def::PointRot { .. } => Icon::Rotate,
         Def::PointMove { .. } => Icon::Move,
@@ -284,10 +280,7 @@ fn constraint_icon(k: &CKind) -> Icon {
 
 impl DgApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut app: DgApp = cc
-            .storage
-            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
-            .unwrap_or_default();
+        let mut app: DgApp = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         install_fonts(&cc.egui_ctx);
         app.scene.migrate_plane_names();
         set_dark(app.settings.dark);
@@ -297,7 +290,6 @@ impl DgApp {
         app.dirty = true;
         app
     }
-
 }
 
 /// Шрифты: в стандартном шрифте egui буква π похожа на «п», поэтому π берётся
@@ -313,8 +305,11 @@ fn install_fonts(ctx: &egui::Context) {
     });
     fonts.font_data.insert("pi".into(), std::sync::Arc::new(data));
     // ✔ ✓ ✖ ✘ — значки check и xmark из Font Awesome Free (подмножество, SIL OFL)
-    let marks = egui::FontData::from_static(include_bytes!("../assets/fonts/marks.ttf"))
-        .tweak(egui::FontTweak { scale: 0.85, y_offset_factor: 0.05, ..Default::default() });
+    let marks = egui::FontData::from_static(include_bytes!("../assets/fonts/marks.ttf")).tweak(egui::FontTweak {
+        scale: 0.85,
+        y_offset_factor: 0.05,
+        ..Default::default()
+    });
     fonts.font_data.insert("marks".into(), std::sync::Arc::new(marks));
     for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         if let Some(list) = fonts.families.get_mut(&fam) {
@@ -584,13 +579,15 @@ impl DgApp {
         egui::Panel::top("toolbar")
             .frame(egui::Frame::new().fill(gray(250)).inner_margin(egui::Margin::symmetric(8, 3)))
             .show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(gray(238)).inner_margin(egui::Margin::symmetric(8, 3)))
-            .show(ui, |ui| {
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(gray(238)).inner_margin(egui::Margin::symmetric(8, 3))).show(
+            ui,
+            |ui| {
                 ui.horizontal(|ui| {
                     icons::small(ui, self.form.tool.icon());
                     ui.label(RichText::new(self.form.tool.title()).strong());
-                    ui.label(RichText::new(self.status_hint()).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))));
+                    ui.label(
+                        RichText::new(self.status_hint()).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))),
+                    );
                     if let Some((good, msg)) = &self.form.message
                         && (self.form.tool.dialogless() || self.form.tool == Tool::Select)
                     {
@@ -598,20 +595,16 @@ impl DgApp {
                         ui.colored_label(if *good { OK_COLOR } else { red() }, msg);
                     }
                 });
-            });
+            },
+        );
         if self.play.is_some() {
             egui::Panel::bottom("play")
                 .frame(egui::Frame::new().fill(gray(246)).inner_margin(egui::Margin::symmetric(8, 4)))
                 .show(ui, |ui| self.play_panel(ui));
         }
-        egui::Panel::left("tree")
-            .resizable(true)
-            .default_size(250.0)
-            .min_size(170.0)
-            .max_size(600.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.feature_tree(ui, &geo));
-            });
+        egui::Panel::left("tree").resizable(true).default_size(250.0).min_size(170.0).max_size(600.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.feature_tree(ui, &geo));
+        });
 
         let geo = self.scene.evaluate();
         let bx = work_box(&geo);
@@ -667,14 +660,8 @@ impl DgApp {
                     o.visible = false;
                 }
             }
-            let out2 = self
-                .view2d
-                .show(ui, r2d, &mut self.scene, &geo, &bx, &self.settings, &hl, &overlay);
-            let annos: Vec<measure::MResult> = self
-                .measures
-                .iter()
-                .filter_map(|m| measure::eval(m, &self.scene, &geo, &bx))
-                .collect();
+            let out2 = self.view2d.show(ui, r2d, &mut self.scene, &geo, &bx, &self.settings, &hl, &overlay);
+            let annos: Vec<measure::MResult> = self.measures.iter().filter_map(|m| measure::eval(m, &self.scene, &geo, &bx)).collect();
             let p3 = self.view3d.show(ui, r3d, &self.scene, &geo, &bx, &self.settings, &hl, &annos);
             for id in &play_hidden {
                 if let Some(o) = self.scene.get_mut(*id) {
@@ -685,7 +672,11 @@ impl DgApp {
             let sresp = ui.interact(bar, ui.scope_id().with("view_split"), egui::Sense::drag());
             if sresp.hovered() || sresp.dragged() {
                 ctx.set_cursor_icon(if horiz { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
-                ui.painter().rect_filled(bar.shrink2(egui::vec2(if horiz { 1.0 } else { 0.0 }, if horiz { 0.0 } else { 1.0 })), 0.0, with_alpha(SELECT_COLOR, 120));
+                ui.painter().rect_filled(
+                    bar.shrink2(egui::vec2(if horiz { 1.0 } else { 0.0 }, if horiz { 0.0 } else { 1.0 })),
+                    0.0,
+                    with_alpha(SELECT_COLOR, 120),
+                );
             }
             if sresp.dragged()
                 && let Some(pos) = sresp.interact_pointer_pos()
@@ -772,7 +763,13 @@ fn plane_equation(pl: &crate::geom::Plane3) -> String {
         if coef.abs() < 1e-9 {
             continue;
         }
-        let sign = if coef < 0.0 { "−" } else if out.is_empty() { "" } else { "+" };
+        let sign = if coef < 0.0 {
+            "−"
+        } else if out.is_empty() {
+            ""
+        } else {
+            "+"
+        };
         let mag = coef.abs();
         let m = if (mag - 1.0).abs() < 1e-9 { String::new() } else { format!("{}·", fmt(mag)) };
         if out.is_empty() {

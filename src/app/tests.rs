@@ -302,7 +302,8 @@ fn alignment_true_shape() {
     // плоскость уровня совмещать не нужно
     let (mut app, v) = pts_scene(&[("A", V3::new(0.0, 0.0, 10.0)), ("B", V3::new(10.0, 0.0, 10.0)), ("C", V3::new(0.0, 10.0, 10.0))]);
     let al = app.scene.add("α".into(), Def::Plane3P { a: v[0], b: v[1], c: v[2] });
-    let a0 = app.scene.add("A₀".into(), Def::PointAlign { p: v[0], plane: al, onto: Proj::H, level: None, flip: false, frac: 1.0, back: false });
+    let a0 =
+        app.scene.add("A₀".into(), Def::PointAlign { p: v[0], plane: al, onto: Proj::H, level: None, flip: false, frac: 1.0, back: false });
     assert!(matches!(app.scene.evaluate().get(&a0), Some(Geo::Invalid(e)) if e.contains("параллельна")));
 }
 
@@ -379,9 +380,7 @@ fn polyhedra_and_unfold() {
         app.handle_pick(Some(solid), Some(Proj::H));
         let u = app.scene.objects.last().unwrap().id;
         let g = app.scene.evaluate();
-        let (Some(Geo::Sheet(sh)), Some(Geo::Poly(pg))) = (g.get(&u), g.get(&solid)) else {
-            panic!("{:?}", app.form.message)
-        };
+        let (Some(Geo::Sheet(sh)), Some(Geo::Poly(pg))) = (g.get(&u), g.get(&solid)) else { panic!("{:?}", app.form.message) };
         let area: f64 = pg.tris().iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).len() / 2.0).sum();
         assert!((sh.area() - area).abs() < 1e-6 * area, "{} {area}", sh.area());
         // под чертежом: ниже поля π₁
@@ -560,10 +559,7 @@ fn bezier_by_clicks() {
     let pb = V3::new(60.0, 50.0, 60.0);
     let pc = V3::new(30.0, 50.0, 60.0);
     let pd = V3::new(10.0, 10.0, 20.0);
-    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
-        .iter()
-        .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
-        .collect();
+    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)].iter().map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p })).collect();
     let mut app = DgApp { scene: s, ..Default::default() };
     app.set_tool(Tool::Bezier);
     for id in &v {
@@ -665,10 +661,7 @@ fn rotate_parallelogram_together() {
     let pc = V3::new(80.0, 40.0, 25.0);
     let pd = pa + pc - pb;
     let o = s.add("O".into(), Def::Point { p: V3::new(5.0, 5.0, 5.0) });
-    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
-        .iter()
-        .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
-        .collect();
+    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)].iter().map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p })).collect();
     let sides: Vec<Id> = (0..4)
         .map(|i| {
             let (a, b) = (v[i], v[(i + 1) % 4]);
@@ -697,7 +690,8 @@ fn rotate_parallelogram_together() {
     assert_eq!(app.sel.len(), 4);
     let g = app.scene.evaluate();
     let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
-    for (sn, a, b) in [("A₁B₁", "A₁", "B₁"), ("B₁C₁", "B₁", "C₁"), ("C₁D₁", "C₁", "D₁"), ("D₁A₁", "D₁", "A₁")] {
+    for (sn, a, b) in [("A₁B₁", "A₁", "B₁"), ("B₁C₁", "B₁", "C₁"), ("C₁D₁", "C₁", "D₁"), ("D₁A₁", "D₁", "A₁")]
+    {
         let Def::Segment { a: sa, b: sb } = app.scene.get(id(&app, sn)).unwrap().def else { panic!("{sn}") };
         assert_eq!((sa, sb), (id(&app, a), id(&app, b)), "{sn} соединяет общие повёрнутые вершины");
     }
@@ -941,7 +935,8 @@ pub(crate) fn big_scene(n: usize) -> Scene {
 #[test]
 #[ignore]
 fn bench_frame() {
-    let ns: Vec<usize> = std::env::var("BENCH_N").ok().map_or(vec![100, 300, 600], |v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+    let ns: Vec<usize> =
+        std::env::var("BENCH_N").ok().map_or(vec![100, 300, 600], |v| v.split(',').filter_map(|x| x.parse().ok()).collect());
     for n in ns {
         let mut app = DgApp { scene: big_scene(n), ..Default::default() };
         let ctx = egui::Context::default();
@@ -1005,7 +1000,10 @@ fn bench_frame() {
             let _ = app.scene.evaluate();
         }
         let ev = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
-        println!("n={n:4}  objects={:5}  idle={ms:8.2} ms  drag={drag:8.2} ms  pan={pan:8.2} ms  zoom={zoom:8.2} ms  evaluate={ev:7.2} ms", app.scene.objects.len());
+        println!(
+            "n={n:4}  objects={:5}  idle={ms:8.2} ms  drag={drag:8.2} ms  pan={pan:8.2} ms  zoom={zoom:8.2} ms  evaluate={ev:7.2} ms",
+            app.scene.objects.len()
+        );
     }
 }
 
@@ -1147,7 +1145,6 @@ fn tangent_plane_and_normal() {
     assert!(matches!(&g[&bad], Geo::Invalid(e) if e.contains("не лежит")));
 }
 
-
 /// Плоскость по точкам → та же плоскость следами.
 #[test]
 fn plane_to_traces_roundtrip() {
@@ -1273,10 +1270,7 @@ fn axonometry_export() {
     v.capture = true;
     let ctx = egui::Context::default();
     let _ = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
-            ..Default::default()
-        },
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() },
         |ui| {
             let r = ui.max_rect();
             let _ = v.show(ui, r, &scene, &g, &bx, &crate::common::Settings::default(), &[], &[]);
@@ -1292,8 +1286,7 @@ fn axonometry_export() {
 /// Окно задания с вариантом и пошаговой проверкой отрисовывается.
 #[test]
 fn task_window_steps() {
-    let mut app = DgApp::default();
-    app.task_variant = 4;
+    let mut app = DgApp { task_variant: 4, ..Default::default() };
     app.start_task(TaskSrc::Builtin(7));
     let geo = app.scene.evaluate();
     if let Some(ts) = &mut app.task {
@@ -1323,10 +1316,7 @@ fn epure_capture(mut scene: Scene, sheet: bool) -> crate::dxf::Capture {
     let st = crate::common::Settings { sheet_mode: sheet, ..Default::default() };
     let ctx = egui::Context::default();
     let _ = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
-            ..Default::default()
-        },
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), ..Default::default() },
         |ui| {
             let r = ui.max_rect();
             let _ = v.show(ui, r, &mut scene, &g, &bx, &st, &[], &crate::common::Overlay::default());

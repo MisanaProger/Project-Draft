@@ -20,9 +20,9 @@
 //! видимость линии, — а для двух поверхностей вращения, описанных около общей
 //! сферы, распознаётся случай теоремы Монжа.
 
-use crate::geom::{intersect_line_plane, intersect_lines, intersect_planes, Line3, LineLineResult, Plane3, V3};
-use crate::scene::{axis_vec, fmt, Axis, Def, Geo, Id, InterMethod, Scene};
-use crate::sections::{line_hits, slice, slice_by, solid_tris, Polylines, Tri};
+use crate::geom::{Line3, LineLineResult, Plane3, V3, intersect_line_plane, intersect_lines, intersect_planes};
+use crate::scene::{Axis, Def, Geo, Id, InterMethod, Scene, axis_vec, fmt};
+use crate::sections::{Polylines, Tri, line_hits, slice, slice_by, solid_tris};
 use crate::surfaces::SurfGeo;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -74,7 +74,19 @@ pub struct Step {
 
 impl Step {
     fn new(med: Med, sec_a: Polylines, sec_b: Polylines, pts: Vec<V3>, key: bool) -> Step {
-        Step { med, name: String::new(), sec_a, sec_b, pts, key, field: None, aux: Vec::new(), center: None, what: String::new(), level: 0.0 }
+        Step {
+            med,
+            name: String::new(),
+            sec_a,
+            sec_b,
+            pts,
+            key,
+            field: None,
+            aux: Vec::new(),
+            center: None,
+            what: String::new(),
+            level: 0.0,
+        }
     }
 }
 
@@ -168,7 +180,10 @@ pub const METHODS: [InterMethod; 10] = [
 pub enum Axial {
     Center(V3),
     /// Ось; `cyl` — цилиндр (образующие параллельны оси).
-    Axis { line: Line3, cyl: bool },
+    Axis {
+        line: Line3,
+        cyl: bool,
+    },
 }
 
 /// Окружность, заданная замкнутой ломаной: (центр, нормаль, радиус).
@@ -298,9 +313,9 @@ pub fn sphere_center(scene: &Scene, geo: &HashMap<Id, Geo>, a: Id, b: Id) -> Res
         }
         (Axial::Axis { line: l1, .. }, Axial::Axis { line: l2, .. }) => match intersect_lines(l1, l2, tol(l1.p)) {
             LineLineResult::Point(p) => Ok(p),
-            LineLineResult::Parallel => Err(
-                "оси поверхностей параллельны — концентрические сферы неприменимы (подойдут плоскости, ⊥ осям)".into(),
-            ),
+            LineLineResult::Parallel => {
+                Err("оси поверхностей параллельны — концентрические сферы неприменимы (подойдут плоскости, ⊥ осям)".into())
+            }
             LineLineResult::Skew(_) => Err("оси поверхностей скрещиваются — концентрические сферы неприменимы".into()),
         },
     }
@@ -404,15 +419,7 @@ pub fn for_object(scene: &Scene, geo: &HashMap<Id, Geo>, id: Id) -> Option<Rc<Re
 /// Построение линии пересечения `id` поверхностей `a` и `b` способом `method`
 /// с `meds` промежуточными посредниками (опорные добавляются сверх них).
 /// Результат запоминается: пересчёт — только при изменении поверхностей.
-pub fn build(
-    scene: &Scene,
-    geo: &HashMap<Id, Geo>,
-    id: Id,
-    a: Id,
-    b: Id,
-    method: InterMethod,
-    meds: usize,
-) -> Rc<Result<Build, String>> {
+pub fn build(scene: &Scene, geo: &HashMap<Id, Geo>, id: Id, a: Id, b: Id, method: InterMethod, meds: usize) -> Rc<Result<Build, String>> {
     let tris = |i: Id| geo.get(&i).and_then(solid_tris);
     let key = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -461,15 +468,7 @@ struct Ctx<'a> {
     ptol: f64,
 }
 
-fn compute(
-    scene: &Scene,
-    geo: &HashMap<Id, Geo>,
-    id: Id,
-    a: Id,
-    b: Id,
-    method: InterMethod,
-    meds: usize,
-) -> Result<Build, String> {
+fn compute(scene: &Scene, geo: &HashMap<Id, Geo>, id: Id, a: Id, b: Id, method: InterMethod, meds: usize) -> Result<Build, String> {
     let Some(Geo::Curves(curve)) = geo.get(&id) else {
         return Err("линия пересечения не построена".into());
     };
@@ -477,15 +476,7 @@ fn compute(
     let all: Vec<V3> = curve.iter().flat_map(|c| c.0.iter().copied()).collect();
     let Some(first) = all.first() else { return Err("линия пересечения пуста".into()) };
     let (lo, hi) = all.iter().fold((*first, *first), |(l, h), p| (l.min(*p), h.max(*p)));
-    let cx = Ctx {
-        ta: tris(a)?,
-        tb: tris(b)?,
-        curve,
-        na: name(scene, a),
-        nb: name(scene, b),
-        meds,
-        ptol: 1e-3 * (1.0 + (hi - lo).len()),
-    };
+    let cx = Ctx { ta: tris(a)?, tb: tris(b)?, curve, na: name(scene, a), nb: name(scene, b), meds, ptol: 1e-3 * (1.0 + (hi - lo).len()) };
     let method = if method == InterMethod::Auto { suggest(scene, geo, a, b) } else { method };
     let mut bd = Build { method, steps: Vec::new(), center: None, note: None, aux: Vec::new(), marks: Vec::new(), monge: None };
     match method {
@@ -539,9 +530,7 @@ fn plan(cx: &Ctx, g: &dyn Fn(V3) -> f64, desc: bool, mids: Option<Vec<f64>>) -> 
     let mut levels: Vec<Level> = Vec::new();
     for (pts, _) in cx.curve {
         let Some(p0) = pts.first() else { continue };
-        let (pmin, pmax) = pts.iter().fold((*p0, *p0), |(l, h), p| {
-            (if g(*p) < g(l) { *p } else { l }, if g(*p) > g(h) { *p } else { h })
-        });
+        let (pmin, pmax) = pts.iter().fold((*p0, *p0), |(l, h), p| (if g(*p) < g(l) { *p } else { l }, if g(*p) > g(h) { *p } else { h }));
         for p in [pmin, pmax] {
             let v = g(p);
             match levels.iter_mut().find(|l| (l.0 - v).abs() <= vtol) {
@@ -591,13 +580,7 @@ fn plan(cx: &Ctx, g: &dyn Fn(V3) -> f64, desc: bool, mids: Option<Vec<f64>>) -> 
 
 /// Шаги по уровням: посредник `mk(v)` и точки линии, где `g = v`.
 /// `period` — у угловой `g` (переход через разрыв не считается пересечением).
-fn make_steps(
-    cx: &Ctx,
-    g: &dyn Fn(V3) -> f64,
-    period: Option<f64>,
-    levels: Vec<Level>,
-    mk: &dyn Fn(f64) -> Option<Med>,
-) -> Vec<Step> {
+fn make_steps(cx: &Ctx, g: &dyn Fn(V3) -> f64, period: Option<f64>, levels: Vec<Level>, mk: &dyn Fn(f64) -> Option<Med>) -> Vec<Step> {
     let mut out = Vec::new();
     for (v, key, extreme) in levels {
         let Some(med) = mk(v) else { continue };
@@ -751,10 +734,7 @@ fn projecting_case(scene: &Scene, geo: &HashMap<Id, Geo>, a: Id, b: Id, cx: &Ctx
     };
     // плоскости уровня, дающие простое сечение второй поверхности
     let xq = axial(scene, geo, q);
-    let n = [V3::Z, V3::Y, V3::X]
-        .into_iter()
-        .find(|e| simple_for(xq, *e))
-        .unwrap_or(if parallel(d, V3::Z) { V3::Y } else { V3::Z });
+    let n = [V3::Z, V3::Y, V3::X].into_iter().find(|e| simple_for(xq, *e)).unwrap_or(if parallel(d, V3::Z) { V3::Y } else { V3::Z });
     // точки — равномерно по длине вырожденной проекции линии (по очерку проецирующей)
     let flat = |x: V3| x - d * x.dot(d);
     let mut mids = Vec::new();
@@ -857,7 +837,13 @@ fn pencil(scene: &Scene, geo: &HashMap<Id, Geo>, a: Id, b: Id, cx: &Ctx, bd: &mu
                 let w = u * (th + off).cos() + v * (th + off).sin();
                 Plane3::from_point_normal(l.p, l.d.cross(w)).map(Med::Plane)
             });
-            base_n = if l.d.z.abs() > 0.05 { V3::Z } else if l.d.y.abs() > 0.05 { V3::Y } else { V3::X };
+            base_n = if l.d.z.abs() > 0.05 {
+                V3::Z
+            } else if l.d.y.abs() > 0.05 {
+                V3::Y
+            } else {
+                V3::X
+            };
             let what = match (ca, cb) {
                 (Conic::Apex(_), Conic::Apex(_)) => "плоскость пучка через вершины",
                 _ => "плоскость пучка через вершину параллельно образующим цилиндра",
@@ -892,7 +878,8 @@ fn pencil(scene: &Scene, geo: &HashMap<Id, Geo>, a: Id, b: Id, cx: &Ctx, bd: &mu
             let levels = plan(cx, &g, true, None);
             steps = make_steps(cx, &g, None, levels, &|v| Some(Med::Plane(Plane3 { n, d: v })));
             for s in &mut steps {
-                s.what = sect_text(cx, "{M} — плоскость, параллельная образующим обеих поверхностей; сечения — образующие", &s.sec_a, &s.sec_b);
+                s.what =
+                    sect_text(cx, "{M} — плоскость, параллельная образующим обеих поверхностей; сечения — образующие", &s.sec_a, &s.sec_b);
             }
             base_n = if parallel(n, V3::Z) { V3::Y } else { V3::Z };
         }
@@ -1191,10 +1178,7 @@ pub fn shape(parts: &Polylines) -> String {
         return "не пересекает".into();
     }
     let n = parts.len();
-    let radii: Vec<f64> = parts
-        .iter()
-        .filter_map(|(p, closed)| if *closed { circle_of(p, 0.01).map(|c| c.2) } else { None })
-        .collect();
+    let radii: Vec<f64> = parts.iter().filter_map(|(p, closed)| if *closed { circle_of(p, 0.01).map(|c| c.2) } else { None }).collect();
     if radii.len() == n {
         let rs = radii.iter().map(|r| fmt(*r)).collect::<Vec<_>>().join(", ");
         return format!("{} R = {rs}", plural(n, "окружность", "окружности", "окружностей"));
@@ -1257,7 +1241,7 @@ pub fn describe_monge(m: &Monge) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{default_meds, Scene};
+    use crate::scene::{Scene, default_meds};
 
     fn cone_cyl() -> (Scene, Id) {
         let mut s = Scene::default();
@@ -1271,10 +1255,7 @@ mod tests {
         let g2 = s.add("H".into(), Def::Point { p: V3::new(140.0, 45.0, 25.0) });
         let g = s.add("g".into(), Def::Segment { a: g1, b: g2 });
         let cyl = s.add("Φ".into(), Def::SurfCyl { dir: k2, genr: g, bound: None });
-        let l = s.add(
-            "l".into(),
-            Def::SurfInter { a: cone, b: cyl, method: InterMethod::Spheres, meds: default_meds(), step: 0 },
-        );
+        let l = s.add("l".into(), Def::SurfInter { a: cone, b: cyl, method: InterMethod::Spheres, meds: default_meds(), step: 0 });
         (s, l)
     }
 

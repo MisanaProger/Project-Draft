@@ -98,10 +98,7 @@ impl Cam {
         V3::new(c.dot(self.r), c.dot(self.u), c.dot(self.f))
     }
     fn screen(&self, c: V3) -> Pos2 {
-        Pos2::new(
-            self.center.x + (c.x * self.focal / c.z) as f32,
-            self.center.y - (c.y * self.focal / c.z) as f32,
-        )
+        Pos2::new(self.center.x + (c.x * self.focal / c.z) as f32, self.center.y - (c.y * self.focal / c.z) as f32)
     }
     fn point(&self, p: V3) -> Option<Pos2> {
         let c = self.to_cam(p);
@@ -239,7 +236,14 @@ impl View3D {
         let px_per_unit = rect.height() as f64 * 0.5 / ((self.fov * 0.5).tan() * self.dist);
         let far = 1e5;
         let cam = if self.axo == Axo::Persp {
-            Cam { eye: self.target - f * self.dist, r, u, f, focal: rect.height() as f64 * 0.5 / (self.fov * 0.5).tan(), center: rect.center() }
+            Cam {
+                eye: self.target - f * self.dist,
+                r,
+                u,
+                f,
+                focal: rect.height() as f64 * 0.5 / (self.fov * 0.5).tan(),
+                center: rect.center(),
+            }
         } else {
             Cam { eye: self.target - f * far, r, u, f, focal: px_per_unit * far, center: rect.center() }
         };
@@ -250,30 +254,14 @@ impl View3D {
         painter.rect_filled(rect, 0.0, themed(Color32::from_rgb(244, 246, 250), Color32::from_rgb(26, 28, 34)));
         let font = FontId::proportional(14.0);
         let text = |pos: Pos2, anchor: Align2, t: String, font: FontId, col: Color32| {
-            ui.ctx()
-                .fonts_mut(|fv| Shape::text(fv, pos, anchor, t, font, col))
+            ui.ctx().fonts_mut(|fv| Shape::text(fv, pos, anchor, t, font, col))
         };
 
         // --- плоскости проекций
         let (lo, hi) = (bx.min, bx.max);
-        let p1 = vec![
-            V3::new(lo.x, lo.y, 0.0),
-            V3::new(hi.x, lo.y, 0.0),
-            V3::new(hi.x, hi.y, 0.0),
-            V3::new(lo.x, hi.y, 0.0),
-        ];
-        let p2 = vec![
-            V3::new(lo.x, 0.0, lo.z),
-            V3::new(hi.x, 0.0, lo.z),
-            V3::new(hi.x, 0.0, hi.z),
-            V3::new(lo.x, 0.0, hi.z),
-        ];
-        let p3 = vec![
-            V3::new(0.0, lo.y, lo.z),
-            V3::new(0.0, hi.y, lo.z),
-            V3::new(0.0, hi.y, hi.z),
-            V3::new(0.0, lo.y, hi.z),
-        ];
+        let p1 = vec![V3::new(lo.x, lo.y, 0.0), V3::new(hi.x, lo.y, 0.0), V3::new(hi.x, hi.y, 0.0), V3::new(lo.x, hi.y, 0.0)];
+        let p2 = vec![V3::new(lo.x, 0.0, lo.z), V3::new(hi.x, 0.0, lo.z), V3::new(hi.x, 0.0, hi.z), V3::new(lo.x, 0.0, hi.z)];
+        let p3 = vec![V3::new(0.0, lo.y, lo.z), V3::new(0.0, hi.y, lo.z), V3::new(0.0, hi.y, hi.z), V3::new(0.0, lo.y, hi.z)];
         let mut base: Vec<(Vec<V3>, Color32, &str)> = vec![
             (p1, Color32::from_rgba_unmultiplied(120, 160, 220, 50), "π₁"),
             (p2, Color32::from_rgba_unmultiplied(120, 200, 140, 50), "π₂"),
@@ -288,11 +276,7 @@ impl View3D {
         });
         for (poly, col, name) in &base {
             if let Some(sp) = cam.poly(poly) {
-                painter.add(Shape::convex_polygon(
-                    sp.clone(),
-                    *col,
-                    Stroke::new(1.0, gray(170)),
-                ));
+                painter.add(Shape::convex_polygon(sp.clone(), *col, Stroke::new(1.0, gray(170))));
                 // подпись в углу плоскости
                 let corner = poly[2];
                 if let Some(q) = cam.point(corner * 0.92 + centroid(poly) * 0.08) {
@@ -310,13 +294,7 @@ impl View3D {
         for (a, b, name) in axes {
             if let Some((qa, qb)) = cam.seg(a, b) {
                 painter.line_segment([qa, qb], Stroke::new(1.6, axis_color()));
-                painter.text(
-                    qb + (qb - qa).normalized() * 10.0,
-                    Align2::CENTER_CENTER,
-                    name,
-                    FontId::proportional(16.0),
-                    axis_color(),
-                );
+                painter.text(qb + (qb - qa).normalized() * 10.0, Align2::CENTER_CENTER, name, FontId::proportional(16.0), axis_color());
             }
         }
         if let Some(q) = cam.point(V3::ZERO) {
@@ -347,34 +325,20 @@ impl View3D {
                 }
                 occluders.push(Occluder { pl: *pl, poly: poly.clone() });
                 let tri = (pts.len() >= 3).then(|| pts.clone());
-                planes.push((
-                    cam.depth(centroid(&poly)),
-                    poly,
-                    color(o.color),
-                    selected.contains(&o.id),
-                    tri,
-                ));
+                planes.push((cam.depth(centroid(&poly)), poly, color(o.color), selected.contains(&o.id), tri));
             }
         }
         planes.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         for (_, poly, col, sel, tri) in &planes {
             if let Some(sp) = cam.poly(poly) {
                 let fill = with_alpha(*col, if *sel { 85 } else { 55 });
-                let border = if *sel {
-                    Stroke::new(2.5, SELECT_COLOR)
-                } else {
-                    Stroke::new(1.2, with_alpha(*col, 200))
-                };
+                let border = if *sel { Stroke::new(2.5, SELECT_COLOR) } else { Stroke::new(1.2, with_alpha(*col, 200)) };
                 painter.add(Shape::convex_polygon(sp, fill, border));
             }
             if let Some(tri) = tri
                 && let Some(sp) = cam.poly(tri)
             {
-                painter.add(Shape::convex_polygon(
-                    sp,
-                    with_alpha(*col, 70),
-                    Stroke::new(1.0, *col),
-                ));
+                painter.add(Shape::convex_polygon(sp, with_alpha(*col, 70), Stroke::new(1.0, *col)));
             }
         }
 
@@ -395,12 +359,8 @@ impl View3D {
                     };
                     let k = 0.45 + 0.55 * n.normalized().dot(cam.f).abs() as f32;
                     let shade = |v: u8| (v as f32 * k).min(255.0) as u8;
-                    let col = Color32::from_rgba_unmultiplied(
-                        shade(base.r()),
-                        shade(base.g()),
-                        shade(base.b()),
-                        if sel { 230 } else { 200 },
-                    );
+                    let col =
+                        Color32::from_rgba_unmultiplied(shade(base.r()), shade(base.g()), shade(base.b()), if sel { 230 } else { 200 });
                     let depth = cam.depth((tri[0] + tri[1] + tri[2]) / 3.0);
                     tris.push((depth, [a, b, c], col));
                 }
@@ -431,12 +391,7 @@ impl View3D {
                 if let Some((qa, qb)) = cam.seg(pa, pb) {
                     if hid {
                         if st.show_hidden {
-                            out.extend(Shape::dashed_line(
-                                &[qa, qb],
-                                Stroke::new(1.0, with_alpha(stroke.color, 150)),
-                                5.0,
-                                4.0,
-                            ));
+                            out.extend(Shape::dashed_line(&[qa, qb], Stroke::new(1.0, with_alpha(stroke.color, 150)), 5.0, 4.0));
                         }
                     } else {
                         out.push(Shape::line_segment([qa, qb], stroke));
@@ -510,13 +465,7 @@ impl View3D {
                         top.push(Shape::circle_stroke(s, 4.5, Stroke::new(1.0, Color32::WHITE)));
                         hits.push((s, None, o.id));
                         if st.show_labels {
-                            top.push(text(
-                                s + Vec2::new(6.0, -5.0),
-                                Align2::LEFT_BOTTOM,
-                                o.name.clone(),
-                                font.clone(),
-                                c,
-                            ));
+                            top.push(text(s + Vec2::new(6.0, -5.0), Align2::LEFT_BOTTOM, o.name.clone(), font.clone(), c));
                         }
                     }
                 }
@@ -536,17 +485,13 @@ impl View3D {
                         }
                     }
                     if sel && let Some((qa, qb)) = cam.seg(a, b) {
-                        shapes.push(Shape::line_segment(
-                            [qa, qb],
-                            Stroke::new(7.0, with_alpha(SELECT_COLOR, 110)),
-                        ));
+                        shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
                     }
                     draw_vis(a, b, Stroke::new(if sel { 3.0 } else { 2.0 }, col), &mut shapes);
                     if let Some((qa, qb)) = cam.seg(a, b) {
                         hits.push((qa, Some(qb), o.id));
                         if st.show_labels {
-                            let at = qb + (qa - qb).normalized() * 14.0
-                                + (qb - qa).normalized().rot90() * 9.0;
+                            let at = qb + (qa - qb).normalized() * 14.0 + (qb - qa).normalized().rot90() * 9.0;
                             top.push(text(at, Align2::CENTER_CENTER, o.name.clone(), font.clone(), col));
                         }
                     }
@@ -586,10 +531,8 @@ impl View3D {
                         }
                         if st.show_3d_projections {
                             for pp in [V3::new(1.0, 1.0, 0.0), V3::new(1.0, 0.0, 1.0)] {
-                                let q: Vec<Pos2> = p
-                                    .iter()
-                                    .filter_map(|v| cam.point(V3::new(v.x * pp.x, v.y * pp.y, v.z * pp.z)))
-                                    .collect();
+                                let q: Vec<Pos2> =
+                                    p.iter().filter_map(|v| cam.point(V3::new(v.x * pp.x, v.y * pp.y, v.z * pp.z))).collect();
                                 shapes.push(Shape::line(q, thin(col)));
                             }
                         }
@@ -607,11 +550,7 @@ impl View3D {
                     }
                 }
                 Geo::Surface(sg) => {
-                    let dark = Color32::from_rgb(
-                        (col.r() as f32 * 0.6) as u8,
-                        (col.g() as f32 * 0.6) as u8,
-                        (col.b() as f32 * 0.6) as u8,
-                    );
+                    let dark = Color32::from_rgb((col.r() as f32 * 0.6) as u8, (col.g() as f32 * 0.6) as u8, (col.b() as f32 * 0.6) as u8);
                     for line in sg.boundaries() {
                         let q: Vec<Pos2> = line.iter().filter_map(|v| cam.point(*v)).collect();
                         shapes.push(Shape::line(q.clone(), Stroke::new(if sel { 3.0 } else { 1.8 }, dark)));
@@ -634,11 +573,7 @@ impl View3D {
                     }
                 }
                 Geo::Poly(pg) => {
-                    let dark = Color32::from_rgb(
-                        (col.r() as f32 * 0.5) as u8,
-                        (col.g() as f32 * 0.5) as u8,
-                        (col.b() as f32 * 0.5) as u8,
-                    );
+                    let dark = Color32::from_rgb((col.r() as f32 * 0.5) as u8, (col.g() as f32 * 0.5) as u8, (col.b() as f32 * 0.5) as u8);
                     for (a, b) in pg.edges() {
                         if let Some((qa, qb)) = cam.seg(a, b) {
                             shapes.push(Shape::line_segment([qa, qb], Stroke::new(if sel { 3.0 } else { 1.6 }, dark)));
@@ -932,8 +867,8 @@ fn mediator(cam: &Cam, s: &crate::mediators::Step, cur: bool, acc: Color32, shap
             }
             let pad = 6.0;
             let base = pl.n * pl.d;
-            let corners = [(u0 - pad, v0 - pad), (u1 + pad, v0 - pad), (u1 + pad, v1 + pad), (u0 - pad, v1 + pad)]
-                .map(|(x, y)| base + u * x + v * y);
+            let corners =
+                [(u0 - pad, v0 - pad), (u1 + pad, v0 - pad), (u1 + pad, v1 + pad), (u0 - pad, v1 + pad)].map(|(x, y)| base + u * x + v * y);
             let sp = cam.poly(&corners)?;
             let at = sp[2];
             shapes.push(Shape::convex_polygon(sp, with_alpha(acc, if cur { 55 } else { 14 }), edge));

@@ -74,16 +74,13 @@ impl DgApp {
             let pr = projs[0];
             if projs.iter().any(|p| *p != pr) {
                 self.set_tool(t);
-                self.form.message = Some((
-                    false,
-                    "Ограничение не может связывать объекты разных полей эпюра — выберите объекты заново".into(),
-                ));
+                self.form.message =
+                    Some((false, "Ограничение не может связывать объекты разных полей эпюра — выберите объекты заново".into()));
                 return;
             }
             let Some(pr) = pr else {
                 self.set_tool(t);
-                self.form.message =
-                    Some((false, "Ограничения задаются на эпюре — щёлкните проекции объектов".into()));
+                self.form.message = Some((false, "Ограничения задаются на эпюре — щёлкните проекции объектов".into()));
                 return;
             };
             self.set_tool(t);
@@ -228,11 +225,9 @@ impl DgApp {
             return Vec::new();
         }
         let c = self.form.slots[0];
-        let (Some(f), Some(pc), Ok(pts)) = (
-            Self::rot_plane_ref(self.rot_plane()).frame(geo),
-            geo.get(&c).and_then(|x| x.as_point()),
-            self.rot_all_points(),
-        ) else {
+        let (Some(f), Some(pc), Ok(pts)) =
+            (Self::rot_plane_ref(self.rot_plane()).frame(geo), geo.get(&c).and_then(|x| x.as_point()), self.rot_all_points())
+        else {
             return Vec::new();
         };
         pts.iter()
@@ -455,8 +450,7 @@ impl DgApp {
             match c.obj {
                 Some(id) if self.scene.get(id).is_some_and(|o| o.def.kind() == Kind::Surface) => {
                     self.form.slots.push(id);
-                    self.form.message =
-                        Some((true, "Щёлкните место точки в любом поле (внутри проекции поверхности).".into()));
+                    self.form.message = Some((true, "Щёлкните место точки в любом поле (внутри проекции поверхности).".into()));
                 }
                 _ => self.form.message = Some((false, "Сначала щёлкните поверхность".into())),
             }
@@ -483,10 +477,7 @@ impl DgApp {
         if free(&first) {
             return first;
         }
-        (1..=9)
-            .map(|i| format!("{n}₀{}", crate::view2d::subscript(i)))
-            .find(free)
-            .unwrap_or_else(|| format!("{n}₀*"))
+        (1..=9).map(|i| format!("{n}₀{}", crate::view2d::subscript(i))).find(free).unwrap_or_else(|| format!("{n}₀*"))
     }
 
     pub(super) fn delete_object(&mut self, id: Id) {
@@ -555,7 +546,7 @@ impl DgApp {
                 (Some(_), Some(_)) => {
                     // точка на плоскости / прямой: основание совпадает с ней
                     self.scene.objects.retain(|o| o.id != id);
-                    if let Some(Def::PointFoot { to, .. }) = self.form.build_object().ok() {
+                    if let Ok(Def::PointFoot { to, .. }) = self.form.build_object() {
                         let to_plane = g.get(&to).and_then(|x| x.as_plane()).is_some();
                         if to_plane {
                             let nm = self.scene.suggest_name(Kind::Linear);
@@ -621,10 +612,8 @@ impl DgApp {
                 let (a, b) = (proj.uv(l.p), proj.uv(l.p + l.d));
                 if (a.0 - b.0).hypot(a.1 - b.1) < 1e-9 * l.d.len().max(1.0) {
                     let ln = o_name(&self.scene, line);
-                    self.form.message = Some((
-                        false,
-                        format!("Прямая {} проецируется в точку — направление не определено", crate::common::sub(&ln, i)),
-                    ));
+                    self.form.message =
+                        Some((false, format!("Прямая {} проецируется в точку — направление не определено", crate::common::sub(&ln, i))));
                     return;
                 }
             }
@@ -658,13 +647,7 @@ impl DgApp {
             self.form.message = Some((false, e));
             return;
         }
-        let text = self
-            .scene
-            .constraints
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| constraints::describe(c, &self.scene))
-            .unwrap_or_default();
+        let text = self.scene.constraints.iter().find(|c| c.id == id).map(|c| constraints::describe(c, &self.scene)).unwrap_or_default();
         self.form.last_dim = value.is_some().then_some(id);
         // размер — сразу открыть поле ввода значения на чертеже (как в Onshape)
         if let Some(v) = value {
@@ -683,11 +666,7 @@ impl DgApp {
     }
 
     /// Как `apply_checked`; `keep` — точки, которые решатель по возможности не двигает.
-    pub(super) fn apply_checked_keeping(
-        &mut self,
-        f: impl FnOnce(&mut Scene) -> Id,
-        keep: &[(Id, [bool; 3])],
-    ) -> Result<(), String> {
+    pub(super) fn apply_checked_keeping(&mut self, f: impl FnOnce(&mut Scene) -> Id, keep: &[(Id, [bool; 3])]) -> Result<(), String> {
         let before_ok = constraints::max_error(&self.scene) <= constraints::SATISFIED;
         let snapshot = self.scene.clone();
         let subject = f(&mut self.scene);
@@ -703,14 +682,8 @@ impl DgApp {
             return Ok(());
         }
         let culprits = constraints::conflict_set(&self.scene, subject);
-        let desc = |id: Id| {
-            self.scene
-                .constraints
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| constraints::describe(c, &self.scene))
-                .unwrap_or_default()
-        };
+        let desc =
+            |id: Id| self.scene.constraints.iter().find(|c| c.id == id).map(|c| constraints::describe(c, &self.scene)).unwrap_or_default();
         let what = desc(subject);
         let msg = if culprits.is_empty() {
             format!("«{what}» невыполнимо при остальных ограничениях — изменение отменено")
@@ -829,8 +802,7 @@ impl DgApp {
         let Some(&(aux, aux_pr)) = picks.iter().find(|p| is_aux(&self.scene, p.0)) else { return false };
         self.form.reset_input();
         if !matches!(tool, Tool::Parallel | Tool::Perp) {
-            self.form.message =
-                Some((false, "К оси доп. плоскости применимы только параллельность и перпендикулярность".into()));
+            self.form.message = Some((false, "К оси доп. плоскости применимы только параллельность и перпендикулярность".into()));
             return true;
         }
         let g = self.scene.evaluate();
@@ -849,14 +821,8 @@ impl DgApp {
             && let Some((_, Some(pr))) = others.iter().find(|p| p.1.is_some_and(|pr| pr != ag.base))
         {
             let an = o_name(&self.scene, aux);
-            self.form.message = Some((
-                false,
-                format!(
-                    "Ось {an} лежит в поле {} — укажите проекции там, а не в поле {}",
-                    ag.base.name(),
-                    pr.name()
-                ),
-            ));
+            self.form.message =
+                Some((false, format!("Ось {an} лежит в поле {} — укажите проекции там, а не в поле {}", ag.base.name(), pr.name())));
             return true;
         }
         let kind = |id: Id| self.scene.get(id).map(|o| o.def.kind());
@@ -878,8 +844,7 @@ impl DgApp {
             [Some(Kind::Linear)] => (others[0].0, None),
             [Some(Kind::Point), Some(Kind::Point)] => (others[0].0, Some(others[1].0)),
             _ => {
-                self.form.message =
-                    Some((false, "Ось доп. плоскости связывается с прямой (отрезком) или двумя точками".into()));
+                self.form.message = Some((false, "Ось доп. плоскости связывается с прямой (отрезком) или двумя точками".into()));
                 return true;
             }
         };
@@ -913,8 +878,7 @@ impl DgApp {
         let pos = |s: &Scene, id: Id| s.objects.iter().position(|o| o.id == id);
         let ai = pos(&self.scene, aux).unwrap_or(0);
         if al.refs().iter().any(|r| pos(&self.scene, *r).is_some_and(|i| i > ai)) {
-            let (mv, keep): (Vec<Object>, Vec<Object>) =
-                self.scene.objects.drain(..).partition(|o| deps.contains(&o.id));
+            let (mv, keep): (Vec<Object>, Vec<Object>) = self.scene.objects.drain(..).partition(|o| deps.contains(&o.id));
             self.scene.objects = keep;
             self.scene.objects.extend(mv);
         }
@@ -928,8 +892,7 @@ impl DgApp {
             return true;
         }
         let an = o_name(&self.scene, aux);
-        self.form.message =
-            Some((true, format!("Ось {an} {} {}", if perp { "⊥" } else { "∥" }, align_name(&self.scene, &al, None))));
+        self.form.message = Some((true, format!("Ось {an} {} {}", if perp { "⊥" } else { "∥" }, align_name(&self.scene, &al, None))));
         self.dirty = true;
         true
     }

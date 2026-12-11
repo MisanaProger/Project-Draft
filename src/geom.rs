@@ -23,11 +23,7 @@ impl V3 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
     pub fn cross(self, o: V3) -> V3 {
-        V3::new(
-            self.y * o.z - self.z * o.y,
-            self.z * o.x - self.x * o.z,
-            self.x * o.y - self.y * o.x,
-        )
+        V3::new(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
     }
     pub fn len(self) -> f64 {
         self.dot(self).sqrt()
@@ -179,11 +175,7 @@ pub fn intersect_lines(a: Line3, b: Line3, tol: f64) -> LineLineResult {
     let pa = a.p + a.d * s;
     let pb = b.p + b.d * t;
     let dist = (pa - pb).len();
-    if dist > tol {
-        LineLineResult::Skew(dist)
-    } else {
-        LineLineResult::Point((pa + pb) * 0.5)
-    }
+    if dist > tol { LineLineResult::Skew(dist) } else { LineLineResult::Point((pa + pb) * 0.5) }
 }
 
 pub fn intersect_line_plane(l: Line3, pl: Plane3) -> Option<V3> {
@@ -258,20 +250,8 @@ impl Aabb {
 
     /// Многоугольник сечения параллелепипеда плоскостью (упорядоченный по обходу).
     pub fn clip_plane(&self, pl: Plane3) -> Vec<V3> {
-        const EDGES: [(usize, usize); 12] = [
-            (0, 1),
-            (1, 2),
-            (2, 3),
-            (3, 0),
-            (4, 5),
-            (5, 6),
-            (6, 7),
-            (7, 4),
-            (0, 4),
-            (1, 5),
-            (2, 6),
-            (3, 7),
-        ];
+        const EDGES: [(usize, usize); 12] =
+            [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)];
         let c = self.corners();
         let mut pts: Vec<V3> = Vec::new();
         for (i, j) in EDGES {
@@ -279,11 +259,7 @@ impl Aabb {
             let da = pl.signed_dist(a);
             let db = pl.signed_dist(b);
             if (da <= 0.0 && db >= 0.0) || (da >= 0.0 && db <= 0.0) {
-                let p = if (da - db).abs() < 1e-12 {
-                    a
-                } else {
-                    a + (b - a) * (da / (da - db))
-                };
+                let p = if (da - db).abs() < 1e-12 { a } else { a + (b - a) * (da / (da - db)) };
                 if !pts.iter().any(|q| (*q - p).len() < 1e-7) {
                     pts.push(p);
                 }
