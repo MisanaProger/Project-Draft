@@ -54,6 +54,10 @@ pub struct Settings {
     pub author: String,
     /// Озвучивать пояснения пошагового просмотра (синтез речи браузера).
     pub voice: bool,
+    /// Голос озвучки (имя голоса браузера; пусто — лучший русский).
+    pub voice_name: String,
+    /// Скорость речи (1 — обычная).
+    pub voice_rate: f32,
 }
 
 impl Default for Settings {
@@ -80,6 +84,8 @@ impl Default for Settings {
             split: 0.5,
             author: String::new(),
             voice: false,
+            voice_name: String::new(),
+            voice_rate: 1.0,
         }
     }
 }

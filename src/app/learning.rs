@@ -22,6 +22,9 @@ impl DgApp {
         };
         p.step = p.step.min(n);
         let voice_on = self.settings.voice && voice::available();
+        if voice_on {
+            voice::set_prefs(&self.settings.voice_name, self.settings.voice_rate);
+        }
         if p.playing {
             // с озвучкой шаг не меняется, пока пояснение не дочитано до конца
             // (событие `end` синтеза речи); затем — пауза 0,7 с
@@ -86,6 +89,9 @@ impl DgApp {
                             voice::stop();
                         }
                     }
+                    ui.menu_button("Голос", |ui| voice_menu(ui, &mut self.settings, &mut self.spoken))
+                        .response
+                        .on_hover_text("Выбор голоса и скорости озвучки");
                 }
             });
         });
@@ -591,4 +597,38 @@ impl Author {
 fn short_time(t: &str) -> String {
     let t = t.replace('T', " ");
     t.get(..16).unwrap_or(&t).to_string()
+}
+
+/// Настройки озвучки: голос, скорость, проверка.
+fn voice_menu(ui: &mut egui::Ui, settings: &mut Settings, spoken: &mut Option<String>) {
+    ui.set_min_width(320.0);
+    let list = voice::voices();
+    if list.is_empty() {
+        ui.label("В системе нет русских голосов: установите русский язык с голосом в настройках ОС или откройте сайт в Edge или Chrome.");
+    }
+    let cur =
+        if settings.voice_name.is_empty() { "Автоматически (лучший)".to_string() } else { settings.voice_name.clone() };
+    let mut changed = false;
+    egui::ComboBox::from_label("Голос").selected_text(cur).width(240.0).show_ui(ui, |ui| {
+        changed |= ui.selectable_value(&mut settings.voice_name, String::new(), "Автоматически (лучший)").changed();
+        for name in &list {
+            changed |= ui.selectable_value(&mut settings.voice_name, name.clone(), name).changed();
+        }
+    });
+    changed |= ui.add(egui::Slider::new(&mut settings.voice_rate, 0.6..=1.6).step_by(0.05).text("Скорость")).changed();
+    if ui.button("Проверить").clicked() || changed {
+        voice::set_prefs(&settings.voice_name, settings.voice_rate);
+        voice::speak("Плоскость α ⊥ π₁, угол наклона 30°, цилиндр Ø60.");
+        *spoken = None;
+    }
+    ui.separator();
+    ui.label(
+        RichText::new(
+            "Лучше всего звучат нейросетевые голоса «Microsoft Svetlana / Dmitry Online (Natural)» — \
+             они есть в браузере Edge (Windows, macOS, Android). В Chrome — «Google русский». \
+             Системные голоса (Milena, Microsoft Irina) звучат механически.",
+        )
+        .small()
+        .weak(),
+    );
 }
