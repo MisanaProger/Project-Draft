@@ -24,6 +24,7 @@ mod dialog;
 mod form;
 mod learning;
 mod link;
+mod voice;
 pub(crate) use link::pct_decode as link_pct_decode;
 mod panels;
 mod picking;
@@ -121,6 +122,8 @@ pub struct DgApp {
     /// Набираемый комментарий к шагу пошагового просмотра.
     #[serde(skip)]
     comment_draft: String,
+    /// Последнее озвученное пояснение (чтобы не повторять).
+    spoken: Option<String>,
 }
 
 /// Пошаговый просмотр: сколько шагов (видимых объектов в порядке построения) показано.
@@ -197,6 +200,7 @@ impl Default for DgApp {
             task_import: None,
             task_author: None,
             comment_draft: String::new(),
+            spoken: None,
             plane_menu: None,
         }
     }

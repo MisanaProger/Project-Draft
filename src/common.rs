@@ -52,6 +52,8 @@ pub struct Settings {
     pub split: f32,
     /// Имя автора комментариев к шагам.
     pub author: String,
+    /// Озвучивать пояснения пошагового просмотра (синтез речи браузера).
+    pub voice: bool,
 }
 
 impl Default for Settings {
@@ -77,6 +79,7 @@ impl Default for Settings {
             english: false,
             split: 0.5,
             author: String::new(),
+            voice: false,
         }
     }
 }
