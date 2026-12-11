@@ -43,6 +43,8 @@
     <link data-trunk rel="copy-file" href="assets/logo.png" />
     <link data-trunk rel="copy-file" href="web/manifest.webmanifest" />
     <link data-trunk rel="copy-file" href="web/sw.js" />
+    <link data-trunk rel="copy-file" href="web/piper.js" />
+    <link data-trunk rel="copy-file" href="web/piper-worker.js" />
     <link rel="manifest" href="manifest.webmanifest" />
     <meta name="theme-color" content="#f6f6f2" />
     <link data-trunk rel="copy-file" href="llms.txt" />
@@ -104,6 +106,9 @@
         <p style="font-size:16px">Project Draft<br>Запуск приложения…</p>
         <div class="lds-dual-ring"></div>
     </div>
+    <!-- Нейросетевой голос озвучки (Piper): сам скрипт маленький, голос и библиотеки
+         загружаются, только когда пользователь выберет его в меню «Голос». -->
+    <script src="piper.js"></script>
     <script>
         // Установка как приложения (PWA) и работа без сети.
         if ("serviceWorker" in navigator && location.protocol !== "file:") {
