@@ -414,7 +414,7 @@ impl DgApp {
                         .weak(),
                     );
                     egui::ScrollArea::vertical().id_salt("tutor_prompt").max_height(140.0).show(ui, |ui| {
-                        ui.label(RichText::new(q).monospace().small());
+                        ui.label(RichText::new(q).small());
                     });
                     ui.horizontal(|ui| {
                         if ui.button("Копировать").clicked() {
