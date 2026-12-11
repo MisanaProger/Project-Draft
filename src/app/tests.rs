@@ -1290,11 +1290,12 @@ fn axonometry_export() {
 #[test]
 fn task_window_steps() {
     let mut app = DgApp { task_variant: 4, ..Default::default() };
-    app.start_task(TaskSrc::Builtin(7));
+    let k = crate::tasks::TASKS.iter().position(|t| t.id == "point-plane-distance").unwrap();
+    app.start_task(TaskSrc::Builtin(k));
     let geo = app.scene.evaluate();
     if let Some(ts) = &mut app.task {
         assert_eq!(ts.variant, 4);
-        ts.steps = Some(crate::tasks::check_steps(&crate::tasks::TASKS[7], &app.scene, &geo, &ts.given));
+        ts.steps = Some(crate::tasks::check_steps(&crate::tasks::TASKS[k], &app.scene, &geo, &ts.given));
     }
     app.tasks_win = true;
     let ctx = egui::Context::default();
