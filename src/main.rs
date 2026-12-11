@@ -3,28 +3,20 @@
 
 mod app;
 mod common;
-mod constraints;
 mod draw;
 mod dxf;
 mod export;
-mod expr;
-mod geom;
 mod gost;
 mod gostfont;
 mod history;
-mod homework;
 mod i18n;
 mod icons;
-mod measure;
-mod mediators;
-mod scene;
-mod sections;
-mod surfaces;
-mod tasks;
-mod unfold;
 mod view2d;
 mod view3d;
 mod visibility;
+
+// Ядро (без интерфейса) — в крейте pd_core; пути crate::scene и т. п. сохраняются.
+use pd_core::{constraints, expr, geom, homework, measure, mediators, scene, sections, surfaces, tasks};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {

@@ -1919,9 +1919,7 @@ pub(crate) fn annotations_svg(scene: &Scene, geo: &HashMap<Id, Geo>) -> (Vec<(St
 }
 
 /// Цифра нижним индексом.
-pub fn subscript(n: u8) -> char {
-    ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'][(n % 10) as usize]
-}
+pub use pd_core::names::subscript;
 
 /// Отсечь отрезок прямоугольником (Лианг–Барски).
 /// Штриховка по ГОСТ 2.306: тонкие параллельные линии под 45° к рамке с шагом

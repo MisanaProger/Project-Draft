@@ -805,7 +805,7 @@ pub fn align_name(scene: &Scene, al: &AuxAlign, idx: Option<u8>) -> String {
         .map(|id| {
             let n = scene.get(*id).map(|o| o.name.clone()).unwrap_or("?".into());
             match idx {
-                Some(i) => crate::common::sub(&n, i),
+                Some(i) => crate::names::sub(&n, i),
                 None => n,
             }
         })
@@ -902,7 +902,7 @@ pub struct Scene {
     pub constraints: Vec<Constraint>,
     /// Лист чертежа: формат, масштаб, основная надпись.
     #[serde(default)]
-    pub sheet: crate::gost::SheetDoc,
+    pub sheet: crate::sheet::SheetDoc,
     /// Условие задачи / описание примера (показывается в начале пошагового просмотра).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
@@ -1006,7 +1006,7 @@ impl Scene {
             Kind::Plane => PLANE_NAMES.iter().map(|s| s.to_string()).collect(),
             Kind::Curve => ["k", "l", "n", "q", "r", "s", "t", "u", "v", "w"].iter().map(|s| s.to_string()).collect(),
             Kind::Aux => ["π₄", "π₅", "π₆", "π₇", "π₈"].iter().map(|s| s.to_string()).collect(),
-            Kind::Epure => (1..=9).map(|i| format!("c{}", crate::view2d::subscript(i))).collect(),
+            Kind::Epure => (1..=9).map(|i| format!("c{}", crate::names::subscript(i))).collect(),
             Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"].iter().map(|s| s.to_string()).collect(),
         };
         for round in 0.. {
@@ -1618,8 +1618,8 @@ impl Scene {
         // по сечениям: окружность, эллипс (дугами не задать — окружность через 3 точки), окружность
         let mut sects = Vec::new();
         for (i, (x, z, r)) in [(130.0, 0.0, 16.0), (125.0, 25.0, 26.0), (132.0, 55.0, 12.0)].iter().enumerate() {
-            let c = s.add(format!("O{}", crate::view2d::subscript(i as u8 + 1)), Def::Point { p: V3::new(*x, 45.0, *z) });
-            sects.push(s.add(format!("k{}", crate::view2d::subscript(i as u8 + 1)), Def::Circle { c, axis: Axis::Z, r: *r }));
+            let c = s.add(format!("O{}", crate::names::subscript(i as u8 + 1)), Def::Point { p: V3::new(*x, 45.0, *z) });
+            sects.push(s.add(format!("k{}", crate::names::subscript(i as u8 + 1)), Def::Circle { c, axis: Axis::Z, r: *r }));
         }
         let lf = s.add("Φ".into(), Def::SurfLoft { sects });
         // кинематическая: сечение — дуга ABC, направляющие из A и C

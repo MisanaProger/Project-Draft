@@ -282,7 +282,7 @@ mod tests {
         let ac = s.add("AC".into(), Def::Segment { a, b: c });
         let pl = s.add("α".into(), Def::PlaneLevel { axis: crate::scene::Axis::Z, value: 0.0 });
         let g = s.evaluate();
-        let bx = crate::common::work_box(&g);
+        let bx = crate::names::work_box(&g);
         let ev = |k: MKind, a: Id, b: Option<Id>| eval(&Measure { kind: k, a, b }, &s, &g, &bx).unwrap().text;
         assert!(ev(MKind::Dist, ab, None).ends_with("= 5"));
         assert!(ev(MKind::Angle, ab, Some(ac)).contains("90°"));

@@ -351,7 +351,7 @@ pub fn describe(c: &Constraint, scene: &Scene) -> String {
 /// Имя проекции: «A» → «A″», «AB» → «A″B″» (штрихи у каждой заглавной буквы
 /// имени из букв), иначе «a″».
 pub fn proj_name(name: &str, idx: u8) -> String {
-    crate::common::sub(name, idx)
+    crate::names::sub(name, idx)
 }
 
 /// Короткий значок ограничения для подписи на чертеже.
