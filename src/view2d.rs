@@ -1955,10 +1955,10 @@ fn hatch(edges: &[(Pos2, Pos2)], step: f32, origin: Pos2) -> Vec<(Pos2, Pos2)> {
             }
         }
         ts.sort_by(f32::total_cmp);
-        for pair in ts.chunks_exact(2) {
-            if pair[1] - pair[0] > 0.5 {
+        for &[t0, t1] in ts.as_chunks::<2>().0 {
+            if t1 - t0 > 0.5 {
                 let at = |t: f32| origin + w * s + u * t;
-                out.push((at(pair[0]), at(pair[1])));
+                out.push((at(t0), at(t1)));
             }
         }
     }
