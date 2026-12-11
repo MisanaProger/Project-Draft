@@ -22,6 +22,8 @@ JavaScript страница показывает только «Запуск п�
    (меню «Файл → Открыть сцену из файла…»).
 3. **Управлять открытой страницей** (если у вас есть браузер): `window.projectDraft`.
 4. **Создать задание с автопроверкой** — JSON заданий, ссылка `#tasks=…`.
+5. **Помочь студенту с встроенным заданием** — ссылка `#task=<id>&v=<вариант>`, отчёт о решении
+   `projectDraft.getTaskReport()` или `pd-check check` (раздел «Репетитор»).
 
 ## Адрес страницы
 
@@ -41,6 +43,7 @@ JavaScript страница показывает только «Запуск п�
 | `#draw=<запись>` | построение в короткой записи (раздел «Ссылка с решением») |
 | `#scene=<JSON>` | сцена (URL-кодированный JSON, формат ниже) |
 | `#tasks=<JSON>` | окно импорта заданий с этим текстом |
+| `#task=<id>&v=<N>` | встроенное задание, вариант N (`#task=cone-section&v=17`) |
 
 Добавка `&play` открывает сцену в пошаговом просмотре: `#demo=aux&play`,
 `#scene=…&play`. Для длинных сцен (> ~30 КБ) лучше файл, а не ссылка.
@@ -150,6 +153,7 @@ projectDraft.loadTasks(json)     // открыть окно импорта за�
 projectDraft.open("example=hw2") // то же, что адрес #example=hw2
 projectDraft.addComment(3, "Почему здесь горизонталь?", "Claude") // комментарий к шагу
 projectDraft.getComments()       // → JSON всех комментариев к шагам
+projectDraft.getTaskReport()     // → отчёт о решении открытого задания (JSON) или null
 ```
 
 Интерфейс появляется после загрузки WebAssembly (1–3 с). `getScene()` обновляется не
@@ -299,6 +303,27 @@ projectDraft.getComments()       // → JSON всех комментариев �
   (см. «Пояснения к шагам»).
 
 Полные примеры: откройте `#example=hw1` … и вызовите `projectDraft.getScene()`.
+
+## Репетитор: встроенные задания
+
+24 задачи по темам: точка и прямая, плоскость, взаимное положение, метрические задачи,
+поверхности и многогранники, пересечение поверхностей и развёртки. id: `true-length`,
+`line-traces`, `divide-segment`, `point-in-plane`, `main-lines`, `plane-traces`,
+`parallel-plane`, `line-plane`, `two-planes`, `plane-parallel-to-line`,
+`point-plane-distance`, `point-line-distance`, `perpendicular-plane`,
+`parallel-lines-distance`, `cone-point`, `cone-section`, `sphere-section`,
+`pyramid-section`, `sphere-line`, `cone-line`, `sphere-cylinder`, `pyramid-unfold`,
+`prism-unfold`, `cone-unfold`.
+
+Отчёт о решении (`getTaskReport()` или `pd-check check <id> -v N scene.json`):
+`answers[]` — `what`, `ok`, `by` (какой объект совпал), `diagnosis` (что не так: «горизонтальная
+проекция верна, ошибка по высоте z», «плоскость параллельна верной, но сдвинута»);
+`steps[]` — `text`, `done` (true / false / null — шаг не проверяется); `next_step`;
+`construction[]` — что построено (`name`, `what`, `error`).
+
+Как помогать: не стройте ответ за студента. Назовите ошибку из `diagnosis` или следующий шаг из
+`next_step`, объясните, почему так строят, и задайте один наводящий вопрос. Готовый текст
+такого запроса даёт `pd-check prompt`.
 
 ## Задания с автопроверкой (JSON)
 

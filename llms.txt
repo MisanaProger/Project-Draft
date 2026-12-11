@@ -71,6 +71,8 @@ https://misanaproger.github.io/Project-Draft/#draw=A(95,10,15);B(55,60,65);C(15,
 - `#draw=<короткая запись>` — открыть своё построение (см. выше).
 - `#scene=<encodeURIComponent(JSON сцены)>` — открыть свою сцену.
 - `#tasks=<encodeURIComponent(JSON заданий)>` — импорт заданий.
+- `#task=<id>&v=<вариант>` — встроенное задание (24 задачи по 6 темам курса), например
+  `#task=cone-section&v=17`. Список id: `pd-check list` (см. ниже) или README.
 
 ## JavaScript (в открытой странице, после загрузки)
 
@@ -78,6 +80,9 @@ https://misanaproger.github.io/Project-Draft/#draw=A(95,10,15);B(55,60,65);C(15,
 - `projectDraft.setScene(json)` — открыть сцену.
 - `projectDraft.getLink()` — ссылка на страницу с текущей сценой (`#scene=…`), чтобы отдать пользователю.
 - `projectDraft.loadTasks(json)` — импорт заданий.
+- `projectDraft.getTaskReport()` — отчёт о решении открытого встроенного задания (JSON: answers с
+  `ok` и `diagnosis` — что построено не так, steps с `done`, next_step, construction) или null.
+  Помогая студенту, не решайте за него: укажите ошибку из diagnosis и следующий шаг.
 - `projectDraft.open("example=hw2")` — то же, что фрагмент адреса.
 - `projectDraft.addComment(шаг, текст, автор)` — комментарий (обсуждение, не пояснение) к шагу учебного режима
   (шаг — номер, 0 — условие, или имя объекта); помечается как оставленный ИИ.
@@ -100,6 +105,13 @@ https://misanaproger.github.io/Project-Draft/#draw=A(95,10,15);B(55,60,65);C(15,
 
 Координаты в мм; π₁ — (x, y), π₂ — (x, z); объект ссылается на `id` объектов выше по списку.
 `version` (версия формата, сейчас 1) приложение пишет само; без неё сцена читается как старая (0).
+
+## Проверка без браузера: pd-check
+
+В репозитории — утилита `pd-check` (крейт `core`, без интерфейса):
+`pd-check list` — задания; `pd-check task <id> -v N` — исходные данные варианта (сцена JSON и ссылка);
+`pd-check check <id> -v N scene.json` — отчёт о решении (тот же, что getTaskReport; код выхода 0 — решено);
+`pd-check prompt <id> -v N scene.json` — готовый вопрос ИИ-репетитору.
 
 ## Исходный код
 
