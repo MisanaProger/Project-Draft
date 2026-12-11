@@ -14,10 +14,20 @@ impl DgApp {
         let steps = self.play_steps();
         let n = steps.len();
         let now = ui.ctx().input(|i| i.time);
-        let Some(p) = &mut self.play else { return };
+        let Some(p) = &mut self.play else {
+            if self.spoken.take().is_some() {
+                voice::stop();
+            }
+            return;
+        };
         p.step = p.step.min(n);
+        let voice_on = self.settings.voice && voice::available();
         if p.playing {
-            if now - p.last > 1.6 {
+            // с озвучкой — следующий шаг, когда пояснение дочитано
+            if voice_on && voice::busy() {
+                p.last = now;
+            }
+            if now - p.last > if voice_on { 0.7 } else { 1.6 } {
                 p.step += 1;
                 p.last = now;
                 if p.step >= n {
@@ -64,6 +74,18 @@ impl DgApp {
                 if ui.button("Закрыть").clicked() {
                     close = true;
                 }
+                if voice::available() {
+                    let r = ui
+                        .checkbox(&mut self.settings.voice, "Озвучивать")
+                        .on_hover_text("Читать условие и пояснения шагов русским голосом (синтез речи браузера)");
+                    if r.changed() {
+                        if self.settings.voice {
+                            self.spoken = None;
+                        } else {
+                            voice::stop();
+                        }
+                    }
+                }
             });
         });
         // пояснение к шагу (у учебных примеров — своё, иначе — описание объекта)
@@ -75,6 +97,11 @@ impl DgApp {
             None if !self.scene.about.trim().is_empty() => self.scene.about.clone(),
             None => "исходное состояние: пустой эпюр".into(),
         };
+        // озвучка: новое пояснение — прочитать (предыдущее прерывается)
+        if voice_on && self.spoken.as_deref() != Some(text.as_str()) {
+            voice::speak(&text);
+            self.spoken = Some(text.clone());
+        }
         ui.add(
             egui::Label::new(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240)))).wrap(),
         );
@@ -155,6 +182,8 @@ impl DgApp {
         }
         if close {
             self.play = None;
+            voice::stop();
+            self.spoken = None;
         }
     }
 
