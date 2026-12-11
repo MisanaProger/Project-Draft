@@ -6,7 +6,7 @@
 > поверхностей способами посредников; развёртки; учебный режим с пошаговым просмотром и
 > заданиями с автопроверкой; экспорт PDF/SVG/DXF по ГОСТ и PNG; копирование объектов через буфер обмена
 > (JSON `{"format":"project_draft/clipboard","objects":[…],"roots":[…]}`); работает офлайн (PWA).
-> Descriptive geometry (Monge projection) web app, Rust + WebAssembly. UI in Russian.
+> Descriptive geometry (Monge projection) web app, Rust + WebAssembly. UI in Russian (partial English: `#lang=en`).
 
 Приложение рисует на холсте WebGL: в DOM нет текста интерфейса. Агенту удобнее работать
 со сценой как с JSON — через адрес страницы или объект `window.projectDraft`.
