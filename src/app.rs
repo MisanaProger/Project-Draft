@@ -24,6 +24,7 @@ mod dialog;
 mod form;
 mod learning;
 mod link;
+pub(crate) use link::pct_decode as link_pct_decode;
 mod panels;
 mod picking;
 mod properties;

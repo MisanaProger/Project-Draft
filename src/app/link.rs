@@ -4,6 +4,8 @@
 //! - `#example=hw1` … `hw5` — учебный пример к задаче домашнего задания;
 //! - `#demo=<имя>` — встроенный пример (`DEMOS`);
 //! - `#scene=<JSON>` — сцена в формате файла `.json` (в URL-кодировке);
+//! - `#draw=<запись>` — сцена в короткой записи для ссылок (`A(1,2,3);d=seg(A,B)…`,
+//!   см. `crate::draw`) — её удобно писать ИИ-агенту прямо в адресе;
 //! - `#tasks=<JSON>` — задания (открывается окно импорта заданий);
 //! - добавка `&play` — открыть сцену в пошаговом просмотре;
 //! - `axo=iso|dim|persp` (или добавка `&axo=…`) — 3D-вид: изометрия, диметрия
@@ -12,7 +14,8 @@
 //! В браузере также доступен объект `window.projectDraft`:
 //! `getScene()` → JSON текущей сцены, `setScene(json)`, `loadTasks(json)`,
 //! `open(fragment)` — то же, что адрес `#…`, `addComment(шаг, текст, автор)` и
-//! `getComments()` — комментарии к шагам, `help` — ссылка на описание.
+//! `getComments()` — комментарии к шагам, `getLink()` — ссылка на текущую сцену,
+//! `help` — ссылка на описание.
 //! Это интерфейс для ИИ-агентов и скриптов (см. llms.txt).
 //! Настольная версия принимает фрагмент или путь к .json первым аргументом.
 
@@ -128,6 +131,10 @@ pub fn parse(fragment: &str) -> Option<Link> {
                 Link::Scene(Box::new(s), play, "сцена из ссылки".into())
             }
             Err(e) => Link::Bad(format!("сцена из ссылки не прочитана: {e}")),
+        },
+        "draw" | "d" => match crate::draw::parse(val) {
+            Ok(s) => Link::Scene(Box::new(s), play, "построение из ссылки".into()),
+            Err(e) => Link::Bad(format!("ссылка #draw: {e}")),
         },
         "tasks" => Link::Tasks(pct_decode(val)),
         _ => return None,
@@ -326,6 +333,18 @@ mod web {
         };
         let comments = Closure::<dyn Fn() -> String>::new(|| SCENE.with(|c| c.borrow().2.clone()));
         set("getComments", comments.into_js_value());
+        // getLink() → адрес этой страницы с текущей сценой (#scene=…), чтобы поделиться
+        let link = Closure::<dyn Fn() -> String>::new(|| {
+            let json = SCENE.with(|c| c.borrow().1.clone());
+            let base = web_sys::window()
+                .and_then(|w| {
+                    let l = w.location();
+                    Some(format!("{}{}", l.origin().ok()?, l.pathname().ok()?))
+                })
+                .unwrap_or_default();
+            format!("{base}#scene={}", String::from(js_sys::encode_uri_component(&json)))
+        });
+        set("getLink", link.into_js_value());
         let c2 = ctx.clone();
         // addComment(шаг, текст, автор?): шаг — номер (0 — условие) или имя объекта
         let add = Closure::<dyn Fn(JsValue, String, Option<String>)>::new(move |target: JsValue, text: String, author: Option<String>| {
@@ -363,6 +382,11 @@ mod tests {
         assert!(matches!(parse("demo=move&lang=en"), Some(Link::Lang(true, Some(l))) if matches!(*l, Link::Scene(..))));
         assert!(matches!(parse("lang=ru"), Some(Link::Lang(false, None))));
         assert!(matches!(parse("demo=nope"), Some(Link::Bad(_))));
+        // короткая запись для ИИ-агентов
+        assert!(
+            matches!(parse("#draw=A(1,2,3);B(40,5,9);AB=seg(A,B)~Отрезок&play"), Some(Link::Scene(s, true, _)) if s.objects.len() == 3)
+        );
+        assert!(matches!(parse("draw=A(1,2,3);d=seg(A,Z)"), Some(Link::Bad(e)) if e.contains("«Z»")));
         assert!(parse("").is_none() && parse("#top").is_none());
         let json = serde_json::to_string(&Scene::demo()).unwrap();
         let enc: String =
