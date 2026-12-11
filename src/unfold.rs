@@ -333,15 +333,8 @@ mod tests {
     fn pyramid_section_on_development() {
         let base = [V3::new(0.0, 0.0, 0.0), V3::new(40.0, 0.0, 0.0), V3::new(20.0, 30.0, 0.0)];
         let pg = sf::pyramid(&base, V3::new(20.0, 10.0, 40.0));
-        let s = Strip {
-            bot: base.to_vec(),
-            top: vec![pg.verts[3]; 3],
-            closed: true,
-            cap_bot: true,
-            cap_top: false,
-            folds: true,
-            names: None,
-        };
+        let s =
+            Strip { bot: base.to_vec(), top: vec![pg.verts[3]; 3], closed: true, cap_bot: true, cap_top: false, folds: true, names: None };
         let sh = unfold(&s).unwrap();
         // горизонтальное сечение z = 20 — треугольник из середин боковых рёбер
         let mid: Vec<V3> = base.iter().map(|b| (*b + pg.verts[3]) * 0.5).collect();

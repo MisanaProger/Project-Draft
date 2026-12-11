@@ -15,6 +15,9 @@ pub struct Settings {
     pub show_links: bool,
     /// Следы плоскостей.
     pub show_traces: bool,
+    /// Штриховка фигур сечения (ГОСТ 2.306): сечения поверхностей плоскостью и их
+    /// натуральная величина.
+    pub hatch: bool,
     /// Проекции объектов на плоскости π1/π2/π3 в 3D-виде.
     pub show_3d_projections: bool,
     /// Подписи.
@@ -43,6 +46,8 @@ pub struct Settings {
     /// Тёмная тема.
     #[serde(default)]
     pub dark: bool,
+    /// Английский интерфейс (перевод частичный).
+    pub english: bool,
     /// Доля эпюра в рабочей области (остальное — 3D); 0 — 3D на всё поле, 1 — эпюр.
     pub split: f32,
     /// Имя автора комментариев к шагам.
@@ -55,6 +60,7 @@ impl Default for Settings {
             show_p3: false,
             show_links: true,
             show_traces: true,
+            hatch: true,
             show_3d_projections: true,
             show_labels: true,
             show_grid: false,
@@ -68,6 +74,7 @@ impl Default for Settings {
             sheet_color: false,
             full_toolbar: false,
             dark: false,
+            english: false,
             split: 0.5,
             author: String::new(),
         }
@@ -113,10 +120,7 @@ pub fn work_box(geo: &HashMap<Id, Geo>) -> Aabb {
     let (x0, x1) = ax(lo.x, hi.x);
     let (y0, y1) = ax(lo.y, hi.y);
     let (z0, z1) = ax(lo.z, hi.z);
-    Aabb {
-        min: V3::new(x0, y0, z0),
-        max: V3::new(x1, y1, z1),
-    }
+    Aabb { min: V3::new(x0, y0, z0), max: V3::new(x1, y1, z1) }
 }
 
 pub fn color(c: [u8; 3]) -> Color32 {
@@ -150,11 +154,7 @@ pub fn prime(idx: u8) -> &'static str {
 pub fn sub(name: &str, idx: u8) -> String {
     let s = prime(idx);
     let caps = name.chars().count() > 1 && name.chars().all(|ch| ch.is_uppercase());
-    if caps {
-        name.chars().map(|ch| format!("{ch}{s}")).collect()
-    } else {
-        format!("{name}{s}")
-    }
+    if caps { name.chars().map(|ch| format!("{ch}{s}")).collect() } else { format!("{name}{s}") }
 }
 
 // --- тема оформления: светлая / тёмная
@@ -172,11 +172,7 @@ pub fn themed(light: Color32, dark: Color32) -> Color32 {
 }
 /// Оттенок серого, заданный для светлой темы; в тёмной — «вывернутый».
 pub fn gray(v: u8) -> Color32 {
-    if is_dark() {
-        Color32::from_gray((275 - v as i32).clamp(20, 225) as u8)
-    } else {
-        Color32::from_gray(v)
-    }
+    if is_dark() { Color32::from_gray((275 - v as i32).clamp(20, 225) as u8) } else { Color32::from_gray(v) }
 }
 pub fn axis_color() -> Color32 {
     gray(40)
@@ -240,12 +236,7 @@ pub const BAD_COLOR: Color32 = Color32::from_rgb(210, 40, 40);
 
 /// Плашка с подписью ограничения. Сдвигается вниз, пока не перестанет
 /// перекрывать уже размещённые плашки (`placed`).
-pub fn note_label(
-    painter: &egui::Painter,
-    pos: egui::Pos2,
-    n: &Note,
-    placed: &mut Vec<egui::Rect>,
-) -> egui::Rect {
+pub fn note_label(painter: &egui::Painter, pos: egui::Pos2, n: &Note, placed: &mut Vec<egui::Rect>) -> egui::Rect {
     let col = if n.ok { OK_COLOR } else { BAD_COLOR };
     let galley = painter.layout_no_wrap(n.text.clone(), egui::FontId::proportional(12.0), col);
     let mut pos = pos;

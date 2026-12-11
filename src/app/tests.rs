@@ -302,7 +302,8 @@ fn alignment_true_shape() {
     // плоскость уровня совмещать не нужно
     let (mut app, v) = pts_scene(&[("A", V3::new(0.0, 0.0, 10.0)), ("B", V3::new(10.0, 0.0, 10.0)), ("C", V3::new(0.0, 10.0, 10.0))]);
     let al = app.scene.add("α".into(), Def::Plane3P { a: v[0], b: v[1], c: v[2] });
-    let a0 = app.scene.add("A₀".into(), Def::PointAlign { p: v[0], plane: al, onto: Proj::H, level: None, flip: false, frac: 1.0, back: false });
+    let a0 =
+        app.scene.add("A₀".into(), Def::PointAlign { p: v[0], plane: al, onto: Proj::H, level: None, flip: false, frac: 1.0, back: false });
     assert!(matches!(app.scene.evaluate().get(&a0), Some(Geo::Invalid(e)) if e.contains("параллельна")));
 }
 
@@ -379,9 +380,7 @@ fn polyhedra_and_unfold() {
         app.handle_pick(Some(solid), Some(Proj::H));
         let u = app.scene.objects.last().unwrap().id;
         let g = app.scene.evaluate();
-        let (Some(Geo::Sheet(sh)), Some(Geo::Poly(pg))) = (g.get(&u), g.get(&solid)) else {
-            panic!("{:?}", app.form.message)
-        };
+        let (Some(Geo::Sheet(sh)), Some(Geo::Poly(pg))) = (g.get(&u), g.get(&solid)) else { panic!("{:?}", app.form.message) };
         let area: f64 = pg.tris().iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).len() / 2.0).sum();
         assert!((sh.area() - area).abs() < 1e-6 * area, "{} {area}", sh.area());
         // под чертежом: ниже поля π₁
@@ -560,10 +559,7 @@ fn bezier_by_clicks() {
     let pb = V3::new(60.0, 50.0, 60.0);
     let pc = V3::new(30.0, 50.0, 60.0);
     let pd = V3::new(10.0, 10.0, 20.0);
-    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
-        .iter()
-        .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
-        .collect();
+    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)].iter().map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p })).collect();
     let mut app = DgApp { scene: s, ..Default::default() };
     app.set_tool(Tool::Bezier);
     for id in &v {
@@ -665,10 +661,7 @@ fn rotate_parallelogram_together() {
     let pc = V3::new(80.0, 40.0, 25.0);
     let pd = pa + pc - pb;
     let o = s.add("O".into(), Def::Point { p: V3::new(5.0, 5.0, 5.0) });
-    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)]
-        .iter()
-        .map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p }))
-        .collect();
+    let v: Vec<Id> = [("A", pa), ("B", pb), ("C", pc), ("D", pd)].iter().map(|(n, p)| s.add(n.to_string(), Def::Point { p: *p })).collect();
     let sides: Vec<Id> = (0..4)
         .map(|i| {
             let (a, b) = (v[i], v[(i + 1) % 4]);
@@ -697,7 +690,8 @@ fn rotate_parallelogram_together() {
     assert_eq!(app.sel.len(), 4);
     let g = app.scene.evaluate();
     let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
-    for (sn, a, b) in [("A₁B₁", "A₁", "B₁"), ("B₁C₁", "B₁", "C₁"), ("C₁D₁", "C₁", "D₁"), ("D₁A₁", "D₁", "A₁")] {
+    for (sn, a, b) in [("A₁B₁", "A₁", "B₁"), ("B₁C₁", "B₁", "C₁"), ("C₁D₁", "C₁", "D₁"), ("D₁A₁", "D₁", "A₁")]
+    {
         let Def::Segment { a: sa, b: sb } = app.scene.get(id(&app, sn)).unwrap().def else { panic!("{sn}") };
         assert_eq!((sa, sb), (id(&app, a), id(&app, b)), "{sn} соединяет общие повёрнутые вершины");
     }
@@ -911,4 +905,480 @@ fn dir_pts_via_clicks() {
             }
         }
     }
+}
+
+/// Большая сцена для замера скорости кадра: `n` точек, отрезки между соседними,
+/// плоскости по тройкам и пара демо-поверхностей.
+pub(crate) fn big_scene(n: usize) -> Scene {
+    let mut s = Scene::demo_surfaces();
+    let mut prev: Option<Id> = None;
+    let mut pts = Vec::new();
+    for i in 0..n {
+        let t = i as f64 * 0.37;
+        let p = V3::new(10.0 + (i % 40) as f64 * 3.0, 10.0 + 30.0 * (t.sin() + 1.0), 10.0 + 25.0 * (t.cos() + 1.0));
+        let id = s.add(String::new(), Def::Point { p });
+        if let Some(q) = prev {
+            s.add(String::new(), Def::Segment { a: q, b: id });
+        }
+        prev = Some(id);
+        pts.push(id);
+    }
+    for w in pts.chunks(30) {
+        if w.len() >= 3 {
+            s.add(String::new(), Def::Plane3P { a: w[0], b: w[1], c: w[2] });
+        }
+    }
+    s
+}
+
+/// Замер: `cargo test --release bench_frame -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_frame() {
+    let ns: Vec<usize> =
+        std::env::var("BENCH_N").ok().map_or(vec![100, 300, 600], |v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+    for n in ns {
+        let mut app = DgApp { scene: big_scene(n), ..Default::default() };
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))),
+            ..Default::default()
+        };
+        let run = |app: &mut DgApp| {
+            let mut out = ctx.run_ui(input(), |ui| app.frame_ui(ui));
+            out.textures_delta.clear();
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+        };
+        run(&mut app);
+        if std::env::var("BENCH_ZOOM_ONLY").is_ok() {
+            let t = std::time::Instant::now();
+            let k = std::env::var("BENCH_K").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+            let fast = std::env::var("BENCH_NOFAST").is_err();
+            for i in 0..k {
+                app.view2d.scale *= if i % 2 == 0 { 1.03 } else { 1.0 / 1.02 };
+                if fast {
+                    app.view2d.last_zoom = ctx.input(|i| i.time);
+                }
+                run(&mut app);
+            }
+            println!("n={n:4} zoom only (fast={fast}): {:8.2} ms", t.elapsed().as_secs_f64() * 1000.0 / k as f64);
+            continue;
+        }
+        let t = std::time::Instant::now();
+        let k = std::env::var("BENCH_K").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        for _ in 0..k {
+            run(&mut app);
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        // «перетаскивание»: точка сдвигается каждый кадр — кэши не помогают
+        let p0 = app.scene.objects.iter().rev().find(|o| matches!(o.def, Def::Point { .. })).unwrap().id;
+        let t = std::time::Instant::now();
+        app.view2d.drag_point = Some((p0, Proj::H));
+        for i in 0..k {
+            if let Some(Object { def: Def::Point { p }, .. }) = app.scene.get_mut(p0) {
+                p.x += if i % 2 == 0 { 0.7 } else { -0.7 };
+            }
+            run(&mut app);
+        }
+        let drag = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        app.view2d.drag_point = None;
+        let t = std::time::Instant::now();
+        for _ in 0..k {
+            app.view2d.offset.x += 3.0;
+            run(&mut app);
+        }
+        let pan = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        // «масштабирование»: масштаб меняется каждый кадр
+        let t = std::time::Instant::now();
+        for i in 0..k {
+            app.view2d.scale *= if i % 2 == 0 { 1.03 } else { 1.0 / 1.02 };
+            app.view2d.last_zoom = ctx.input(|i| i.time);
+            run(&mut app);
+        }
+        let zoom = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        let t = std::time::Instant::now();
+        for _ in 0..k {
+            let _ = app.scene.evaluate();
+        }
+        let ev = t.elapsed().as_secs_f64() * 1000.0 / k as f64;
+        println!(
+            "n={n:4}  objects={:5}  idle={ms:8.2} ms  drag={drag:8.2} ms  pan={pan:8.2} ms  zoom={zoom:8.2} ms  evaluate={ev:7.2} ms",
+            app.scene.objects.len()
+        );
+    }
+}
+
+fn pt(g: &HashMap<Id, Geo>, id: Id) -> V3 {
+    g[&id].as_point().unwrap()
+}
+
+/// Перпендикуляр к плоскости и к прямой (с основанием), прямая ∥ прямой.
+#[test]
+fn perpendiculars_and_parallel() {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(10.0, 10.0, 0.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(80.0, 20.0, 30.0) });
+    let c = s.add("C".into(), Def::Point { p: V3::new(40.0, 60.0, 10.0) });
+    let pl = s.add("α".into(), Def::Plane3P { a, b, c });
+    let d = s.add("D".into(), Def::Point { p: V3::new(30.0, 20.0, 60.0) });
+    let ab = s.add("AB".into(), Def::Segment { a, b });
+    let k = s.add("K".into(), Def::PointFoot { p: d, to: pl });
+    let m = s.add("M".into(), Def::PointFoot { p: d, to: ab });
+    let n = s.add("n".into(), Def::LinePerp { p: d, to: ab });
+    let q = s.add("q".into(), Def::LinePar { p: d, line: ab });
+    let g = s.evaluate();
+    let plane = g[&pl].as_plane().unwrap();
+    let (pd, pk) = (pt(&g, d), pt(&g, k));
+    assert!(plane.signed_dist(pk).abs() < 1e-9);
+    assert!((pd - pk).normalized().cross(plane.n).len() < 1e-9, "DK ∥ нормали");
+    assert!(((pd - pk).len() - plane.signed_dist(pd).abs()).abs() < 1e-9);
+    let dir = pt(&g, b) - pt(&g, a);
+    assert!((pt(&g, m) - pd).dot(dir).abs() < 1e-6, "DM ⊥ AB");
+    let ln = g[&n].as_line().unwrap();
+    assert!(ln.d.dot(dir).abs() < 1e-9);
+    assert!(g[&q].as_line().unwrap().d.cross(dir.normalized()).len() < 1e-9);
+
+    // инструмент: точка D, плоскость α → основание и отрезок-перпендикуляр
+    let mut app = DgApp { scene: s, ..Default::default() };
+    app.set_tool(Tool::Through);
+    let n0 = app.scene.objects.len();
+    app.handle_pick(Some(d), None);
+    app.handle_pick(Some(pl), None);
+    assert_eq!(app.scene.objects.len(), n0 + 2, "{:?}", app.form.message);
+    let last = app.scene.objects.last().unwrap();
+    assert!(matches!(last.def, Def::Segment { a, .. } if a == d));
+    assert!(app.form.message.as_ref().unwrap().1.contains("расстояние"));
+    // точка на плоскости — вместо отрезка прямая ⊥ плоскости
+    let n1 = app.scene.objects.len();
+    app.handle_pick(Some(a), None);
+    app.handle_pick(Some(pl), None);
+    assert_eq!(app.scene.objects.len(), n1 + 1);
+    assert!(matches!(app.scene.objects.last().unwrap().def, Def::LinePerp { .. }));
+}
+
+/// Горизонталь, фронталь и линия ската плоскости треугольника.
+#[test]
+fn plane_main_lines() {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(10.0, 10.0, 5.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(80.0, 20.0, 40.0) });
+    let c = s.add("C".into(), Def::Point { p: V3::new(40.0, 60.0, 25.0) });
+    let pl = s.add("α".into(), Def::Plane3P { a, b, c });
+    // через средние по высоте / глубине вершины: линии пересекают треугольник
+    let h = s.add("h".into(), Def::PlaneLine { plane: pl, p: c, kind: PlaneLineKind::H });
+    let f = s.add("f".into(), Def::PlaneLine { plane: pl, p: b, kind: PlaneLineKind::F });
+    let sl = s.add("s".into(), Def::PlaneLine { plane: pl, p: c, kind: PlaneLineKind::SlopeH });
+    let g = s.evaluate();
+    let plane = g[&pl].as_plane().unwrap();
+    // внутри треугольника — отрезки, лежащие в плоскости
+    let Geo::Segment(h0, h1) = g[&h] else { panic!("{:?}", g[&h]) };
+    assert!((h0.z - 25.0).abs() < 1e-9 && (h1.z - 25.0).abs() < 1e-9, "горизонталь на высоте C");
+    assert!(plane.signed_dist(h0).abs() < 1e-9 && plane.signed_dist(h1).abs() < 1e-9);
+    assert!((h0 - pt(&g, c)).len() < 1e-6 || (h1 - pt(&g, c)).len() < 1e-6, "через вершину C");
+    let Geo::Segment(f0, f1) = g[&f] else { panic!() };
+    assert!((f0.y - f1.y).abs() < 1e-9);
+    let ls = g[&sl].as_line().unwrap();
+    assert!(ls.d.dot(h1 - h0).abs() < 1e-6, "линия ската ⊥ горизонтали");
+    // угол линии ската с π₁ = углу плоскости с π₁
+    let line_ang = ls.d.normalized().z.abs().asin();
+    let plane_ang = plane.n.z.abs().acos();
+    assert!((line_ang - plane_ang).abs() < 1e-9);
+    // горизонтальная плоскость: горизонтали не определены — понятная ошибка
+    let mut s2 = Scene::default();
+    let lv = s2.add("β".into(), Def::PlaneLevel { axis: Axis::Z, value: 10.0 });
+    let p = s2.add("P".into(), Def::Point { p: V3::new(1.0, 2.0, 3.0) });
+    let x = s2.add("x".into(), Def::PlaneLine { plane: lv, p, kind: PlaneLineKind::SlopeH });
+    assert!(matches!(&s2.evaluate()[&x], Geo::Invalid(e) if e.contains("наклона")));
+}
+
+/// Плоскость по следам: следы проходят через точку схода под заданными углами.
+#[test]
+fn plane_by_traces() {
+    let pl = crate::scene::traces_plane(90.0, 30.0, 45.0).unwrap();
+    assert!(pl.signed_dist(V3::new(90.0, 0.0, 0.0)).abs() < 1e-9);
+    let h = 30f64.to_radians();
+    assert!(pl.signed_dist(V3::new(90.0 + 50.0 * h.cos(), 50.0 * h.sin(), 0.0)).abs() < 1e-9);
+    let f = 45f64.to_radians();
+    assert!(pl.signed_dist(V3::new(90.0 + 50.0 * f.cos(), 0.0, 50.0 * f.sin())).abs() < 1e-9);
+    assert!(crate::scene::traces_plane(10.0, 0.0, 180.0).is_none());
+    // инструмент «Плоскость» в режиме «следами»
+    let mut app = DgApp::default();
+    app.set_tool(Tool::Plane);
+    app.form.plane_mode = PlaneMode::Traces;
+    app.form.traces = [90.0, 30.0, 45.0];
+    app.create_object();
+    let o = app.scene.objects.last().unwrap();
+    assert!(matches!(o.def, Def::PlaneTraces { .. }));
+    assert!(matches!(app.scene.evaluate()[&o.id], Geo::Plane(..)));
+}
+
+/// Касательная плоскость и нормаль: к сфере — точно, к конусу — по сетке.
+#[test]
+fn tangent_plane_and_normal() {
+    let mut s = Scene::default();
+    let c = s.add("O".into(), Def::Point { p: V3::new(50.0, 40.0, 40.0) });
+    let sph = s.add("Φ".into(), Def::Sphere { c, r: 30.0 });
+    let dir = V3::new(1.0, 2.0, 2.0).normalized();
+    let p = s.add("M".into(), Def::Point { p: V3::new(50.0, 40.0, 40.0) + dir * 30.0 });
+    let tp = s.add("τ".into(), Def::PlaneTangent { surf: sph, p });
+    let nl = s.add("n".into(), Def::LineNormal { surf: sph, p });
+    // конус вращения: вершина S, основание — окружность R = 30 на z = 0
+    let o2 = s.add("O2".into(), Def::Point { p: V3::new(150.0, 40.0, 0.0) });
+    let k = s.add("k".into(), Def::Circle { c: o2, axis: Axis::Z, r: 30.0 });
+    let apex = s.add("S".into(), Def::Point { p: V3::new(150.0, 40.0, 60.0) });
+    let cone = s.add("Ψ".into(), Def::SurfCone { dir: k, apex });
+    // точка на образующей посередине (z = 30, радиус 15)
+    let a = 0.7f64;
+    let on = V3::new(150.0 + 15.0 * a.cos(), 40.0 + 15.0 * a.sin(), 30.0);
+    let pc = s.add("N".into(), Def::Point { p: on });
+    let tc = s.add("σ".into(), Def::PlaneTangent { surf: cone, p: pc });
+    let off = s.add("Q".into(), Def::Point { p: V3::new(0.0, 0.0, 0.0) });
+    let bad = s.add("β".into(), Def::PlaneTangent { surf: sph, p: off });
+    let g = s.evaluate();
+    let pl = g[&tp].as_plane().unwrap();
+    assert!(pl.n.cross(dir).len() < 1e-9, "нормаль сферы — по радиусу");
+    assert!(g[&nl].as_line().unwrap().d.cross(dir).len() < 1e-9);
+    // касательная плоскость конуса содержит образующую S–N и вершину
+    let pc_pl = g[&tc].as_plane().unwrap();
+    let genr = (on - V3::new(150.0, 40.0, 60.0)).normalized();
+    assert!(pc_pl.n.dot(genr).abs() < 0.03, "{}", pc_pl.n.dot(genr));
+    assert!(pc_pl.signed_dist(V3::new(150.0, 40.0, 60.0)).abs() < 1.5);
+    assert!(matches!(&g[&bad], Geo::Invalid(e) if e.contains("не лежит")));
+}
+
+/// Плоскость по точкам → та же плоскость следами.
+#[test]
+fn plane_to_traces_roundtrip() {
+    use crate::geom::Plane3;
+    use crate::scene::{plane_to_traces, traces_plane};
+    for (n, p) in [
+        (V3::new(1.0, 2.0, 3.0), V3::new(10.0, 5.0, 7.0)),
+        (V3::new(-2.0, 1.0, 0.5), V3::new(-30.0, 20.0, 4.0)),
+        (V3::new(1.0, 0.0, 1.0), V3::new(0.0, 0.0, 40.0)),
+        (V3::new(1.0, 1.0, 0.0), V3::new(15.0, 0.0, 0.0)),
+    ] {
+        let pl = Plane3::from_point_normal(p, n).unwrap();
+        let (x, ah, af) = plane_to_traces(pl).unwrap();
+        assert!((0.0..=180.0).contains(&ah) && (0.0..=180.0).contains(&af));
+        let q = traces_plane(x, ah, af).unwrap();
+        assert!(q.n.cross(pl.n).len() < 1e-9, "та же нормаль");
+        assert!(q.signed_dist(p).abs() < 1e-6, "та же плоскость");
+    }
+    // плоскость ∥ оси x — точки схода нет
+    assert!(plane_to_traces(Plane3::from_point_normal(V3::new(0.0, 5.0, 5.0), V3::new(0.0, 1.0, 1.0)).unwrap()).is_none());
+}
+
+/// Плоскопараллельное перемещение ∥ π₁: горизонтальная проекция треугольника сохраняет
+/// форму и размеры, высоты точек не меняются, опорная точка сдвигается на заданный сдвиг.
+#[test]
+fn plane_parallel_move() {
+    let (pa, pb, pc) = (V3::new(10.0, 20.0, 5.0), V3::new(50.0, 40.0, 35.0), V3::new(30.0, 60.0, 15.0));
+    let (mut app, v) = pts_scene(&[("A", pa), ("B", pb), ("C", pc)]);
+    let ab = app.scene.add("AB".into(), Def::Segment { a: v[0], b: v[1] });
+    let bc = app.scene.add("BC".into(), Def::Segment { a: v[1], b: v[2] });
+    app.set_tool(Tool::Move);
+    app.handle_pick(Some(v[0]), Some(Proj::H));
+    app.handle_pick(Some(ab), Some(Proj::H));
+    app.handle_pick(Some(bc), Some(Proj::H));
+    assert_eq!(app.form.slots, vec![v[0], ab, bc], "{:?}", app.form.message);
+    app.form.rot_angle = 35.0;
+    app.form.move_shift = (40.0, -15.0);
+    app.create_object();
+    let g = app.scene.evaluate();
+    let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+    let (a1, b1, c1) = (p("A₁"), p("B₁"), p("C₁"));
+    assert!(app.scene.objects.iter().any(|o| o.name == "A₁B₁") && app.scene.objects.iter().any(|o| o.name == "B₁C₁"));
+    let h = |a: V3, b: V3| (a.x - b.x).hypot(a.y - b.y);
+    assert!((h(a1, b1) - h(pa, pb)).abs() < 1e-9 && (h(b1, c1) - h(pb, pc)).abs() < 1e-9 && (h(a1, c1) - h(pa, pc)).abs() < 1e-9);
+    assert!((a1.z - pa.z).abs() < 1e-12 && (b1.z - pb.z).abs() < 1e-12 && (c1.z - pc.z).abs() < 1e-12);
+    // на эпюре (−x, y): сдвиг вправо на 40 — x меньше на 40, вниз на −15 — y меньше на 15
+    assert!((a1.x - (pa.x - 40.0)).abs() < 1e-9 && (a1.y - (pa.y - 15.0)).abs() < 1e-9);
+    // правка в свойствах меняет сдвиг у всех точек перемещения
+    for o in &mut app.scene.objects {
+        if let Def::PointMove { shift, .. } = &mut o.def {
+            *shift = (0.0, 0.0);
+        }
+    }
+    let g = app.scene.evaluate();
+    assert!((g[&id(&app, "A₁")].as_point().unwrap() - pa).len() < 1e-9);
+}
+
+/// Пример плоскопараллельного перемещения: после первого перемещения плоскость
+/// фронтально-проецирующая, после второго — горизонтальная (натуральная величина).
+#[test]
+fn demo_move_true_shape() {
+    let app = DgApp { scene: Scene::demo_move(), ..Default::default() };
+    let g = app.scene.evaluate();
+    let p = |n: &str| g[&id(&app, n)].as_point().unwrap();
+    let (a1, b1, c1) = (p("A₁"), p("B₁"), p("C₁"));
+    // A₁″, B₁″, C₁″ на одной прямой
+    let cr = (b1.x - a1.x) * (c1.z - a1.z) - (b1.z - a1.z) * (c1.x - a1.x);
+    assert!(cr.abs() < 1e-6, "{cr}");
+    let (a2, b2, c2) = (p("A₂"), p("B₂"), p("C₂"));
+    assert!((a2.z - b2.z).abs() < 1e-6 && (a2.z - c2.z).abs() < 1e-6, "плоскость горизонтальна");
+    let (a, b, c) = (p("A"), p("B"), p("C"));
+    for (u, v, u0, v0) in [(a2, b2, a, b), (b2, c2, b, c), (c2, a2, c, a)] {
+        assert!(((u - v).len() - (u0 - v0).len()).abs() < 1e-6);
+    }
+}
+
+/// Размер (ГОСТ 2.307) и надпись с выноской: создаются щелчками, следуют за точками,
+/// попадают в SVG.
+#[test]
+fn dimensions_and_notes() {
+    use crate::scene::EpPt;
+    let (mut app, v) = pts_scene(&[("A", V3::new(60.0, 10.0, 10.0)), ("B", V3::new(20.0, 40.0, 10.0))]);
+    app.set_tool(Tool::Annot);
+    let g = app.scene.evaluate();
+    let click = |obj: Option<Id>, proj: Option<Proj>, w: (f64, f64)| crate::view2d::Click2D {
+        obj,
+        obj_proj: proj,
+        proj: Proj::H,
+        uv: (-w.0, w.1),
+        raw: (-w.0, w.1),
+        epure: w,
+    };
+    // A′ = (−60, 10), B′ = (−20, 40) на эпюре; размерная линия — щелчком в стороне
+    app.handle_click_2d(click(Some(v[0]), Some(Proj::H), (-60.0, 10.0)), &g);
+    app.handle_click_2d(click(Some(v[1]), Some(Proj::H), (-20.0, 40.0)), &g);
+    app.handle_click_2d(click(None, None, (-50.0, 45.0)), &g);
+    let dim = app.scene.objects.iter().find(|o| matches!(o.def, Def::Dim { .. })).expect("размер");
+    let Def::Dim { a, b, off, .. } = dim.def.clone() else { unreachable!() };
+    assert_eq!((a, b), (EpPt::On(v[0], RotPlane::Main(Proj::H)), EpPt::On(v[1], RotPlane::Main(Proj::H))));
+    assert!(off.abs() > 5.0, "{off}");
+    // надпись с выноской
+    app.form.annot_mode = AnnotMode::Leader;
+    app.form.annot_text = "Пл. α".into();
+    app.handle_click_2d(click(Some(v[0]), Some(Proj::H), (-60.0, 10.0)), &g);
+    app.handle_click_2d(click(None, None, (-90.0, -20.0)), &g);
+    assert!(app.scene.objects.iter().any(|o| matches!(&o.def, Def::Note { text, leader: Some(_), .. } if text == "Пл. α")));
+    // размерное число — длина |A′B′| = 50, наклонное; надпись — в экспорте (SVG)
+    let g = app.scene.evaluate();
+    let (texts, svg) = crate::view2d::annotations_svg(&app.scene, &g);
+    assert!(texts.iter().any(|(t, a)| t == "50" && a.abs() > 0.1), "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t == "Пл. α"));
+    assert!(svg.contains("<title>50</title>"));
+}
+
+/// Снимок 3D-вида в изометрии: линии и подписи попадают в SVG.
+#[test]
+fn axonometry_export() {
+    let scene = Scene::demo_poly();
+    let g = scene.evaluate();
+    let bx = work_box(&g);
+    let mut v = crate::view3d::View3D::default();
+    v.axo = crate::view3d::Axo::Iso;
+    v.capture = true;
+    let ctx = egui::Context::default();
+    ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() },
+        |ui| {
+            let r = ui.max_rect();
+            let _ = v.show(ui, r, &scene, &g, &bx, &crate::common::Settings::default(), &[], &[]);
+        },
+    )
+    .textures_delta
+    .clear();
+    let cap = v.captured.take().expect("снимок 3D");
+    assert!(cap.shapes.len() > 20, "{}", cap.shapes.len());
+    assert!(cap.texts.iter().any(|t| t.text == "Z"), "подписи осей");
+    let svg = crate::export::to_svg(&cap);
+    assert!(svg.matches("<polyline").count() + svg.matches("<path").count() > 20);
+}
+
+/// Окно задания с вариантом и пошаговой проверкой отрисовывается.
+#[test]
+fn task_window_steps() {
+    let mut app = DgApp { task_variant: 4, ..Default::default() };
+    app.start_task(TaskSrc::Builtin(7));
+    let geo = app.scene.evaluate();
+    if let Some(ts) = &mut app.task {
+        assert_eq!(ts.variant, 4);
+        ts.steps = Some(crate::tasks::check_steps(&crate::tasks::TASKS[7], &app.scene, &geo, &ts.given));
+    }
+    app.tasks_win = true;
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        )
+        .textures_delta
+        .clear();
+    }
+    assert!(app.task.as_ref().unwrap().steps.as_ref().unwrap()[0].1 == Some(false));
+}
+
+/// Снимок эпюра (как при экспорте) для сцены `scene`.
+fn epure_capture(mut scene: Scene, sheet: bool) -> crate::dxf::Capture {
+    let g = scene.evaluate();
+    let bx = work_box(&g);
+    let mut v = crate::view2d::View2D::default();
+    v.capture = true;
+    let st = crate::common::Settings { sheet_mode: sheet, ..Default::default() };
+    let ctx = egui::Context::default();
+    ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), ..Default::default() },
+        |ui| {
+            let r = ui.max_rect();
+            let _ = v.show(ui, r, &mut scene, &g, &bx, &st, &[], &crate::common::Overlay::default());
+        },
+    )
+    .textures_delta
+    .clear();
+    v.captured.take().expect("снимок эпюра")
+}
+
+/// Сравнить экспорт с эталоном из `tests/golden`: числа — с допуском 0,01, остальное —
+/// дословно. `UPDATE_GOLDEN=1 cargo test golden` переписывает эталоны.
+fn check_golden(name: &str, text: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name);
+    if std::env::var_os("UPDATE_GOLDEN").is_some() || !path.exists() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path).unwrap();
+    let tokens = |s: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut num = false;
+        for ch in s.chars() {
+            let is_num = ch.is_ascii_digit() || ch == '.' || (ch == '-' && cur.is_empty());
+            if is_num != num && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            if !ch.is_whitespace() {
+                num = is_num;
+                cur.push(ch);
+            } else if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        }
+        out.push(cur);
+        out
+    };
+    let (a, b) = (tokens(text), tokens(&want));
+    assert_eq!(a.len(), b.len(), "{name}: другое число элементов, чем в эталоне (UPDATE_GOLDEN=1 — обновить)");
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        let same = match (x.parse::<f64>(), y.parse::<f64>()) {
+            (Ok(p), Ok(q)) => (p - q).abs() <= 0.011,
+            _ => x == y,
+        };
+        assert!(same, "{name}: элемент {i}: «{x}» вместо «{y}» (UPDATE_GOLDEN=1 — обновить эталон)");
+    }
+}
+
+/// Экспорт в SVG, DXF и PDF совпадает с эталонами.
+#[test]
+fn golden_exports() {
+    let cap = epure_capture(Scene::demo(), false);
+    check_golden("demo-epure.svg", &crate::export::to_svg(&cap));
+    check_golden("demo-epure.dxf", &crate::dxf::to_dxf(&cap));
+    let sheet = epure_capture(Scene::demo_move(), true);
+    check_golden("move-sheet.svg", &crate::export::to_svg(&sheet));
+    check_golden("move-sheet.pdf", &crate::export::to_pdf(&sheet));
 }

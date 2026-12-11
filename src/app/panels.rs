@@ -26,67 +26,71 @@ impl DgApp {
                 ui.ctx().load_texture("logo", img, egui::TextureOptions::LINEAR)
             });
             ui.add(egui::Image::new((logo.id(), egui::vec2(20.0, 20.0))))
-                .on_hover_text("Project Draft — начертательная геометрия");
+                .on_hover_text(crate::i18n::tr("Project Draft — начертательная геометрия"));
             ui.label(RichText::new("Project Draft").strong());
             ui.separator();
-            ui.menu_button("Файл", |ui| {
-                if ui.button("Пример: пересечение прямой с плоскостью").clicked() {
+            ui.menu_button(crate::i18n::tr("Файл"), |ui| {
+                if ui.button(crate::i18n::tr("Пример: пересечение прямой с плоскостью")).clicked() {
                     self.load_scene(Scene::demo());
                 }
-                if ui.button("Пример: ограничения на эпюре").clicked() {
+                if ui.button(crate::i18n::tr("Пример: ограничения на эпюре")).clicked() {
                     self.load_scene(Scene::demo_constraints());
                 }
-                if ui.button("Пример: поверхности").clicked() {
+                if ui.button(crate::i18n::tr("Пример: поверхности")).clicked() {
                     self.load_scene(Scene::demo_surfaces());
                 }
-                if ui.button("Пример: замена плоскостей проекций").clicked() {
+                if ui.button(crate::i18n::tr("Пример: перпендикуляр, главные линии плоскости, следы, касательная")).clicked() {
+                    self.load_scene(Scene::demo_lines());
+                }
+                if ui.button(crate::i18n::tr("Пример: замена плоскостей проекций")).clicked() {
                     self.load_scene(Scene::demo_aux());
                 }
-                if ui.button("Пример: дуги, эллипсоид, поверхности по сечениям").clicked() {
+                if ui.button(crate::i18n::tr("Пример: плоскопараллельное перемещение")).clicked() {
+                    self.load_scene(Scene::demo_move());
+                }
+                if ui.button(crate::i18n::tr("Пример: дуги, эллипсоид, поверхности по сечениям")).clicked() {
                     self.load_scene(Scene::demo_loft());
                 }
-                if ui.button("Пример: сечения и пересечения поверхностей").clicked() {
+                if ui.button(crate::i18n::tr("Пример: сечения и пересечения поверхностей")).clicked() {
                     self.load_scene(Scene::demo_sections());
                 }
-                if ui.button("Пример: посредники — плоскости уровня, концентрические сферы").clicked() {
+                if ui.button(crate::i18n::tr("Пример: посредники — плоскости уровня, концентрические сферы")).clicked() {
                     self.load_scene(Scene::demo_mediators());
                 }
-                if ui.button("Пример: посредники — проецирующая поверхность, теорема Монжа").clicked() {
+                if ui.button(crate::i18n::tr("Пример: посредники — проецирующая поверхность, теорема Монжа")).clicked() {
                     self.load_scene(Scene::demo_mediators2());
                 }
-                if ui.button("Пример: посредники — пучок плоскостей, эксцентрические сферы, рёбра").clicked() {
+                if ui.button(crate::i18n::tr("Пример: посредники — пучок плоскостей, эксцентрические сферы, рёбра")).clicked() {
                     self.load_scene(Scene::demo_mediators3());
                 }
-                if ui.button("Пример: многогранники и развёртки").clicked() {
+                if ui.button(crate::i18n::tr("Пример: многогранники и развёртки")).clicked() {
                     self.load_scene(Scene::demo_poly());
                 }
-                ui.menu_button("Учебные примеры: домашнее задание", |ui| self.homework_menu(ui));
+                ui.menu_button(crate::i18n::tr("Учебные примеры: домашнее задание"), |ui| self.homework_menu(ui));
                 ui.separator();
-                if ui.button("Новый (очистить)").clicked() {
+                if ui.button(crate::i18n::tr("Новый (очистить)")).clicked() {
                     self.load_scene(Scene::default());
                 }
                 ui.separator();
-                let what = if self.settings.sheet_mode { "листа" } else { "эпюра" };
+                let sheet = self.settings.sheet_mode;
                 if ui
-                    .button(format!("Экспорт {what} в PDF…"))
-                    .on_hover_text("Векторный PDF для печати: линии по ГОСТ 2.303, подписи чертёжным шрифтом. Печатайте в масштабе 100 %.")
+                    .button(crate::i18n::tr(if sheet { "Экспорт листа в PDF…" } else { "Экспорт эпюра в PDF…" }))
+                    .on_hover_text(crate::i18n::tr("Векторный PDF для печати: линии по ГОСТ 2.303, подписи чертёжным шрифтом. Печатайте в масштабе 100 %."))
                     .clicked()
                 {
                     self.export_kind = "pdf";
                     self.view2d.capture = true;
                     ui.close();
                 }
-                if ui.button(format!("Экспорт {what} в SVG…")).on_hover_text("Векторный рисунок в мм: для печати, Inkscape, отчётов").clicked() {
+                if ui.button(crate::i18n::tr(if sheet { "Экспорт листа в SVG…" } else { "Экспорт эпюра в SVG…" })).on_hover_text(crate::i18n::tr("Векторный рисунок в мм: для печати, Inkscape, отчётов")).clicked() {
                     self.export_kind = "svg";
                     self.view2d.capture = true;
                     ui.close();
                 }
                 if ui
-                    .button(format!("Экспорт {what} в DXF…"))
+                    .button(crate::i18n::tr(if sheet { "Экспорт листа в DXF…" } else { "Экспорт эпюра в DXF…" }))
                     .on_hover_text(
-                        "Чертёж в формате DXF (AutoCAD R12), в мм; линии разложены по слоям по типам линий \
-                         (MAIN, THIN, HIDDEN, CENTER, PHANTOM…). DWG — закрытый формат: откройте DXF в AutoCAD, \
-                         nanoCAD или КОМПАС и сохраните как DWG.",
+                        crate::i18n::tr("Чертёж в формате DXF (AutoCAD R12), в мм; линии разложены по слоям по типам линий (MAIN, THIN, HIDDEN, CENTER, PHANTOM…). DWG — закрытый формат: откройте DXF в AutoCAD, nanoCAD или КОМПАС и сохраните как DWG."),
                     )
                     .clicked()
                 {
@@ -94,12 +98,35 @@ impl DgApp {
                     self.view2d.capture = true;
                     ui.close();
                 }
-                if ui.button("Лист и основная надпись…").clicked() {
+                if ui
+                    .button(crate::i18n::tr("Экспорт эпюра в PNG…"))
+                    .on_hover_text(crate::i18n::tr("Растровый снимок эпюра в том виде, как он на экране (в разрешении экрана)"))
+                    .clicked()
+                {
+                    self.png_req = Some(true);
+                    ui.close();
+                }
+                if ui.button(crate::i18n::tr("Экспорт 3D-вида в PNG…")).on_hover_text(crate::i18n::tr("Растровый снимок 3D-вида в том виде, как он на экране")).clicked() {
+                    self.png_req = Some(false);
+                    ui.close();
+                }
+                for (kind, title) in [("svg", "Экспорт 3D-вида (аксонометрии) в SVG…"), ("pdf", "Экспорт 3D-вида (аксонометрии) в PDF…")] {
+                    if ui
+                        .button(title)
+                        .on_hover_text(crate::i18n::tr("Линии и подписи 3D-вида в векторном виде; 1 единица сцены = 1 мм. Для аксонометрии по ГОСТ 2.317 выберите «Вид → 3D-вид: изометрия / диметрия»."))
+                        .clicked()
+                    {
+                        self.export_kind = kind;
+                        self.view3d.capture = true;
+                        ui.close();
+                    }
+                }
+                if ui.button(crate::i18n::tr("Лист и основная надпись…")).clicked() {
                     self.sheet_win = true;
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Сохранить сцену в файл…").on_hover_text("Файл .json со всеми объектами, ограничениями и настройками листа").clicked() {
+                if ui.button(crate::i18n::tr("Сохранить сцену в файл…")).on_hover_text(crate::i18n::tr("Файл .json со всеми объектами, ограничениями и настройками листа")).clicked() {
                     let text = serde_json::to_string_pretty(&self.scene).unwrap_or_default();
                     self.form.message = Some(match save_text_file("scene.json", "application/json", &text) {
                         Ok(m) => (true, m),
@@ -107,35 +134,54 @@ impl DgApp {
                     });
                     ui.close();
                 }
-                if can_open_files() && ui.button("Открыть сцену из файла…").clicked() {
+                if can_open_files() && ui.button(crate::i18n::tr("Открыть сцену из файла…")).clicked() {
                     open_text_file(ui.ctx(), "scene", ".json,application/json");
                     ui.close();
                 }
-                if ui.button("Экспорт / импорт JSON…").clicked() {
+                if ui.button(crate::i18n::tr("Экспорт / импорт JSON…")).clicked() {
                     let s = serde_json::to_string_pretty(&self.scene).unwrap_or_default();
                     self.json = Some((s, None));
                 }
             });
-            ui.menu_button("Правка", |ui| {
+            ui.menu_button(crate::i18n::tr("Правка"), |ui| {
                 let (cu, cr) = self.history.as_ref().map_or((false, false), |h| (h.can_undo(), h.can_redo()));
-                if ui.add_enabled(cu, egui::Button::new("Отменить").shortcut_text("Ctrl+Z")).clicked() {
+                if ui.add_enabled(cu, egui::Button::new(crate::i18n::tr("Отменить")).shortcut_text("Ctrl+Z")).clicked() {
                     self.undo();
                 }
-                if ui.add_enabled(cr, egui::Button::new("Повторить").shortcut_text("Ctrl+Y")).clicked() {
+                if ui.add_enabled(cr, egui::Button::new(crate::i18n::tr("Повторить")).shortcut_text("Ctrl+Y")).clicked() {
                     self.redo();
                 }
+                ui.separator();
+                if ui
+                    .add_enabled(!self.sel.is_empty(), egui::Button::new(crate::i18n::tr("Копировать")).shortcut_text("Ctrl+C"))
+                    .on_hover_text(crate::i18n::tr("Выделенные объекты вместе со всем, на чём они построены"))
+                    .clicked()
+                {
+                    self.copy_sel(ui.ctx());
+                    ui.close();
+                }
+                if ui.add_enabled(self.clip.is_some(), egui::Button::new(crate::i18n::tr("Вставить")).shortcut_text("Ctrl+V")).clicked() {
+                    if let Some(t) = self.clip.clone() {
+                        self.paste_text(&t);
+                    }
+                    ui.close();
+                }
             });
-            ui.menu_button("Вид", |ui| {
+            ui.menu_button(crate::i18n::tr("Вид"), |ui| {
                 let s = &mut self.settings;
                 if ui.checkbox(&mut s.dark, "Тёмная тема").changed() {
                     set_dark(s.dark);
                     ui.ctx().set_visuals(if s.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
                 }
+                if ui.button(crate::i18n::tr("Язык: English")).on_hover_text(crate::i18n::tr("Interface language / язык интерфейса (перевод частичный)")).clicked() {
+                    s.english = !s.english;
+                    crate::i18n::set_english(s.english);
+                }
                 ui.checkbox(&mut s.full_toolbar, "Все инструменты на панели")
-                    .on_hover_text("Иначе редкие инструменты собраны в группы со списком ▾ — панель короче");
+                    .on_hover_text(crate::i18n::tr("Иначе редкие инструменты собраны в группы со списком ▾ — панель короче"));
                 ui.checkbox(&mut s.sheet_mode, "Режим листа (ГОСТ)")
-                    .on_hover_text("Чертёж на формате с рамкой и основной надписью: линии по ГОСТ 2.303, шрифт по ГОСТ 2.304, в масштабе листа");
-                if ui.button("Лист и основная надпись…").clicked() {
+                    .on_hover_text(crate::i18n::tr("Чертёж на формате с рамкой и основной надписью: линии по ГОСТ 2.303, шрифт по ГОСТ 2.304, в масштабе листа"));
+                if ui.button(crate::i18n::tr("Лист и основная надпись…")).clicked() {
                     self.sheet_win = true;
                     ui.close();
                 }
@@ -143,54 +189,59 @@ impl DgApp {
                 ui.checkbox(&mut s.show_p3, "Профильная плоскость π₃");
                 ui.checkbox(&mut s.show_links, "Линии связи");
                 ui.checkbox(&mut s.show_traces, "Следы плоскостей");
+                ui.checkbox(&mut s.hatch, "Штриховка сечений (ГОСТ 2.306)")
+                    .on_hover_text(crate::i18n::tr("Фигуры сечения поверхностей плоскостью и их натуральная величина штрихуются тонкими линиями под 45°"));
                 ui.checkbox(&mut s.show_labels, "Подписи");
                 ui.checkbox(&mut s.show_constraints, "Значки ограничений");
                 ui.checkbox(&mut s.show_grid, "Сетка на эпюре");
                 ui.checkbox(&mut s.show_generators, "Образующие поверхностей");
                 ui.checkbox(&mut s.show_visibility, "Видимость на эпюре (невидимое — штрихом)")
-                    .on_hover_text("Плоскости, заданные фигурой, и поверхности непрозрачны: закрытые ими участки линий рисуются штриховой линией");
+                    .on_hover_text(crate::i18n::tr("Плоскости, заданные фигурой, и поверхности непрозрачны: закрытые ими участки линий рисуются штриховой линией"));
                 ui.checkbox(&mut s.show_competing, "Конкурирующие точки (две выбранные прямые)");
                 ui.separator();
                 ui.checkbox(&mut s.show_3d_projections, "3D: проекции объектов");
                 ui.checkbox(&mut s.show_hidden, "3D: невидимые линии пунктиром");
+                ui.label(crate::i18n::tr("3D-вид:"));
+                for a in crate::view3d::Axo::ALL {
+                    ui.radio_value(&mut self.view3d.axo, a, a.title());
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("Шаг привязки:");
+                    ui.label(crate::i18n::tr("Шаг привязки:"));
                     ui.add(egui::DragValue::new(&mut s.snap).speed(0.1).range(0.0..=50.0));
                 });
                 ui.separator();
-                if ui.button("Вписать оба вида").clicked() {
+                if ui.button(crate::i18n::tr("Вписать оба вида")).clicked() {
                     self.view2d.reset();
                     let g = self.scene.evaluate();
                     self.view3d.fit(&work_box(&g));
                 }
             });
-            ui.menu_button("Обучение", |ui| {
+            ui.menu_button(crate::i18n::tr("Обучение"), |ui| {
                 let on = self.play.is_some();
                 if ui
                     .selectable_label(on, "Пошаговый просмотр построения")
-                    .on_hover_text("Объекты появляются по одному в порядке построения, с описанием каждого шага")
+                    .on_hover_text(crate::i18n::tr("Объекты появляются по одному в порядке построения, с описанием каждого шага"))
                     .clicked()
                 {
                     self.play = if on { None } else { Some(Play { step: 1, playing: true, last: ui.ctx().input(|i| i.time) }) };
                     ui.close();
                 }
-                if ui.button("Задания…").clicked() {
+                if ui.button(crate::i18n::tr("Задания…")).clicked() {
                     self.tasks_win = true;
                     ui.close();
                 }
-                ui.menu_button("Учебные примеры: домашнее задание", |ui| self.homework_menu(ui));
+                ui.menu_button(crate::i18n::tr("Учебные примеры: домашнее задание"), |ui| self.homework_menu(ui));
             });
-            ui.menu_button("Справка", |ui| {
+            ui.menu_button(crate::i18n::tr("Справка"), |ui| {
                 ui.set_max_width(380.0);
-                ui.label("Эпюр: колесо — масштаб, перетаскивание фона — сдвиг, двойной щелчок — вписать.");
-                ui.label("3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб.");
-                ui.label("Esc — отмена / выход в режим выбора, Delete — удалить выбранное.");
+                ui.label(crate::i18n::tr("Эпюр: колесо — масштаб, перетаскивание фона — сдвиг, двойной щелчок — вписать."));
+                ui.label(crate::i18n::tr("3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб."));
+                ui.label(crate::i18n::tr("Esc — отмена / выход в режим выбора, Delete — удалить выбранное."));
                 ui.separator();
-                ui.label(
-                    "Ограничения действуют в проекции, по которой вы щёлкнули: например, \
-                     параллельность горизонтальных проекций A′B′ ∥ C′D′.",
-                );
+                ui.label(crate::i18n::tr("Ctrl+C / Ctrl+V — копировать и вставить выделенные объекты."));
+                ui.separator();
+                ui.label(crate::i18n::tr("Ограничения действуют в проекции, по которой вы щёлкнули: например, параллельность горизонтальных проекций A′B′ ∥ C′D′."));
             });
 
             ui.separator();
@@ -211,7 +262,7 @@ impl DgApp {
                         ui.colored_label(OK_COLOR, format!("✔ ограничения выполнены ({total})"));
                     } else {
                         ui.colored_label(red(), format!("✖ не выполнено {bad} из {total}"))
-                            .on_hover_text("Ограничения противоречат друг другу или геометрии");
+                            .on_hover_text(crate::i18n::tr("Ограничения противоречат друг другу или геометрии"));
                     }
                 }
             });
@@ -231,10 +282,7 @@ impl DgApp {
                     None => (None, None),
                 };
                 let tip_u = format!("Отменить (Ctrl+Z){}", ul.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
-                let tip_r = format!(
-                    "Повторить (Ctrl+Y, Ctrl+Shift+Z){}",
-                    rl.as_ref().map(|l| format!("\n{l}")).unwrap_or_default()
-                );
+                let tip_r = format!("Повторить (Ctrl+Y, Ctrl+Shift+Z){}", rl.as_ref().map(|l| format!("\n{l}")).unwrap_or_default());
                 if ui.add_enabled_ui(ul.is_some(), |ui| icons::button(ui, Icon::Undo, false, &tip_u)).inner.clicked() {
                     self.undo();
                 }
@@ -318,7 +366,7 @@ impl DgApp {
     pub(super) fn plane_combo(&mut self, ui: &mut egui::Ui) {
         let cur = self.cur_plane();
         let mut pick = cur;
-        ui.label("Плоскость:");
+        ui.label(crate::i18n::tr("Плоскость:"));
         egui::ComboBox::from_id_salt("cur_plane")
             .width(110.0)
             .selected_text(RichText::new(self.plane_name(cur)).strong())
@@ -350,7 +398,7 @@ impl DgApp {
 
     pub(super) fn feature_tree(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
         ui.add_space(4.0);
-        ui.label(RichText::new("Дерево построений").strong());
+        ui.label(RichText::new(crate::i18n::tr("Дерево построений")).strong());
         ui.add_space(2.0);
         let mut to_delete = None;
         let mut new_sel = None;
@@ -370,10 +418,7 @@ impl DgApp {
                 }
                 let r = ui.selectable_label(sel, txt);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icons::eye(ui, o.visible)
-                        .on_hover_text(if o.visible { "Скрыть" } else { "Показать" })
-                        .clicked()
-                    {
+                    if icons::eye(ui, o.visible).on_hover_text(if o.visible { "Скрыть" } else { "Показать" }).clicked() {
                         o.visible = !o.visible;
                     }
                     if !o.comments.is_empty() {
@@ -381,10 +426,21 @@ impl DgApp {
                         let list: Vec<String> = o
                             .comments
                             .iter()
-                            .map(|c| format!("{}{}: {}", if c.author.is_empty() { "без имени" } else { &c.author }, if c.ai { " (ИИ)" } else { "" }, c.text))
+                            .map(|c| {
+                                format!(
+                                    "{}{}: {}",
+                                    if c.author.is_empty() { "без имени" } else { &c.author },
+                                    if c.ai { " (ИИ)" } else { "" },
+                                    c.text
+                                )
+                            })
                             .collect();
-                        ui.label(RichText::new(format!("✉ {}", o.comments.len())).small().color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))))
-                            .on_hover_text(format!("Комментарии к шагу ({ai} от ИИ):\n{}", list.join("\n")));
+                        ui.label(
+                            RichText::new(format!("✉ {}", o.comments.len()))
+                                .small()
+                                .color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))),
+                        )
+                        .on_hover_text(format!("Комментарии к шагу ({ai} от ИИ):\n{}", list.join("\n")));
                     }
                 });
                 r
@@ -394,7 +450,7 @@ impl DgApp {
                 new_sel = Some(o.id);
             }
             r.context_menu(|ui| {
-                if ui.button("Переименовать").clicked() {
+                if ui.button(crate::i18n::tr("Переименовать")).clicked() {
                     rename = Some((o.id, o.name.clone()));
                     ui.close();
                 }
@@ -402,7 +458,7 @@ impl DgApp {
                     o.visible = !o.visible;
                     ui.close();
                 }
-                if ui.button("Удалить").clicked() {
+                if ui.button(crate::i18n::tr("Удалить")).clicked() {
                     to_delete = Some(o.id);
                     ui.close();
                 }
@@ -433,17 +489,15 @@ impl DgApp {
 
         ui.add_space(8.0);
         ui.separator();
-        egui::CollapsingHeader::new(RichText::new(format!(
-            "Ограничения ({})",
-            self.scene.constraints.len()
-        ))
-        .strong())
+        egui::CollapsingHeader::new(
+            RichText::new(format!("{} ({})", crate::i18n::tr("Ограничения"), self.scene.constraints.len())).strong(),
+        )
         .default_open(true)
         .show(ui, |ui| self.constraint_list(ui, geo));
 
         ui.add_space(6.0);
         ui.separator();
-        egui::CollapsingHeader::new(RichText::new(format!("Анализ 3D ({})", self.measures.len())).strong())
+        egui::CollapsingHeader::new(RichText::new(format!("{} ({})", crate::i18n::tr("Анализ 3D"), self.measures.len())).strong())
             .default_open(true)
             .show(ui, |ui| self.measure_list(ui, geo));
 
@@ -466,7 +520,7 @@ impl DgApp {
             if i > pos {
                 txt = txt.weak().italics(); // отменённые — можно повторить
             }
-            let r = ui.selectable_label(i == pos, txt).on_hover_text("Вернуться к этому состоянию");
+            let r = ui.selectable_label(i == pos, txt).on_hover_text(crate::i18n::tr("Вернуться к этому состоянию"));
             if r.clicked() {
                 go = Some(i);
             }
@@ -479,21 +533,17 @@ impl DgApp {
     pub(super) fn measure_list(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
         // измерения удалённых объектов исчезают
         let scene = &self.scene;
-        self.measures
-            .retain(|m| scene.get(m.a).is_some() && m.b.is_none_or(|b| scene.get(b).is_some()));
+        self.measures.retain(|m| scene.get(m.a).is_some() && m.b.is_none_or(|b| scene.get(b).is_some()));
         if self.measures.is_empty() {
             ui.label(
-                RichText::new("Натуральные величины: инструменты справа на панели. На эпюре не показываются.")
-                    .weak(),
+                RichText::new(crate::i18n::tr("Натуральные величины: инструменты справа на панели. На эпюре не показываются.")).weak(),
             );
             return;
         }
         let bx = work_box(geo);
         let mut delete = None;
         for (i, m) in self.measures.iter().enumerate() {
-            let text = measure::eval(m, &self.scene, geo, &bx)
-                .map(|r| r.text)
-                .unwrap_or_else(|| "— не определено".into());
+            let text = measure::eval(m, &self.scene, geo, &bx).map(|r| r.text).unwrap_or_else(|| "— не определено".into());
             ui.horizontal(|ui| {
                 icons::small(
                     ui,
@@ -506,7 +556,7 @@ impl DgApp {
                     },
                 );
                 ui.label(RichText::new(text).color(MEASURE_COLOR));
-                if ui.small_button("✖").on_hover_text("Убрать").clicked() {
+                if ui.small_button("✖").on_hover_text(crate::i18n::tr("Убрать")).clicked() {
                     delete = Some(i);
                 }
             });
@@ -521,7 +571,7 @@ impl DgApp {
 
     pub(super) fn constraint_list(&mut self, ui: &mut egui::Ui, geo: &HashMap<Id, Geo>) {
         if self.scene.constraints.is_empty() {
-            ui.label(RichText::new("Нет ограничений. Инструменты — на панели сверху, справа.").weak());
+            ui.label(RichText::new(crate::i18n::tr("Нет ограничений. Инструменты — на панели сверху, справа.")).weak());
             return;
         }
         let mut delete = None;
@@ -532,15 +582,7 @@ impl DgApp {
             .scene
             .constraints
             .iter()
-            .map(|c| {
-                (
-                    c.id,
-                    constraints::describe(c, &self.scene),
-                    constraints::error(c, geo),
-                    c.kind.clone(),
-                    c.enabled,
-                )
-            })
+            .map(|c| (c.id, constraints::describe(c, &self.scene), constraints::error(c, geo), c.kind.clone(), c.enabled))
             .collect();
         for (id, desc, err, kind, enabled) in rows {
             let ok = err.is_some_and(|e| e <= constraints::SATISFIED);
@@ -560,12 +602,11 @@ impl DgApp {
                             .color(red())
                             .background_color(themed(Color32::from_rgb(255, 225, 225), Color32::from_rgb(90, 35, 35)));
                     }
-                    ui.selectable_label(self.selected_c == Some(id), txt)
-                        .on_hover_text(match err {
-                            Some(_) if ok => "выполнено".to_string(),
-                            Some(e) => format!("не выполнено, невязка {}", fmt(e)),
-                            None => "геометрия не определена".into(),
-                        })
+                    ui.selectable_label(self.selected_c == Some(id), txt).on_hover_text(match err {
+                        Some(_) if ok => "выполнено".to_string(),
+                        Some(e) => format!("не выполнено, невязка {}", fmt(e)),
+                        None => "геометрия не определена".into(),
+                    })
                 })
                 .inner;
             if r.clicked() {
@@ -576,7 +617,7 @@ impl DgApp {
                     toggle = Some(id);
                     ui.close();
                 }
-                if ui.button("Удалить").clicked() {
+                if ui.button(crate::i18n::tr("Удалить")).clicked() {
                     delete = Some(id);
                     ui.close();
                 }
@@ -628,8 +669,7 @@ impl DgApp {
             return "Введите значение размера и нажмите Enter (Esc — оставить как есть).".into();
         }
         if matches!(self.form.tool, Tool::Parallel | Tool::Perp) && !self.form.slots.is_empty() {
-            let kinds: Vec<Kind> =
-                self.form.slots.iter().filter_map(|id| self.scene.get(*id).map(|o| o.def.kind())).collect();
+            let kinds: Vec<Kind> = self.form.slots.iter().filter_map(|id| self.scene.get(*id).map(|o| o.def.kind())).collect();
             let pts = kinds.iter().filter(|k| **k == Kind::Point).count();
             let lines = kinds.len() - pts;
             let pr = self.form.cproj.map(|p| format!(" в поле {}", p.name())).unwrap_or_default();
@@ -649,14 +689,10 @@ impl DgApp {
             let ax = self.axis_label(a, b);
             let (src, dst) = self.point_planes(a, b);
             return match self.form.pending_aux {
-                None => format!(
-                    "Точка по оси {ax}: щёлкните положение проекции на исходной плоскости {}.",
-                    self.plane_name(src)
-                ),
-                Some(_) => format!(
-                    "Теперь — положение на плоскости {}: щелчок переносится на линию связи (Esc — отмена).",
-                    self.plane_name(dst)
-                ),
+                None => format!("Точка по оси {ax}: щёлкните положение проекции на исходной плоскости {}.", self.plane_name(src)),
+                Some(_) => {
+                    format!("Теперь — положение на плоскости {}: щелчок переносится на линию связи (Esc — отмена).", self.plane_name(dst))
+                }
             };
         }
         self.form.hint()

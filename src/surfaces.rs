@@ -131,11 +131,7 @@ pub fn spline(pts: &[V3], closed: bool, per_seg: usize) -> Vec<V3> {
             let t = k as f64 / per_seg as f64;
             let t2 = t * t;
             let t3 = t2 * t;
-            let p = (p1 * 2.0
-                + (p2 - p0) * t
-                + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
-                + (-p0 + p1 * 3.0 - p2 * 3.0 + p3) * t3)
-                * 0.5;
+            let p = (p1 * 2.0 + (p2 - p0) * t + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2 + (-p0 + p1 * 3.0 - p2 * 3.0 + p3) * t3) * 0.5;
             out.push(p);
         }
     }
@@ -193,11 +189,7 @@ fn lin(n: usize) -> impl Iterator<Item = f64> {
 
 /// Линейчатая поверхность по двум направляющим (цилиндроид, косая плоскость…).
 pub fn ruled(a: &[V3], b: &[V3], closed: bool) -> SurfGeo {
-    let grid = a
-        .iter()
-        .zip(b)
-        .map(|(p, q)| lin(NV).map(|t| *p + (*q - *p) * t).collect())
-        .collect();
+    let grid = a.iter().zip(b).map(|(p, q)| lin(NV).map(|t| *p + (*q - *p) * t).collect()).collect();
     SurfGeo { grid, ruled: true, closed_u: closed }
 }
 
@@ -213,10 +205,7 @@ pub fn cylinder_to_plane(dir: &[V3], closed: bool, d: V3, pl: Plane3) -> Option<
     if den.abs() < 1e-9 {
         return None;
     }
-    let b: Vec<V3> = dir
-        .iter()
-        .map(|p| *p + d * ((pl.d - pl.n.dot(*p)) / den))
-        .collect();
+    let b: Vec<V3> = dir.iter().map(|p| *p + d * ((pl.d - pl.n.dot(*p)) / den)).collect();
     Some(ruled(dir, &b, closed))
 }
 
@@ -409,11 +398,7 @@ impl SurfGeo {
         let g = &self.grid;
         let mut out = vec![vec![V3::ZERO; nv]; nu];
         for i in 0..nu {
-            let (ip, im) = if self.closed_u {
-                ((i + 1) % nu, (i + nu - 1) % nu)
-            } else {
-                ((i + 1).min(nu - 1), i.saturating_sub(1))
-            };
+            let (ip, im) = if self.closed_u { ((i + 1) % nu, (i + nu - 1) % nu) } else { ((i + 1).min(nu - 1), i.saturating_sub(1)) };
             for j in 0..nv {
                 let (jp, jm) = ((j + 1).min(nv - 1), j.saturating_sub(1));
                 let du = g[ip][j] - g[im][j];
@@ -494,10 +479,7 @@ impl SurfGeo {
         let nu = self.nu();
         let nv = self.nv();
         let step = (nu / count.max(1)).max(1);
-        (0..nu)
-            .step_by(step)
-            .map(|i| (self.grid[i][0], self.grid[i][nv - 1]))
-            .collect()
+        (0..nu).step_by(step).map(|i| (self.grid[i][0], self.grid[i][nv - 1])).collect()
     }
 
     pub fn points(&self) -> impl Iterator<Item = &V3> {
@@ -511,12 +493,7 @@ mod tests {
 
     #[test]
     fn circumcircle_works() {
-        let (c, _, r) = circumcircle(
-            V3::new(1.0, 0.0, 0.0),
-            V3::new(0.0, 1.0, 0.0),
-            V3::new(-1.0, 0.0, 0.0),
-        )
-        .unwrap();
+        let (c, _, r) = circumcircle(V3::new(1.0, 0.0, 0.0), V3::new(0.0, 1.0, 0.0), V3::new(-1.0, 0.0, 0.0)).unwrap();
         assert!(c.len() < 1e-9 && (r - 1.0).abs() < 1e-9);
     }
 

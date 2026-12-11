@@ -122,12 +122,7 @@ fn describe(a: &Scene, b: &Scene) -> String {
         if let Some(c) = changed_c.first() {
             return format!("Изменено: {}", constraints::describe(c, b));
         }
-        let changed: Vec<Id> = b
-            .objects
-            .iter()
-            .filter(|o| a.get(o.id).is_some_and(|x| x != *o))
-            .map(|o| o.id)
-            .collect();
+        let changed: Vec<Id> = b.objects.iter().filter(|o| a.get(o.id).is_some_and(|x| x != *o)).map(|o| o.id).collect();
         if !changed.is_empty() {
             return format!("Изменено: {}", names(b, &changed));
         }

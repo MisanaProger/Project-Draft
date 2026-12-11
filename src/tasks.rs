@@ -32,12 +32,32 @@ pub enum Expect {
     Plane(Plane3),
     /// Построение на эпюре (отрезки в координатах эпюра), например натуральный вид сечения.
     Flat(Vec<Seg2>),
+    /// Объект, удовлетворяющий условию (для промежуточных шагов: «прямая плоскости α ∥ π₁»).
+    Test(Pred),
     /// Объект такого вида не проверяется.
     Unsupported,
 }
 
+/// Условие на построенный объект.
+#[derive(Clone)]
+pub struct Pred(pub std::sync::Arc<dyn Fn(&Geo) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for Pred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pred")
+    }
+}
+
+fn test(f: impl Fn(&Geo) -> bool + Send + Sync + 'static) -> Expect {
+    Expect::Test(Pred(std::sync::Arc::new(f)))
+}
+
 /// Ответ задания по текущей геометрии: подписи и ожидаемые объекты.
 pub type AnswerFn = fn(&Scene, &HashMap<Id, Geo>) -> Vec<(String, Expect)>;
+
+/// Шаги решения: подсказка шага и, если шаг можно распознать по построенному, — чем
+/// он проверяется (`None` — шаг не проверяется, засчитывается, если сделаны следующие).
+pub type StepsFn = fn(&Scene, &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)>;
 
 pub struct Task {
     pub title: &'static str,
@@ -46,6 +66,54 @@ pub struct Task {
     pub build: fn() -> Scene,
     /// Ответ по текущей геометрии: подпись и ожидаемый объект.
     pub answer: AnswerFn,
+    /// Шаги решения для пошаговой проверки.
+    pub steps: StepsFn,
+    /// Поправка исходных данных после сдвига точек в варианте (точка — снова на плоскости…).
+    pub fixup: fn(&mut Scene),
+}
+
+fn no_fix(_: &mut Scene) {}
+
+// --- условия для шагов
+
+/// Прямая (отрезок) лежит в плоскости.
+fn line_in(g: &Geo, pl: Plane3) -> Option<Line3> {
+    let l = g.as_line()?;
+    let n = pl.n.normalized();
+    (l.d.len() > 1e-9 && n.dot(l.d.normalized()).abs() < 1e-3 && dist_pl(l.p, pl) < 0.5).then_some(l)
+}
+
+/// Плоскость проходит через точки `a`, `b` и проецирующая (⊥ π₁ или ⊥ π₂).
+fn projecting_through(g: &Geo, a: V3, b: V3) -> bool {
+    let Some(pl) = g.as_plane() else { return false };
+    let n = pl.n.normalized();
+    dist_pl(a, pl) < 0.5 && dist_pl(b, pl) < 0.5 && (n.z.abs() < 1e-3 || n.y.abs() < 1e-3)
+}
+
+/// Точка лежит на плоскости.
+fn point_on(g: &Geo, pl: Plane3) -> bool {
+    g.as_point().is_some_and(|p| dist_pl(p, pl) < 0.5)
+}
+
+/// Прямая через точку `p` в направлении `d` (или её отрезок).
+fn line_through(g: &Geo, p: V3, d: V3) -> bool {
+    let Some(l) = g.as_line() else { return false };
+    if l.d.len() < 1e-9 {
+        return false;
+    }
+    let u = l.d.normalized();
+    let w = p - l.p;
+    u.cross(d.normalized()).len() < 1e-3 && (w - u * w.dot(u)).len() < 0.5
+}
+
+/// Основание перпендикуляра из точки на плоскость.
+fn foot(p: V3, pl: Plane3) -> V3 {
+    p - pl.n * (pl.signed_dist(p) / pl.n.dot(pl.n).max(1e-24))
+}
+
+/// Расстояние от точки до плоскости.
+fn dist_pl(p: V3, pl: Plane3) -> f64 {
+    pl.signed_dist(p).abs() / pl.n.len().max(1e-12)
 }
 
 fn by_name(s: &Scene, g: &HashMap<Id, Geo>, name: &str) -> Option<Geo> {
@@ -148,7 +216,249 @@ fn pyramid_unfold() -> Scene {
     s
 }
 
-pub const TASKS: [Task; 7] = [
+// --- шаги решения встроенных заданий
+
+fn steps_line_plane(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let (d, e) = (pt(s, g, "D"), pt(s, g, "E"));
+    let pl = plane3(s, g, "A", "B", "C");
+    let mut v = vec![(
+        "Заключите прямую d во вспомогательную проецирующую плоскость Σ (фронтально- или горизонтально-проецирующую).",
+        Some(test(move |x| projecting_through(x, d, e))),
+    )];
+    v.push((
+        "Постройте линию пересечения Σ ∩ α: найдите, где стороны треугольника пересекают след Σ, и перенесите точки по линиям связи.",
+        pl.map(|pl| test(move |x| line_in(x, pl).is_some_and(|l| l.d.cross(e - d).dot(l.p - d).abs() < 1.0 * l.d.len() * (e - d).len()))),
+    ));
+    v.push(("Точка K — пересечение построенной линии с d.", None));
+    v.extend(steps_from_answers(s, g, line_plane_answer));
+    v.push(("Определите видимость d с помощью конкурирующих точек.", None));
+    v
+}
+
+fn line_plane_answer(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(String, Expect)> {
+    (TASKS[0].answer)(s, g)
+}
+
+/// Пункты ответа как последние шаги.
+fn steps_from_answers(s: &Scene, g: &HashMap<Id, Geo>, f: AnswerFn) -> Vec<(&'static str, Option<Expect>)> {
+    f(s, g).into_iter().map(|(_, e)| ("Постройте ответ (пункт задания).", Some(e))).collect()
+}
+
+fn steps_true_length(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    vec![
+        ("Найдите разность высот Δz концов отрезка по фронтальной проекции (или задайте дополнительную плоскость π₄ ∥ A′B′).", None),
+        (
+            "Постройте прямоугольный треугольник: катеты — A′B′ и Δz; гипотенуза — натуральная величина.",
+            Some(Expect::Length((pt(s, g, "B") - pt(s, g, "A")).len())),
+        ),
+    ]
+}
+
+fn steps_two_planes(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let (Some(a), Some(b)) = (plane3(s, g, "A", "B", "C"), plane3(s, g, "D", "E", "F")) else { return vec![] };
+    let common = move |x: &Geo| point_on(x, a) && point_on(x, b);
+    let mut v = vec![
+        (
+            "Найдите первую общую точку: пересечение стороны одного треугольника с другой плоскостью (через проецирующую плоскость).",
+            Some(test(common)),
+        ),
+        ("Так же найдите вторую общую точку (другая сторона).", Some(test(common))),
+    ];
+    v.extend(steps_from_answers(s, g, TASKS[2].answer));
+    v
+}
+
+fn steps_point_in_plane(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let pl = plane3(s, g, "A", "B", "C");
+    let mut v = vec![(
+        "Через K′ проведите вспомогательную прямую плоскости (горизонталь или прямую через вершину) и постройте её фронтальную проекцию.",
+        pl.map(|pl| {
+            test(move |x| {
+                line_in(x, pl).is_some_and(|l| {
+                    // горизонтальная проекция прямой проходит через K′
+                    let (dx, dy) = (l.d.x, l.d.y);
+                    let h = dx.hypot(dy);
+                    h > 1e-9 && ((K_XY.0 - l.p.x) * dy - (K_XY.1 - l.p.y) * dx).abs() / h < 0.5
+                })
+            })
+        }),
+    )];
+    v.extend(steps_from_answers(s, g, TASKS[3].answer));
+    v
+}
+
+fn steps_cone_section(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let mut v = vec![
+        ("Отметьте на следе α″ характерные точки: на очерковых образующих, на основании, высшую и низшую.", None),
+        ("Горизонтальные проекции точек найдите параллелями конуса (плоскостями уровня).", None),
+    ];
+    v.extend(steps_from_answers(s, g, TASKS[4].answer));
+    v
+}
+
+fn steps_sphere_line(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let (d, e) = (pt(s, g, "D"), pt(s, g, "E"));
+    let mut v = vec![
+        ("Заключите d в проецирующую плоскость.", Some(test(move |x| projecting_through(x, d, e)))),
+        ("Получите натуральный вид окружности сечения и прямой заменой плоскостей проекций (π₄ ∥ следу).", None),
+    ];
+    v.extend(steps_from_answers(s, g, TASKS[5].answer));
+    v
+}
+
+fn steps_pyramid_unfold(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let sp = pt(s, g, "S");
+    let mut v: Vec<(&'static str, Option<Expect>)> = ["A", "B", "C"]
+        .iter()
+        .map(|n| {
+            (
+                "Определите натуральную величину бокового ребра (прямоугольным треугольником или вращением).",
+                Some(Expect::Length((pt(s, g, n) - sp).len())),
+            )
+        })
+        .collect();
+    v.push(("Постройте грани по трём сторонам, затем основание.", None));
+    v.extend(steps_from_answers(s, g, TASKS[6].answer));
+    v
+}
+
+fn steps_point_plane_dist(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let Some(pl) = plane3(s, g, "A", "B", "C") else { return vec![] };
+    let d = pt(s, g, "D");
+    vec![
+        ("Постройте горизонталь h плоскости α.", Some(test(move |x| line_in(x, pl).is_some_and(|l| l.d.z.abs() < 1e-3 * l.d.len())))),
+        ("Постройте фронталь f плоскости α.", Some(test(move |x| line_in(x, pl).is_some_and(|l| l.d.y.abs() < 1e-3 * l.d.len())))),
+        ("Проведите из D перпендикуляр: D′K′ ⊥ h′, D″K″ ⊥ f″.", Some(test(move |x| line_through(x, d, pl.n)))),
+        ("Найдите основание K — точку пересечения перпендикуляра с α.", Some(Expect::Point(foot(d, pl)))),
+        ("Определите натуральную величину DK — это расстояние.", Some(Expect::Length(dist_pl(d, pl)))),
+    ]
+}
+
+fn steps_point_line_dist(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let (a, b, c) = (pt(s, g, "A"), pt(s, g, "B"), pt(s, g, "C"));
+    let dir = b - a;
+    vec![
+        (
+            "Через C проведите плоскость ⊥ AB (горизонталь h′ ⊥ A′B′, фронталь f″ ⊥ A″B″).",
+            Some(test(move |x| {
+                x.as_plane().is_some_and(|pl| pl.n.normalized().cross(dir.normalized()).len() < 1e-3 && dist_pl(c, pl) < 0.5)
+            })),
+        ),
+        ("Найдите точку M пересечения AB с этой плоскостью.", Some(Expect::Point(a + dir * ((c - a).dot(dir) / dir.dot(dir))))),
+        ("Натуральная величина CM — искомое расстояние.", Some(Expect::Length(point_line_dist(c, a, b)))),
+    ]
+}
+
+fn point_line_dist(c: V3, a: V3, b: V3) -> f64 {
+    let d = b - a;
+    (c - a).cross(d).len() / d.len().max(1e-12)
+}
+
+fn steps_main_lines(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let mut v = vec![("Горизонталь: её фронтальная проекция h″ ∥ оси x; найдите, где h″ пересекает стороны, и перенесите на π₁.", None)];
+    v.extend(steps_from_answers(s, g, main_lines_answer));
+    v
+}
+
+fn main_lines_answer(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(String, Expect)> {
+    let Some(pl) = plane3(s, g, "A", "B", "C") else { return vec![] };
+    let a = pt(s, g, "A");
+    let h = pl.n.cross(V3::Z);
+    let f = pl.n.cross(V3::Y);
+    if h.len() < 1e-9 || f.len() < 1e-9 {
+        return vec![];
+    }
+    vec![
+        ("горизонталь h через A".into(), Expect::Line(a, a + h.normalized() * 40.0)),
+        ("фронталь f через A".into(), Expect::Line(a, a + f.normalized() * 40.0)),
+    ]
+}
+
+fn steps_pyramid_section(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(&'static str, Option<Expect>)> {
+    let Some(Geo::Plane(pl, _)) = by_name(s, g, "α") else { return vec![] };
+    let sp = pt(s, g, "S");
+    let base = [pt(s, g, "A"), pt(s, g, "B"), pt(s, g, "C")];
+    // точка на α и на одном из боковых рёбер
+    let edge_pt = move |x: &Geo| point_on(x, pl) && x.as_point().is_some_and(|p| base.iter().any(|q| dist_poly(p, &[sp, *q]) < 0.5));
+    let mut v = vec![
+        ("Отметьте на следе α″ точки, где его пересекают фронтальные проекции рёбер.", Some(test(edge_pt))),
+        ("Перенесите эти точки по линиям связи на горизонтальные проекции рёбер.", None),
+    ];
+    v.extend(steps_from_answers(s, g, pyramid_section_answer));
+    v
+}
+
+fn pyramid_section_answer(s: &Scene, g: &HashMap<Id, Geo>) -> Vec<(String, Expect)> {
+    let (Some(surf), Some(Geo::Plane(pl, _))) = (by_name(s, g, "Φ"), by_name(s, g, "α")) else { return vec![] };
+    let Some(tris) = crate::sections::solid_tris(&surf) else { return vec![] };
+    let pts: Vec<V3> = crate::sections::slice(&tris, pl).into_iter().flat_map(|p| p.0).collect();
+    if pts.is_empty() { vec![] } else { vec![("сечение Φ ∩ α".into(), Expect::Curve(pts))] }
+}
+
+// --- исходные данные новых заданий
+
+fn point_plane_dist() -> Scene {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(105.0, 10.0, 10.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(65.0, 55.0, 50.0) });
+    let c = s.add("C".into(), Def::Point { p: V3::new(25.0, 15.0, 20.0) });
+    s.add("α".into(), Def::Plane3P { a, b, c });
+    s.add("D".into(), Def::Point { p: V3::new(60.0, 10.0, 60.0) });
+    s
+}
+
+fn point_line_dist_scene() -> Scene {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(100.0, 15.0, 10.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(30.0, 50.0, 45.0) });
+    s.add("AB".into(), Def::Segment { a, b });
+    s.add("C".into(), Def::Point { p: V3::new(85.0, 55.0, 50.0) });
+    s
+}
+
+fn main_lines() -> Scene {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(70.0, 30.0, 30.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(110.0, 10.0, 10.0) });
+    let c = s.add("C".into(), Def::Point { p: V3::new(25.0, 55.0, 55.0) });
+    let d = s.add("D".into(), Def::Point { p: V3::new(40.0, 10.0, 5.0) });
+    s.add("α".into(), Def::Plane3P { a: b, b: c, c: d });
+    let _ = a;
+    put_a_on_plane(&mut s);
+    s
+}
+
+/// Точка A — в плоскости α: высота по её горизонтальной проекции.
+fn put_a_on_plane(s: &mut Scene) {
+    let g = s.evaluate();
+    let (Some(pl), Some(a)) = (by_name(s, &g, "α").and_then(|x| x.as_plane()), s.objects.iter().find(|o| o.name == "A").map(|o| o.id))
+    else {
+        return;
+    };
+    let p = pt(s, &g, "A");
+    if let Some(k) = intersect_line_plane(Line3 { p: V3::new(p.x, p.y, 0.0), d: V3::Z }, pl)
+        && let Some(o) = s.get_mut(a)
+    {
+        o.def = Def::Point { p: k };
+    }
+}
+
+fn pyramid_section() -> Scene {
+    let mut s = Scene::default();
+    let a = s.add("A".into(), Def::Point { p: V3::new(105.0, 15.0, 0.0) });
+    let b = s.add("B".into(), Def::Point { p: V3::new(35.0, 20.0, 0.0) });
+    let c = s.add("C".into(), Def::Point { p: V3::new(75.0, 60.0, 0.0) });
+    let sp = s.add("S".into(), Def::Point { p: V3::new(70.0, 30.0, 70.0) });
+    s.add("Φ".into(), Def::Pyramid { base: vec![a, b, c], apex: sp });
+    let p1 = s.add("1".into(), Def::Point { p: V3::new(125.0, 30.0, 10.0) });
+    let p2 = s.add("2".into(), Def::Point { p: V3::new(20.0, 30.0, 55.0) });
+    let ab = s.add("a".into(), Def::Segment { a: p1, b: p2 });
+    hide(&mut s, ab);
+    s.add("α".into(), Def::PlaneProj { kind: ProjKind::Frontal, line: ab });
+    s
+}
+
+pub const TASKS: [Task; 11] = [
     Task {
         title: "Пересечение прямой с плоскостью",
         text: "Постройте точку K пересечения прямой d с плоскостью α(ABC) и определите видимость прямой.",
@@ -156,6 +466,8 @@ pub const TASKS: [Task; 7] = [
                постройте линию пересечения её с α и найдите, где эта линия пересекает d. \
                Можно и сразу инструментом «Пересечение прямой и плоскости».",
         build: line_plane,
+        steps: steps_line_plane,
+        fixup: no_fix,
         answer: |s, g| {
             let (d, e) = (pt(s, g, "D"), pt(s, g, "E"));
             plane3(s, g, "A", "B", "C")
@@ -171,6 +483,8 @@ pub const TASKS: [Task; 7] = [
                координат концов, гипотенуза — натуральная величина. Другой способ — замена \
                плоскостей проекций: дополнительная плоскость ∥ AB.",
         build: true_length,
+        steps: steps_true_length,
+        fixup: no_fix,
         answer: |s, g| vec![("натуральная величина |AB|".into(), Expect::Length((pt(s, g, "B") - pt(s, g, "A")).len()))],
     },
     Task {
@@ -180,13 +494,13 @@ pub const TASKS: [Task; 7] = [
                сторон одного треугольника с другой плоскостью (способ вспомогательных \
                проецирующих плоскостей). Или инструмент «Линия пересечения плоскостей».",
         build: two_planes,
-        answer: |s, g| {
-            match (plane3(s, g, "A", "B", "C"), plane3(s, g, "D", "E", "F")) {
-                (Some(a), Some(b)) => intersect_planes(a, b)
-                    .map(|l| vec![("прямая α ∩ β".to_string(), Expect::Line(l.p, l.p + l.d * 50.0))])
-                    .unwrap_or_default(),
-                _ => vec![],
+        steps: steps_two_planes,
+        fixup: no_fix,
+        answer: |s, g| match (plane3(s, g, "A", "B", "C"), plane3(s, g, "D", "E", "F")) {
+            (Some(a), Some(b)) => {
+                intersect_planes(a, b).map(|l| vec![("прямая α ∩ β".to_string(), Expect::Line(l.p, l.p + l.d * 50.0))]).unwrap_or_default()
             }
+            _ => vec![],
         },
     },
     Task {
@@ -196,6 +510,8 @@ pub const TASKS: [Task; 7] = [
                горизонталь или прямую через вершину), постройте её фронтальную проекцию по \
                точкам на сторонах треугольника — K″ лежит на ней на линии связи.",
         build: point_in_plane,
+        steps: steps_point_in_plane,
+        fixup: no_fix,
         answer: |s, g| {
             let Some(pl) = plane3(s, g, "A", "B", "C") else { return vec![] };
             let l = Line3 { p: V3::new(K_XY.0, K_XY.1, 0.0), d: V3::Z };
@@ -209,6 +525,8 @@ pub const TASKS: [Task; 7] = [
                постройте по точкам с помощью горизонтальных плоскостей уровня (параллели \
                конуса). Инструмент «Сечение поверхности плоскостью» строит сечение сразу.",
         build: cone_section,
+        steps: steps_cone_section,
+        fixup: no_fix,
         answer: |s, g| {
             let (Some(surf), Some(Geo::Plane(pl, _))) = (by_name(s, g, "Λ"), by_name(s, g, "α")) else { return vec![] };
             let Some(tris) = crate::sections::solid_tris(&surf) else { return vec![] };
@@ -224,6 +542,8 @@ pub const TASKS: [Task; 7] = [
                Натуральную величину этой окружности и прямой получите заменой плоскостей \
                проекций. Инструмент «Пересечение прямой с поверхностью» строит точки сразу.",
         build: sphere_line,
+        steps: steps_sphere_line,
+        fixup: no_fix,
         answer: |s, g| {
             let (d, e, c) = (pt(s, g, "D"), pt(s, g, "E"), pt(s, g, "O₁"));
             let r = s
@@ -242,10 +562,7 @@ pub const TASKS: [Task; 7] = [
                 return vec![];
             }
             let q = disc.sqrt();
-            vec![
-                ("первая точка".into(), Expect::Point(d + u * (-b - q))),
-                ("вторая точка".into(), Expect::Point(d + u * (-b + q))),
-            ]
+            vec![("первая точка".into(), Expect::Point(d + u * (-b - q))), ("вторая точка".into(), Expect::Point(d + u * (-b + q)))]
         },
     },
     Task {
@@ -255,6 +572,8 @@ pub const TASKS: [Task; 7] = [
                вращением) и постройте грани по трём сторонам. Инструмент «Развёртка» строит \
                развёртку сразу.",
         build: pyramid_unfold,
+        steps: steps_pyramid_unfold,
+        fixup: no_fix,
         answer: |s, g| match by_name(s, g, "Φ") {
             Some(Geo::Poly(pg)) => {
                 let a: f64 = pg.tris().iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).len() * 0.5).sum();
@@ -262,6 +581,66 @@ pub const TASKS: [Task; 7] = [
             }
             _ => vec![],
         },
+    },
+    Task {
+        title: "Расстояние от точки до плоскости",
+        text: "Определите расстояние от точки D до плоскости α(ABC): постройте основание перпендикуляра K и натуральную величину DK.",
+        hint: "Перпендикуляр к плоскости: его горизонтальная проекция ⊥ горизонтали h′, фронтальная ⊥ фронтали f″. \
+               Основание K — пересечение перпендикуляра с α (вспомогательная проецирующая плоскость). \
+               Натуральная величина DK — прямоугольным треугольником. Инструмент «Перпендикуляр» строит K сразу.",
+        build: point_plane_dist,
+        steps: steps_point_plane_dist,
+        fixup: no_fix,
+        answer: |s, g| {
+            let Some(pl) = plane3(s, g, "A", "B", "C") else { return vec![] };
+            let d = pt(s, g, "D");
+            vec![
+                ("основание перпендикуляра K".into(), Expect::Point(foot(d, pl))),
+                ("расстояние |DK| (натуральная величина)".into(), Expect::Length(dist_pl(d, pl))),
+            ]
+        },
+    },
+    Task {
+        title: "Расстояние от точки до прямой",
+        text: "Определите расстояние от точки C до прямой AB: постройте основание перпендикуляра M и натуральную величину CM.",
+        hint: "Через C проведите плоскость ⊥ AB (h′ ⊥ A′B′, f″ ⊥ A″B″), найдите точку M пересечения AB с ней; \
+               |CM| — натуральной величиной. Другой путь — две замены плоскостей: AB становится проецирующей.",
+        build: point_line_dist_scene,
+        steps: steps_point_line_dist,
+        fixup: no_fix,
+        answer: |s, g| {
+            let (a, b, c) = (pt(s, g, "A"), pt(s, g, "B"), pt(s, g, "C"));
+            let d = b - a;
+            if d.len() < 1e-9 {
+                return vec![];
+            }
+            vec![
+                ("основание перпендикуляра M".into(), Expect::Point(a + d * ((c - a).dot(d) / d.dot(d)))),
+                ("расстояние |CM| (натуральная величина)".into(), Expect::Length(point_line_dist(c, a, b))),
+            ]
+        },
+    },
+    Task {
+        title: "Горизонталь и фронталь плоскости",
+        text: "Через точку A плоскости α(BCD) проведите горизонталь h и фронталь f плоскости.",
+        hint: "У горизонтали фронтальная проекция ∥ оси x: проведите h″ через A″, найдите точки на сторонах \
+               треугольника и постройте h′. У фронтали ∥ оси x горизонтальная проекция f′. \
+               Инструмент «Линии плоскости» строит их сразу.",
+        build: main_lines,
+        steps: steps_main_lines,
+        fixup: put_a_on_plane,
+        answer: main_lines_answer,
+    },
+    Task {
+        title: "Сечение пирамиды плоскостью",
+        text: "Постройте сечение пирамиды Φ фронтально-проецирующей плоскостью α.",
+        hint: "Фронтальная проекция сечения лежит на следе α″: точки пересечения следа с проекциями рёбер. \
+               Горизонтальные проекции точек найдите по линиям связи на проекциях тех же рёбер. \
+               Инструмент «Сечение поверхности плоскостью» строит сечение сразу.",
+        build: pyramid_section,
+        steps: steps_pyramid_section,
+        fixup: no_fix,
+        answer: pyramid_section_answer,
     },
 ];
 
@@ -299,9 +678,7 @@ fn matches(e: &Expect, g: &Geo, tol: f64) -> bool {
             };
             off(*a) < tol && off(*b) < tol
         }
-        (Expect::Length(l), Geo::Flat(segs, _)) => {
-            segs.iter().any(|(a, b)| ((b.0 - a.0).hypot(b.1 - a.1) - l).abs() < tol.max(l * 0.01))
-        }
+        (Expect::Length(l), Geo::Flat(segs, _)) => segs.iter().any(|(a, b)| ((b.0 - a.0).hypot(b.1 - a.1) - l).abs() < tol.max(l * 0.01)),
         (Expect::Curve(pts), _) => {
             let parts: Vec<Vec<V3>> = match g {
                 Geo::Curve(p, closed) => vec![closed_pts(p, *closed)],
@@ -310,9 +687,9 @@ fn matches(e: &Expect, g: &Geo, tol: f64) -> bool {
             };
             let near = |p: V3| parts.iter().map(|q| dist_poly(p, q)).fold(f64::INFINITY, f64::min);
             // каждая точка ответа — у построенной кривой, и наоборот
-            pts.iter().all(|p| near(*p) < tol * 2.0)
-                && parts.iter().flatten().all(|p| dist_poly(*p, pts) < tol * 2.0)
+            pts.iter().all(|p| near(*p) < tol * 2.0) && parts.iter().flatten().all(|p| dist_poly(*p, pts) < tol * 2.0)
         }
+        (Expect::Test(f), g) => (f.0)(g),
         (Expect::Area(a), Geo::Sheet(sh)) => (sh.area() - a).abs() < a * 0.02,
         (Expect::Plane(p), Geo::Plane(q, _)) => {
             let same = p.n.cross(q.n).len() < 1e-3;
@@ -331,7 +708,9 @@ fn matches(e: &Expect, g: &Geo, tol: f64) -> bool {
                     .fold(f64::INFINITY, f64::min)
             };
             let close = |x: &[Seg2], y: &[Seg2]| {
-                x.iter().all(|(a, b)| d2(*a, y) < tol * 2.0 && d2(*b, y) < tol * 2.0 && d2(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), y) < tol * 2.0)
+                x.iter().all(|(a, b)| {
+                    d2(*a, y) < tol * 2.0 && d2(*b, y) < tol * 2.0 && d2(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), y) < tol * 2.0
+                })
             };
             !want.is_empty() && close(want, have) && close(have, want)
         }
@@ -365,7 +744,9 @@ pub fn check(task: &Task, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) 
 /// Сопоставить ожидаемые ответы с построенными объектами.
 pub fn check_answers(ans: Vec<(String, Expect)>, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) -> Vec<Verdict> {
     if ans.is_empty() {
-        return vec![Verdict { what: "исходные данные изменены так, что у задачи нет решения".into(), ok: false, by: None }];
+        return vec![Verdict {
+            what: "исходные данные изменены так, что у задачи нет решения".into(), ok: false, by: None
+        }];
     }
     let tol = 1.0;
     let mut used: HashSet<Id> = HashSet::new();
@@ -385,6 +766,91 @@ pub fn check_answers(ans: Vec<(String, Expect)>, s: &Scene, g: &HashMap<Id, Geo>
             Verdict { what, ok: hit.is_some(), by: hit.map(|o| o.name.clone()) }
         })
         .collect()
+}
+
+/// Пошаговая проверка: для каждого шага — его подсказка и сделан ли он (`Some(true)` —
+/// найден объект шага, `Some(false)` — не найден, `None` — шаг не проверяется). Шаг без
+/// проверки считается сделанным, если сделан какой-нибудь следующий.
+pub fn check_steps(task: &Task, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) -> Vec<(String, Option<bool>)> {
+    let tol = 1.0;
+    let mut used: HashSet<Id> = HashSet::new();
+    let mut out: Vec<(String, Option<bool>)> = (task.steps)(s, g)
+        .into_iter()
+        .map(|(text, e)| {
+            let done = e.map(|e| {
+                let hit = s
+                    .objects
+                    .iter()
+                    .filter(|o| !given.contains(&o.id) && !used.contains(&o.id))
+                    .find(|o| g.get(&o.id).is_some_and(|x| matches(&e, x, tol)));
+                if let Some(o) = hit {
+                    used.insert(o.id);
+                }
+                hit.is_some()
+            });
+            (text.to_string(), done)
+        })
+        .collect();
+    // непроверяемые шаги перед сделанным — сделаны
+    let mut later = false;
+    for st in out.iter_mut().rev() {
+        match st.1 {
+            Some(true) => later = true,
+            None if later => st.1 = Some(true),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Простой генератор псевдослучайных чисел (xorshift) для вариантов.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// Вариант задания `n` (0 — исходный): координаты исходных точек сдвинуты на ±12 мм
+/// (целые, в первой четверти), пока задача решается и ответ остаётся в пределах чертежа.
+pub fn variant(task: &Task, n: u32) -> Scene {
+    let base = (task.build)();
+    if n == 0 {
+        return base;
+    }
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (n as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
+    for _ in 0..200 {
+        let mut s = base.clone();
+        for o in &mut s.objects {
+            if let Def::Point { p } = &mut o.def {
+                let mut j = |v: f64, lo: f64| (v + (rng.next() * 24.0 - 12.0).round()).max(lo);
+                // точки на π₁ (z = 0) остаются на ней: основания пирамид, конусов
+                *p = V3::new(j(p.x, 5.0), j(p.y, 5.0), if p.z == 0.0 { 0.0 } else { j(p.z, 3.0) });
+            }
+        }
+        (task.fixup)(&mut s);
+        let g = s.evaluate();
+        if g.values().any(|x| matches!(x, Geo::Invalid(_))) {
+            continue;
+        }
+        let ans = (task.answer)(&s, &g);
+        let inside = |p: V3| (-5.0..=170.0).contains(&p.x) && (-5.0..=120.0).contains(&p.y) && (-5.0..=120.0).contains(&p.z);
+        let ok = !ans.is_empty()
+            && ans.iter().all(|(_, e)| match e {
+                Expect::Point(p) => inside(*p),
+                Expect::Length(l) => *l > 5.0,
+                Expect::Curve(c) => c.len() >= 3,
+                _ => true,
+            });
+        if ok {
+            return s;
+        }
+    }
+    base
 }
 
 // ---------------------------------------------------------------------------
@@ -502,12 +968,7 @@ impl TaskFile {
             let ans: Vec<Id> = self.answers.iter().filter_map(|a| a.object.as_deref().and_then(|n| self.id_of(n))).collect();
             let ans_set: HashSet<Id> = ans.iter().copied().collect();
             // всё, что не зависит от ответов
-            self.scene
-                .objects
-                .iter()
-                .filter(|o| closure(&self.scene, [o.id]).is_disjoint(&ans_set))
-                .map(|o| o.id)
-                .collect()
+            self.scene.objects.iter().filter(|o| closure(&self.scene, [o.id]).is_disjoint(&ans_set)).map(|o| o.id).collect()
         } else {
             closure(&self.scene, self.given.iter().filter_map(|n| self.id_of(n)))
         }
@@ -611,7 +1072,11 @@ pub fn task_from_scene(s: &Scene, title: &str, text: &str, hint: &str, given: &[
         given: given.iter().map(name).collect(),
         answers: answers
             .iter()
-            .map(|id| AnswerSpec { label: s.get(*id).map(|o| answer_label(s, o, given)).unwrap_or_default(), object: Some(name(id)), ..Default::default() })
+            .map(|id| AnswerSpec {
+                label: s.get(*id).map(|o| answer_label(s, o, given)).unwrap_or_default(),
+                object: Some(name(id)),
+                ..Default::default()
+            })
             .collect(),
     }
 }
@@ -639,6 +1104,100 @@ mod tests {
             let v = check(t, &s, &g, &given(&s));
             assert!(v.iter().all(|x| !x.ok), "{}", t.title);
         }
+    }
+
+    /// Варианты: другие координаты, задача решается, исходный ответ не подходит.
+    #[test]
+    fn variants_solvable() {
+        for t in &TASKS {
+            let base = (t.build)();
+            let g0 = base.evaluate();
+            let a0 = format!("{:?}", (t.answer)(&base, &g0));
+            let mut differ = 0;
+            for n in 1..=25 {
+                let s = variant(t, n);
+                let g = s.evaluate();
+                let ans = (t.answer)(&s, &g);
+                assert!(!ans.is_empty(), "{} вариант {n}: нет ответа", t.title);
+                if format!("{ans:?}") != a0 {
+                    differ += 1;
+                }
+                let v = check(t, &s, &g, &given(&s));
+                assert!(v.iter().all(|x| !x.ok), "{} вариант {n}: решено без построений", t.title);
+            }
+            assert!(differ >= 20, "{}: варианты почти не отличаются ({differ})", t.title);
+        }
+        // точка A задания «горизонталь и фронталь» остаётся в плоскости
+        let t = TASKS.iter().find(|t| t.title.starts_with("Горизонталь")).unwrap();
+        for n in 0..10 {
+            let s = variant(t, n);
+            let g = s.evaluate();
+            let pl = by_name(&s, &g, "α").and_then(|x| x.as_plane()).unwrap();
+            assert!(dist_pl(pt(&s, &g, "A"), pl) < 1e-6);
+        }
+    }
+
+    /// Пошаговая проверка: расстояние от точки до плоскости, построенное инструментами.
+    #[test]
+    fn steps_point_plane() {
+        use crate::scene::{PlaneLineKind, RotPlane};
+        let t = TASKS.iter().find(|t| t.title == "Расстояние от точки до плоскости").unwrap();
+        let mut s = variant(t, 3);
+        let giv = given(&s);
+        let g = s.evaluate();
+        let st = check_steps(t, &s, &g, &giv);
+        assert_eq!(st[0].1, Some(false), "ничего не построено");
+        let (a, pl, d) = (id(&s, "A"), id(&s, "α"), id(&s, "D"));
+        s.add("h".into(), Def::PlaneLine { plane: pl, p: a, kind: PlaneLineKind::H });
+        let g = s.evaluate();
+        let st = check_steps(t, &s, &g, &giv);
+        assert_eq!(st[0].1, Some(true));
+        assert_eq!(st[1].1, Some(false), "следующий шаг — фронталь");
+        s.add("f".into(), Def::PlaneLine { plane: pl, p: a, kind: PlaneLineKind::F });
+        s.add("n".into(), Def::LinePerp { p: d, to: pl });
+        let k = s.add("K".into(), Def::PointFoot { p: d, to: pl });
+        let dk = s.add("DK".into(), Def::Segment { a: d, b: k });
+        s.add("t".into(), Def::TrueLen { seg: dk, field: RotPlane::Main(Proj::H), flip: false });
+        let g = s.evaluate();
+        let st = check_steps(t, &s, &g, &giv);
+        assert!(st.iter().all(|x| x.1 == Some(true)), "{st:?}");
+        assert!(check(t, &s, &g, &giv).iter().all(|v| v.ok));
+    }
+
+    /// Новые задания решаются инструментами: линии плоскости, перпендикуляр к прямой,
+    /// сечение пирамиды.
+    #[test]
+    fn new_tasks_by_tools() {
+        use crate::scene::{PlaneLineKind, RotPlane};
+        let find = |t: &str| TASKS.iter().find(|x| x.title == t).unwrap();
+        let t = find("Горизонталь и фронталь плоскости");
+        let mut s = variant(t, 5);
+        let giv = given(&s);
+        let (a, pl) = (id(&s, "A"), id(&s, "α"));
+        s.add("h".into(), Def::PlaneLine { plane: pl, p: a, kind: PlaneLineKind::H });
+        s.add("f".into(), Def::PlaneLine { plane: pl, p: a, kind: PlaneLineKind::F });
+        let g = s.evaluate();
+        assert!(check(t, &s, &g, &giv).iter().all(|v| v.ok), "{:?}", check(t, &s, &g, &giv));
+
+        let t = find("Расстояние от точки до прямой");
+        let mut s = variant(t, 2);
+        let giv = given(&s);
+        let (c, ab) = (id(&s, "C"), id(&s, "AB"));
+        let m = s.add("M".into(), Def::PointFoot { p: c, to: ab });
+        let cm = s.add("CM".into(), Def::Segment { a: c, b: m });
+        s.add("t".into(), Def::TrueLen { seg: cm, field: RotPlane::Main(Proj::V), flip: false });
+        let g = s.evaluate();
+        assert!(check(t, &s, &g, &giv).iter().all(|v| v.ok));
+        let st = check_steps(t, &s, &g, &giv);
+        assert_eq!(st[1].1, Some(true), "точка M");
+
+        let t = find("Сечение пирамиды плоскостью");
+        let mut s = variant(t, 7);
+        let giv = given(&s);
+        let (f, pl) = (id(&s, "Φ"), id(&s, "α"));
+        s.add("m".into(), Def::SurfSection { surf: f, plane: pl });
+        let g = s.evaluate();
+        assert!(check(t, &s, &g, &giv).iter().all(|v| v.ok));
     }
 
     #[test]

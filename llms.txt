@@ -4,8 +4,9 @@
 > одного построения. Точки, прямые, плоскости, кривые, поверхности, многогранники; позиционные
 > и метрические задачи; замена плоскостей проекций, вращение, совмещение; линии пересечения
 > поверхностей способами посредников; развёртки; учебный режим с пошаговым просмотром и
-> заданиями с автопроверкой; экспорт PDF/SVG/DXF по ГОСТ.
-> Descriptive geometry (Monge projection) web app, Rust + WebAssembly. UI in Russian.
+> заданиями с автопроверкой; экспорт PDF/SVG/DXF по ГОСТ и PNG; копирование объектов через буфер обмена
+> (JSON `{"format":"project_draft/clipboard","objects":[…],"roots":[…]}`); работает офлайн (PWA).
+> Descriptive geometry (Monge projection) web app, Rust + WebAssembly. UI in Russian (partial English: `#lang=en`).
 
 Приложение рисует на холсте WebGL: в DOM нет текста интерфейса. Агенту удобнее работать
 со сценой как с JSON — через адрес страницы или объект `window.projectDraft`.
@@ -21,8 +22,11 @@
   домашнего задания (треугольник на прямой и углы наклона; пирамида заданной высоты;
   высота, двугранный угол и натуральная величина; линии пересечения поверхностей;
   прямая ∩ конус, касательная плоскость и нормаль). Открываются в пошаговом просмотре.
-- `#demo=line-plane|constraints|surfaces|aux|loft|sections|mediators|mediators2|mediators3|poly`
+- `#demo=line-plane|constraints|surfaces|aux|loft|sections|mediators|mediators2|mediators3|poly|lines|move`
   — встроенные примеры; добавка `&play` — пошаговый просмотр.
+- `axo=iso|dim|persp` (или добавка `&axo=…`, например `#demo=poly&axo=iso`) — 3D-вид:
+  изометрия или диметрия по ГОСТ 2.317, перспектива.
+- `lang=en|ru` (или добавка `&lang=en`) — язык интерфейса (английский перевод частичный).
 - `#scene=<encodeURIComponent(JSON сцены)>` — открыть свою сцену.
 - `#tasks=<encodeURIComponent(JSON заданий)>` — импорт заданий.
 

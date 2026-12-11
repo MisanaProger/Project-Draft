@@ -200,12 +200,15 @@ pub fn to_dxf(c: &Capture) -> String {
                 w.num(20, q.1);
                 w.num(40, r);
             }
-            Prim::Text { pos, h, text, color } => {
+            Prim::Text { pos, h, text, color, angle } => {
                 w.head("TEXT", "TEXT", color);
                 w.num(10, pos.0);
                 w.num(20, pos.1);
                 w.num(40, h);
                 w.pair(1, dxf_text(&text));
+                if angle.abs() > 1e-9 {
+                    w.num(50, angle.to_degrees());
+                }
                 // наклон букв 15° (ГОСТ 2.304)
                 w.num(51, 15.0);
             }
@@ -234,9 +237,19 @@ mod tests {
                 // полупрозрачная подсветка не экспортируется
                 Shape::circle_filled(Pos2::new(0.0, 0.0), 7.0, Color32::from_rgba_unmultiplied(255, 170, 0, 100)),
                 Shape::line(vec![Pos2::new(0.0, 0.0), Pos2::new(2.0, 0.0), Pos2::new(2.0, 2.0)], Stroke::new(1.0, Color32::BLACK)),
-                crate::gost::tagged(crate::gost::Ln::Hidden, vec![Pos2::new(0.0, 0.0), Pos2::new(4.0, 0.0)], Stroke::new(1.0, Color32::BLACK)),
+                crate::gost::tagged(
+                    crate::gost::Ln::Hidden,
+                    vec![Pos2::new(0.0, 0.0), Pos2::new(4.0, 0.0)],
+                    Stroke::new(1.0, Color32::BLACK),
+                ),
             ],
-            texts: vec![crate::gost::CapText { pos: Pos2::new(102.0, 96.0), h: 9.0, text: "A′ π₁".into(), color: Color32::BLACK }],
+            texts: vec![crate::gost::CapText {
+                pos: Pos2::new(102.0, 96.0),
+                h: 9.0,
+                text: "A′ π₁".into(),
+                color: Color32::BLACK,
+                angle: 0.0,
+            }],
         };
         let d = to_dxf(&cap);
         assert_eq!(d.matches("\nLINE\n").count(), 2);

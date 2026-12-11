@@ -18,12 +18,20 @@ pub struct Example {
 }
 
 pub const EXAMPLES: [Example; 6] = [
-    Example { id: "hw1", title: "Задача 1 — треугольник на прямой, углы наклона (вар. 1)", build: task1 },
-    Example { id: "hw2", title: "Задача 2 — пирамида заданной высоты, вершина на прямой (вар. 1)", build: task2 },
-    Example { id: "hw3", title: "Задача 3 — высота, двугранный угол, натуральная величина (вар. 1)", build: task3 },
+    Example {
+        id: "hw1", title: "Задача 1 — треугольник на прямой, углы наклона (вар. 1)", build: task1
+    },
+    Example {
+        id: "hw2", title: "Задача 2 — пирамида заданной высоты, вершина на прямой (вар. 1)", build: task2
+    },
+    Example {
+        id: "hw3", title: "Задача 3 — высота, двугранный угол, натуральная величина (вар. 1)", build: task3
+    },
     Example { id: "hw4a", title: "Задача 4а — сфера, конус и цилиндр (по вар. 6)", build: task4a },
     Example { id: "hw4b", title: "Задача 4б — тор и наклонный цилиндр (по вар. 21)", build: task4b },
-    Example { id: "hw5", title: "Задача 5 — прямая ∩ конус, касательная плоскость и нормаль (вар. 1)", build: task5 },
+    Example {
+        id: "hw5", title: "Задача 5 — прямая ∩ конус, касательная плоскость и нормаль (вар. 1)", build: task5
+    },
 ];
 
 const BLUE: [u8; 3] = [70, 150, 220];
@@ -97,11 +105,7 @@ impl B {
         let r = |x: f64| (x * 1000.0).round() / 1000.0;
         let (p, q) = ((r(p.0), r(p.1)), (r(q.0), r(q.1)));
         let side = base.auto_side(p, q, &pts);
-        self.add(
-            name,
-            Def::AuxProj { base: Proj::H, parent, p: [p.0, p.1], q: [q.0, q.1], side, align: Some(al) },
-            note,
-        )
+        self.add(name, Def::AuxProj { base: Proj::H, parent, p: [p.0, p.1], q: [q.0, q.1], side, align: Some(al) }, note)
     }
 }
 
@@ -130,7 +134,11 @@ fn task1() -> Scene {
     );
     b.color(beta, GREEN);
     let ih = b.add("H", Def::PointLP { line: mn, plane: beta }, "H = MN ∩ β — основание высоты треугольника.");
-    let ah = b.add("h", Def::Segment { a: ia, b: ih }, "Высота AH. Она перпендикулярна горизонтали MN, значит это линия ската плоскости треугольника.");
+    let ah = b.add(
+        "h",
+        Def::Segment { a: ia, b: ih },
+        "Высота AH. Она перпендикулярна горизонтали MN, значит это линия ската плоскости треугольника.",
+    );
     b.color(ah, RED);
     b.add(
         "AH₀",
@@ -146,19 +154,24 @@ fn task1() -> Scene {
     let hp = foot(a, m, n);
     let half = (a - hp).len() / 3f64.sqrt();
     let u = (n - m).normalized();
-    let ib = b.pt(
-        "B",
-        hp - u * half,
-        "BH = AH/√3 (половина стороны). Отрезок откладываем от H′ по M′N′: MN ∥ π₁, длины на ней неискажены.",
-    );
+    let ib =
+        b.pt("B", hp - u * half, "BH = AH/√3 (половина стороны). Отрезок откладываем от H′ по M′N′: MN ∥ π₁, длины на ней неискажены.");
     let ic = b.pt("C", hp + u * half, "HC = BH — вторая вершина на MN.");
     let tri = b.add("ABC", Def::Plane3P { a: ia, b: ib, c: ic }, "Искомый треугольник ABC.");
     b.color(tri, BLUE);
     // угол плоскости с π₂: фронталь и линия ската относительно π₂
     let lvl = b.aux("", Def::PlaneLevel { axis: Axis::Y, value: a.y });
-    let f = b.add("f", Def::LinePP { a: tri, b: lvl }, "Фронталь f плоскости треугольника через A (сечение фронтальной плоскостью уровня y = 105).");
+    let f = b.add(
+        "f",
+        Def::LinePP { a: tri, b: lvl },
+        "Фронталь f плоскости треугольника через A (сечение фронтальной плоскостью уровня y = 105).",
+    );
     let g_pl = b.aux("", Def::PlanePerp { p: ia, line: f });
-    let g = b.add("g", Def::LinePP { a: tri, b: g_pl }, "Линия ската g относительно π₂: прямая плоскости, перпендикулярная фронтали (g″ ⊥ f″).");
+    let g = b.add(
+        "g",
+        Def::LinePP { a: tri, b: g_pl },
+        "Линия ската g относительно π₂: прямая плоскости, перпендикулярная фронтали (g″ ⊥ f″).",
+    );
     let ik = b.add("K", Def::PointLL { a: g, b: mn }, "K = g ∩ MN.");
     let ak = b.add("k", Def::Segment { a: ia, b: ik }, "Отрезок AK линии ската.");
     b.color(ak, RED);
@@ -214,7 +227,11 @@ fn task2() -> Scene {
     );
     let beta = b.add("β", Def::PlanePar { p: id, plane: alpha }, "Плоскость β ∥ α через D — все её точки удалены от основания на 80 мм.");
     b.color(beta, GREEN);
-    let is = b.add("S", Def::PointLP { line: ef, plane: beta }, "S = EF ∩ β — вершина пирамиды (пересечение прямой с плоскостью общего положения).");
+    let is = b.add(
+        "S",
+        Def::PointLP { line: ef, plane: beta },
+        "S = EF ∩ β — вершина пирамиды (пересечение прямой с плоскостью общего положения).",
+    );
     let pyr = b.add("Φ", Def::Pyramid { base: vec![ia, ib, ic], apex: is }, "Искомая пирамида SABC с учётом видимости рёбер.");
     b.color(pyr, BLUE);
     b.s
@@ -312,7 +329,11 @@ fn task4a() -> Scene {
     b.color(sph, GREEN);
     let k1 = circle(&mut b, "k₁", "K₁", o + V3::new(-35.0, 0.0, 0.0), Axis::Z, 70.0);
     // усечённый конус Dк = 140, dк = 50, высота 100 ⇒ вершина на высоте 100·70/45
-    let is = b.pt("S", o + V3::new(-35.0, 0.0, 100.0 * 70.0 / 45.0), "Вершина конуса Dк = 140, dк = 50 на высоте 100 (продолжение образующих до вершины).");
+    let is = b.pt(
+        "S",
+        o + V3::new(-35.0, 0.0, 100.0 * 70.0 / 45.0),
+        "Вершина конуса Dк = 140, dк = 50 на высоте 100 (продолжение образующих до вершины).",
+    );
     let cone = b.add("Λ", Def::SurfCone { dir: k1, apex: is }, "Конус: основание Ø140 на π₁, ось смещена на Xк = 35 от центра сферы.");
     b.color(cone, BLUE);
     b.add(
@@ -347,7 +368,11 @@ fn task4b() -> Scene {
     );
     let o = V3::new(130.0, 60.0, 0.0);
     let io = b.pt("O", o, "Центр тора.");
-    let tor = b.add("Θ", Def::Torus { c: io, axis: Axis::Y, big: 60.0, small: 40.0 }, "Тор: ось ⊥ π₂, радиус образующей окружности 40 (Dт = 80), радиус центров Rт = 60.");
+    let tor = b.add(
+        "Θ",
+        Def::Torus { c: io, axis: Axis::Y, big: 60.0, small: 40.0 },
+        "Тор: ось ⊥ π₂, радиус образующей окружности 40 (Dт = 80), радиус центров Rт = 60.",
+    );
     b.color(tor, GREEN);
     let (s60, c60) = (60f64.to_radians().sin(), 60f64.to_radians().cos());
     let d = V3::new(c60, 0.0, -s60); // вниз к тору
@@ -359,7 +384,11 @@ fn task4b() -> Scene {
     let k = b.aux("k", Def::CircleCPP { c: iq, a: qa, b: qb });
     let g1 = b.aux("Q₀", Def::Point { p: top + d * 90.0 });
     let genr = b.aux("g", Def::Segment { a: iq, b: g1 });
-    let cyl = b.add("Φ", Def::SurfCyl { dir: k, genr, bound: None }, "Цилиндр Ø60, ось наклонена к π₁ под 60° и лежит во фронтальной плоскости через центр тора.");
+    let cyl = b.add(
+        "Φ",
+        Def::SurfCyl { dir: k, genr, bound: None },
+        "Цилиндр Ø60, ось наклонена к π₁ под 60° и лежит во фронтальной плоскости через центр тора.",
+    );
     b.color(cyl, ORANGE);
     b.add(
         "l",

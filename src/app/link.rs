@@ -5,7 +5,9 @@
 //! - `#demo=<имя>` — встроенный пример (`DEMOS`);
 //! - `#scene=<JSON>` — сцена в формате файла `.json` (в URL-кодировке);
 //! - `#tasks=<JSON>` — задания (открывается окно импорта заданий);
-//! - добавка `&play` — открыть сцену в пошаговом просмотре.
+//! - добавка `&play` — открыть сцену в пошаговом просмотре;
+//! - `axo=iso|dim|persp` (или добавка `&axo=…`) — 3D-вид: изометрия, диметрия
+//!   (ГОСТ 2.317) или перспектива.
 //!
 //! В браузере также доступен объект `window.projectDraft`:
 //! `getScene()` → JSON текущей сцены, `setScene(json)`, `loadTasks(json)`,
@@ -20,7 +22,7 @@ use super::*;
 pub type Demo = (&'static str, fn() -> Scene);
 
 /// Встроенные примеры по именам для `#demo=…`.
-pub const DEMOS: [Demo; 10] = [
+pub const DEMOS: [Demo; 12] = [
     ("line-plane", Scene::demo),
     ("constraints", Scene::demo_constraints),
     ("surfaces", Scene::demo_surfaces),
@@ -31,6 +33,8 @@ pub const DEMOS: [Demo; 10] = [
     ("mediators2", Scene::demo_mediators2),
     ("mediators3", Scene::demo_mediators3),
     ("poly", Scene::demo_poly),
+    ("lines", Scene::demo_lines),
+    ("move", Scene::demo_move),
 ];
 
 /// Что открыть по ссылке.
@@ -41,6 +45,10 @@ pub enum Link {
     Tasks(String),
     /// Ошибка разбора.
     Bad(String),
+    /// Вид 3D (`axo=iso|dim|persp`) и, возможно, ещё ссылка.
+    View(crate::view3d::Axo, Option<Box<Link>>),
+    /// Язык интерфейса (`lang=en|ru`; `true` — английский) и, возможно, ещё ссылка.
+    Lang(bool, Option<Box<Link>>),
 }
 
 /// Раскодировать %XX (UTF-8).
@@ -63,11 +71,41 @@ pub fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Выделить из фрагмента параметр `key=…` (в начале или после `&`): значение и остаток.
+fn take_param(f: &str, key: &str) -> Option<(String, String)> {
+    let pat = format!("{key}=");
+    let i = f.match_indices(&pat).map(|(i, _)| i).find(|&i| i == 0 || f[..i].ends_with('&'))?;
+    let rest = &f[i + pat.len()..];
+    let (val, tail) = rest.split_once('&').unwrap_or((rest, ""));
+    let head = f[..i].trim_end_matches('&');
+    let other = if tail.is_empty() {
+        head.to_string()
+    } else if head.is_empty() {
+        tail.to_string()
+    } else {
+        format!("{head}&{tail}")
+    };
+    Some((val.to_string(), other))
+}
+
 /// Разобрать фрагмент адреса (без `#`).
 pub fn parse(fragment: &str) -> Option<Link> {
     let f = fragment.trim_start_matches('#').trim();
     if f.is_empty() {
         return None;
+    }
+    // вид 3D: `axo=…`, язык: `lang=en|ru` — отдельно или добавкой `&…`
+    if let Some((val, other)) = take_param(f, "axo") {
+        let axo = match val.as_str() {
+            "iso" => crate::view3d::Axo::Iso,
+            "dim" => crate::view3d::Axo::Dim,
+            "persp" => crate::view3d::Axo::Persp,
+            _ => return Some(Link::Bad(format!("нет вида 3D «{val}» (iso, dim, persp)"))),
+        };
+        return Some(Link::View(axo, parse(&other).map(Box::new)));
+    }
+    if let Some((val, other)) = take_param(f, "lang") {
+        return Some(Link::Lang(val == "en", parse(&other).map(Box::new)));
     }
     let (body, play) = match f.strip_suffix("&play") {
         Some(b) => (b, true),
@@ -119,9 +157,7 @@ pub fn add_comment(scene: &mut Scene, target: &str, text: &str, author: &str, ai
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn comments_json(scene: &Scene) -> serde_json::Value {
     let steps = scene.steps();
-    let row = |step: Option<usize>, obj: Option<&str>, c: &Comment| {
-        serde_json::json!({ "step": step, "object": obj, "author": c.author, "text": c.text, "ai": c.ai, "time": c.time })
-    };
+    let row = |step: Option<usize>, obj: Option<&str>, c: &Comment| serde_json::json!({ "step": step, "object": obj, "author": c.author, "text": c.text, "ai": c.ai, "time": c.time });
     let mut out: Vec<serde_json::Value> = scene.comments.iter().map(|c| row(Some(0), None, c)).collect();
     for o in &scene.objects {
         let k = steps.iter().position(|id| *id == o.id).map(|i| i + 1);
@@ -143,6 +179,19 @@ impl DgApp {
                 self.tasks_win = true;
             }
             Link::Bad(e) => self.form.message = Some((false, e)),
+            Link::View(axo, rest) => {
+                if let Some(l) = rest {
+                    self.open_link(ctx, *l);
+                }
+                self.view3d.axo = axo;
+            }
+            Link::Lang(en, rest) => {
+                self.settings.english = en;
+                crate::i18n::set_english(en);
+                if let Some(l) = rest {
+                    self.open_link(ctx, *l);
+                }
+            }
         }
     }
 
@@ -304,13 +353,20 @@ mod tests {
         assert!(matches!(parse("#example=hw3"), Some(Link::Scene(_, true, _))));
         assert!(matches!(parse("demo=poly&play"), Some(Link::Scene(_, true, _))));
         assert!(matches!(parse("demo=aux"), Some(Link::Scene(_, false, _))));
+        assert!(
+            matches!(parse("demo=move&axo=iso"), Some(Link::View(crate::view3d::Axo::Iso, Some(l))) if matches!(*l, Link::Scene(_, false, _)))
+        );
+        assert!(
+            matches!(parse("demo=poly&axo=dim&play"), Some(Link::View(crate::view3d::Axo::Dim, Some(l))) if matches!(*l, Link::Scene(_, true, _)))
+        );
+        assert!(matches!(parse("axo=persp"), Some(Link::View(crate::view3d::Axo::Persp, None))));
+        assert!(matches!(parse("demo=move&lang=en"), Some(Link::Lang(true, Some(l))) if matches!(*l, Link::Scene(..))));
+        assert!(matches!(parse("lang=ru"), Some(Link::Lang(false, None))));
         assert!(matches!(parse("demo=nope"), Some(Link::Bad(_))));
         assert!(parse("").is_none() && parse("#top").is_none());
         let json = serde_json::to_string(&Scene::demo()).unwrap();
-        let enc: String = json
-            .bytes()
-            .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
-            .collect();
+        let enc: String =
+            json.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
         match parse(&format!("#scene={enc}")) {
             Some(Link::Scene(s, false, _)) => assert_eq!(serde_json::to_string(&*s).unwrap(), json),
             _ => panic!("scene"),

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 mod actions;
+mod clipboard;
 mod dialog;
 mod form;
 mod learning;
@@ -88,6 +89,15 @@ pub struct DgApp {
     /// Формат запрошенного экспорта: "dxf", "svg" или "pdf".
     #[serde(skip)]
     export_kind: &'static str,
+    /// Запрошен снимок в PNG: эпюра (`true`) или 3D-вида.
+    #[serde(skip)]
+    png_req: Option<bool>,
+    /// Готовый снимок (приходит из обработчика снимка экрана) и имя файла.
+    #[serde(skip)]
+    png_shot: std::sync::Arc<std::sync::Mutex<Option<(egui::ColorImage, &'static str)>>>,
+    /// Последние скопированные объекты (для «Правка → Вставить»).
+    #[serde(skip)]
+    clip: Option<String>,
     /// Пошаговый просмотр построения.
     #[serde(skip)]
     play: Option<Play>,
@@ -96,6 +106,8 @@ pub struct DgApp {
     task: Option<TaskState>,
     #[serde(skip)]
     tasks_win: bool,
+    /// Вариант для следующего открываемого встроенного задания.
+    task_variant: u32,
     /// Последний выбранный инструмент в каждой группе компактной панели.
     #[serde(skip)]
     bar_last: HashMap<&'static str, form::Tool>,
@@ -144,6 +156,10 @@ struct TaskState {
     given: std::collections::HashSet<Id>,
     verdict: Option<Vec<crate::tasks::Verdict>>,
     hint: bool,
+    /// Номер варианта встроенного задания (0 — исходный).
+    variant: u32,
+    /// Пошаговая проверка: шаги решения и сделан ли каждый.
+    steps: Option<Vec<(String, Option<bool>)>>,
 }
 
 impl Default for DgApp {
@@ -168,9 +184,13 @@ impl Default for DgApp {
             history: None,
             sheet_win: false,
             export_kind: "dxf",
+            png_req: None,
+            png_shot: Default::default(),
+            clip: None,
             play: None,
             task: None,
             tasks_win: false,
+            task_variant: 0,
             bar_last: HashMap::new(),
             custom_tasks: Vec::new(),
             task_import: None,
@@ -225,20 +245,21 @@ fn kind_icon(def: &Def) -> Icon {
         Def::Bezier { .. } => Icon::Bezier,
         Def::CurveEq { .. } => Icon::CurveEq,
         Def::SurfCyl { .. } | Def::SurfCone { .. } | Def::SurfRuled { .. } => Icon::Ruled,
-        Def::SurfRev { .. }
-        | Def::Sphere { .. }
-        | Def::SphereCP { .. }
-        | Def::Ellipsoid { .. }
-        | Def::Torus { .. } => Icon::NonRuled,
+        Def::SurfRev { .. } | Def::Sphere { .. } | Def::SphereCP { .. } | Def::Ellipsoid { .. } | Def::Torus { .. } => Icon::NonRuled,
         Def::AuxProj { .. } => Icon::AuxPlane,
         Def::PointRot { .. } => Icon::Rotate,
+        Def::PointMove { .. } => Icon::Move,
         Def::PointAlign { .. } => Icon::Align,
         Def::TrueLen { .. } => Icon::TrueLen,
         Def::EpLine { .. } => Icon::EpLine,
+        Def::Dim { .. } | Def::Note { .. } => Icon::Annot,
         Def::SurfSection { .. } | Def::SectionTrue { .. } => Icon::SurfPlane,
         Def::SurfInter { .. } => Icon::SurfSurf,
         Def::PointLS { .. } => Icon::LineSurf,
         Def::PointSurf { .. } => Icon::PointSurf,
+        Def::PointFoot { .. } | Def::LinePerp { .. } | Def::LinePar { .. } => Icon::PerpLine,
+        Def::PlaneLine { .. } => Icon::PlaneLines,
+        Def::PlaneTangent { .. } | Def::LineNormal { .. } => Icon::Tangent,
         _ => Icon::Plane,
     }
 }
@@ -259,23 +280,21 @@ fn constraint_icon(k: &CKind) -> Icon {
 
 impl DgApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut app: DgApp = cc
-            .storage
-            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
-            .unwrap_or_default();
+        let mut app: DgApp = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         install_fonts(&cc.egui_ctx);
         app.scene.migrate_plane_names();
         set_dark(app.settings.dark);
+        crate::i18n::set_english(app.settings.english);
         cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         app.form.name = app.scene.suggest_name(Kind::Point);
         app.dirty = true;
         app
     }
-
 }
 
 /// Шрифты: в стандартном шрифте egui буква π похожа на «п», поэтому π берётся
-/// из DejaVu Sans (в файле — только этот знак, см. assets/fonts); галочка и крестик —
+/// из DejaVu Sans (подмножество: π, штрихи ′ ″ ‴, ∥ ⊥ ≡ ∠, стрелки и индексы, которых
+/// нет в стандартном шрифте; см. assets/fonts); галочка и крестик —
 /// из Font Awesome.
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -286,8 +305,11 @@ fn install_fonts(ctx: &egui::Context) {
     });
     fonts.font_data.insert("pi".into(), std::sync::Arc::new(data));
     // ✔ ✓ ✖ ✘ — значки check и xmark из Font Awesome Free (подмножество, SIL OFL)
-    let marks = egui::FontData::from_static(include_bytes!("../assets/fonts/marks.ttf"))
-        .tweak(egui::FontTweak { scale: 0.85, y_offset_factor: 0.05, ..Default::default() });
+    let marks = egui::FontData::from_static(include_bytes!("../assets/fonts/marks.ttf")).tweak(egui::FontTweak {
+        scale: 0.85,
+        y_offset_factor: 0.05,
+        ..Default::default()
+    });
     fonts.font_data.insert("marks".into(), std::sync::Arc::new(marks));
     for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         if let Some(list) = fonts.families.get_mut(&fam) {
@@ -301,15 +323,20 @@ fn install_fonts(ctx: &egui::Context) {
 /// Сохранить текстовый файл: в браузере — скачиванием, в настольной версии —
 /// в текущую папку.
 fn save_text_file(name: &str, mime: &str, text: &str) -> Result<String, String> {
+    save_file(name, mime, text.as_bytes())
+}
+
+/// Сохранить файл: в браузере — загрузкой, на компьютере — в текущую папку.
+fn save_file(name: &str, mime: &str, data: &[u8]) -> Result<String, String> {
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
         let err = |e: wasm_bindgen::JsValue| format!("{e:?}");
         let parts = js_sys::Array::new();
-        parts.push(&wasm_bindgen::JsValue::from_str(text));
+        parts.push(&js_sys::Uint8Array::from(data));
         let opts = web_sys::BlobPropertyBag::new();
         opts.set_type(mime);
-        let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts).map_err(err)?;
+        let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(err)?;
         let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(err)?;
         let doc = web_sys::window().and_then(|w| w.document()).ok_or("нет документа")?;
         let a: web_sys::HtmlAnchorElement = doc.create_element("a").map_err(err)?.dyn_into().map_err(|_| "нет ссылки")?;
@@ -317,15 +344,29 @@ fn save_text_file(name: &str, mime: &str, text: &str) -> Result<String, String> 
         a.set_download(name);
         a.click();
         let _ = web_sys::Url::revoke_object_url(&url);
-        Ok(format!("Эпюр сохранён в {name} (папка загрузок браузера)"))
+        Ok(format!("Сохранено в {name} (папка загрузок браузера)"))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = mime;
-        std::fs::write(name, text).map_err(|e| e.to_string())?;
+        std::fs::write(name, data).map_err(|e| e.to_string())?;
         let path = std::fs::canonicalize(name).map(|p| p.display().to_string()).unwrap_or(name.into());
-        Ok(format!("Эпюр сохранён в {path}"))
+        Ok(format!("Сохранено в {path}"))
     }
+}
+
+/// Изображение в формате PNG (RGBA, 8 бит).
+pub(crate) fn encode_png(img: &egui::ColorImage) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, img.resolution()[0] as u32, img.resolution()[1] as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        let data: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+        w.write_image_data(&data).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
 }
 
 thread_local! {
@@ -406,6 +447,13 @@ impl eframe::App for DgApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame_ui(ui);
+    }
+}
+
+impl DgApp {
+    /// Один кадр приложения (без `eframe::Frame` — так его можно вызвать в тесте).
+    fn frame_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.poll_external(&ctx);
         if let Some((kind, name, text)) = take_opened() {
@@ -439,6 +487,30 @@ impl eframe::App for DgApp {
                         self.delete_object(id);
                     }
                 }
+            }
+            let (copy, cut, pasted) = ctx.input(|i| {
+                let (mut c, mut x) = (false, false);
+                let mut p = None;
+                for e in &i.events {
+                    match e {
+                        egui::Event::Copy => c = true,
+                        egui::Event::Cut => x = true,
+                        egui::Event::Paste(t) => p = Some(t.clone()),
+                        _ => {}
+                    }
+                }
+                (c, x, p)
+            });
+            if copy || cut {
+                self.copy_sel(&ctx);
+            }
+            if cut {
+                for (id, _) in std::mem::take(&mut self.sel) {
+                    self.delete_object(id);
+                }
+            }
+            if let Some(t) = pasted {
+                self.paste_text(&t);
             }
             let (redo, undo) = ctx.input_mut(|i| {
                 let r = i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z)
@@ -507,13 +579,15 @@ impl eframe::App for DgApp {
         egui::Panel::top("toolbar")
             .frame(egui::Frame::new().fill(gray(250)).inner_margin(egui::Margin::symmetric(8, 3)))
             .show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(gray(238)).inner_margin(egui::Margin::symmetric(8, 3)))
-            .show(ui, |ui| {
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(gray(238)).inner_margin(egui::Margin::symmetric(8, 3))).show(
+            ui,
+            |ui| {
                 ui.horizontal(|ui| {
                     icons::small(ui, self.form.tool.icon());
                     ui.label(RichText::new(self.form.tool.title()).strong());
-                    ui.label(RichText::new(self.status_hint()).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))));
+                    ui.label(
+                        RichText::new(self.status_hint()).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))),
+                    );
                     if let Some((good, msg)) = &self.form.message
                         && (self.form.tool.dialogless() || self.form.tool == Tool::Select)
                     {
@@ -521,20 +595,16 @@ impl eframe::App for DgApp {
                         ui.colored_label(if *good { OK_COLOR } else { red() }, msg);
                     }
                 });
-            });
+            },
+        );
         if self.play.is_some() {
             egui::Panel::bottom("play")
                 .frame(egui::Frame::new().fill(gray(246)).inner_margin(egui::Margin::symmetric(8, 4)))
                 .show(ui, |ui| self.play_panel(ui));
         }
-        egui::Panel::left("tree")
-            .resizable(true)
-            .default_size(250.0)
-            .min_size(170.0)
-            .max_size(600.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.feature_tree(ui, &geo));
-            });
+        egui::Panel::left("tree").resizable(true).default_size(250.0).min_size(170.0).max_size(600.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.feature_tree(ui, &geo));
+        });
 
         let geo = self.scene.evaluate();
         let bx = work_box(&geo);
@@ -574,20 +644,24 @@ impl eframe::App for DgApp {
                 )
             };
             ui.painter().rect_filled(rect, 0.0, gray(180));
+            if let Some(is2d) = self.png_req.take() {
+                let (r, name) = if is2d { (r2d, "epure.png") } else { (r3d, "view3d.png") };
+                let (slot, ppp, c) = (self.png_shot.clone(), ctx.pixels_per_point(), ctx.clone());
+                ctx.request_screenshot(move |img| {
+                    if let Ok(mut s) = slot.lock() {
+                        *s = Some((img.region(&r, Some(ppp)), name));
+                    }
+                    c.request_repaint();
+                });
+            }
             // пошаговый просмотр: ещё не построенное временно скрыто
             for id in &play_hidden {
                 if let Some(o) = self.scene.get_mut(*id) {
                     o.visible = false;
                 }
             }
-            let out2 = self
-                .view2d
-                .show(ui, r2d, &mut self.scene, &geo, &bx, &self.settings, &hl, &overlay);
-            let annos: Vec<measure::MResult> = self
-                .measures
-                .iter()
-                .filter_map(|m| measure::eval(m, &self.scene, &geo, &bx))
-                .collect();
+            let out2 = self.view2d.show(ui, r2d, &mut self.scene, &geo, &bx, &self.settings, &hl, &overlay);
+            let annos: Vec<measure::MResult> = self.measures.iter().filter_map(|m| measure::eval(m, &self.scene, &geo, &bx)).collect();
             let p3 = self.view3d.show(ui, r3d, &self.scene, &geo, &bx, &self.settings, &hl, &annos);
             for id in &play_hidden {
                 if let Some(o) = self.scene.get_mut(*id) {
@@ -598,7 +672,11 @@ impl eframe::App for DgApp {
             let sresp = ui.interact(bar, ui.scope_id().with("view_split"), egui::Sense::drag());
             if sresp.hovered() || sresp.dragged() {
                 ctx.set_cursor_icon(if horiz { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
-                ui.painter().rect_filled(bar.shrink2(egui::vec2(if horiz { 1.0 } else { 0.0 }, if horiz { 0.0 } else { 1.0 })), 0.0, with_alpha(SELECT_COLOR, 120));
+                ui.painter().rect_filled(
+                    bar.shrink2(egui::vec2(if horiz { 1.0 } else { 0.0 }, if horiz { 0.0 } else { 1.0 })),
+                    0.0,
+                    with_alpha(SELECT_COLOR, 120),
+                );
             }
             if sresp.dragged()
                 && let Some(pos) = sresp.interact_pointer_pos()
@@ -634,13 +712,26 @@ impl eframe::App for DgApp {
             }
         });
 
+        let shot = self.png_shot.lock().ok().and_then(|mut s| s.take());
+        if let Some((img, name)) = shot {
+            self.form.message = Some(match encode_png(&img).and_then(|b| save_file(name, "image/png", &b)) {
+                Ok(m) => (true, m),
+                Err(e) => (false, format!("Не удалось сохранить PNG: {e}")),
+            });
+        }
+
         // экспорт: снимок эпюра сделан при отрисовке
-        if let Some(cap) = self.view2d.captured.take() {
-            let (text, name, mime) = match self.export_kind {
-                "svg" => (crate::export::to_svg(&cap), "epure.svg", "image/svg+xml"),
-                "pdf" => (crate::export::to_pdf(&cap), "epure.pdf", "application/pdf"),
-                _ => (crate::dxf::to_dxf(&cap), "epure.dxf", "application/dxf"),
+        let cap = match self.view2d.captured.take() {
+            Some(c) => Some((c, "epure")),
+            None => self.view3d.captured.take().map(|c| (c, "axonometry")),
+        };
+        if let Some((cap, base)) = cap {
+            let (text, ext, mime) = match self.export_kind {
+                "svg" => (crate::export::to_svg(&cap), "svg", "image/svg+xml"),
+                "pdf" => (crate::export::to_pdf(&cap), "pdf", "application/pdf"),
+                _ => (crate::dxf::to_dxf(&cap), "dxf", "application/dxf"),
             };
+            let name = &format!("{base}.{ext}");
             self.form.message = Some(match save_text_file(name, mime, &text) {
                 Ok(m) => (true, m),
                 Err(e) => (false, format!("Не удалось сохранить {}: {e}", self.export_kind.to_uppercase())),
@@ -672,7 +763,13 @@ fn plane_equation(pl: &crate::geom::Plane3) -> String {
         if coef.abs() < 1e-9 {
             continue;
         }
-        let sign = if coef < 0.0 { "−" } else if out.is_empty() { "" } else { "+" };
+        let sign = if coef < 0.0 {
+            "−"
+        } else if out.is_empty() {
+            ""
+        } else {
+            "+"
+        };
         let mag = coef.abs();
         let m = if (mag - 1.0).abs() < 1e-9 { String::new() } else { format!("{}·", fmt(mag)) };
         if out.is_empty() {

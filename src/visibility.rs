@@ -27,6 +27,8 @@ pub struct Occluders {
     eps_own: f64,
     /// Сдвиг отрезка в стороны при проверке (см. `hidden`).
     margin: f64,
+    /// Метки «треугольник уже проверен» (номер запроса) — вместо множества на каждый вызов.
+    mark: std::cell::RefCell<(u32, Vec<u32>)>,
 }
 
 /// Треугольники непрозрачных объектов: фигура плоскости (веером) и ячейки сетки поверхности.
@@ -99,7 +101,8 @@ impl Occluders {
                 }
             }
         }
-        Occluders { frame, tris, lo, cell, n, cells, eps: 1e-4 * size, eps_own: 4e-3 * size, margin: 1e-6 * size }
+        let mark = std::cell::RefCell::new((0, vec![0; tris.len()]));
+        Occluders { frame, tris, lo, cell, n, cells, eps: 1e-4 * size, eps_own: 4e-3 * size, margin: 1e-6 * size, mark }
     }
 
     /// Закрытые участки отрезка AB: отсортированные непересекающиеся интервалы параметра t ∈ [0, 1].
@@ -138,15 +141,23 @@ impl Occluders {
             return vec![];
         }
         let cl = |v: f64| v.clamp(0.0, nn - 1.0) as usize;
-        let mut seen = std::collections::HashSet::new();
+        let mut mark = self.mark.borrow_mut();
+        let (stamp, seen) = &mut *mark;
+        *stamp = stamp.wrapping_add(1);
+        if *stamp == 0 {
+            seen.iter_mut().for_each(|m| *m = 0);
+            *stamp = 1;
+        }
+        let st = *stamp;
         let mut out: Vec<(f64, f64)> = Vec::new();
         let dir = (pb.0 - pa.0, pb.1 - pa.1);
         for i in cl(i0)..=cl(i1) {
             for j in cl(j0)..=cl(j1) {
                 for &k in &self.cells[i * self.n + j] {
-                    if !seen.insert(k) {
+                    if seen[k as usize] == st {
                         continue;
                     }
+                    seen[k as usize] = st;
                     let t = &self.tris[k as usize];
                     if t.hi.0 < slo.0 || t.lo.0 > shi.0 || t.hi.1 < slo.1 || t.lo.1 > shi.1 {
                         continue;
@@ -354,9 +365,7 @@ mod tests {
         // окружность на поверхности на середине высоты: передняя половина видна, задняя — нет
         let ring: Vec<V3> = (0..=48).map(|i| (sg.grid[i % 48][0] + sg.grid[i % 48][1]) * 0.5).collect();
         let runs = v.split_polyline(&ring, 99);
-        let len = |vis: bool| -> f64 {
-            runs.iter().filter(|r| r.0 == vis).flat_map(|r| r.1.windows(2).map(|w| (w[1] - w[0]).len())).sum()
-        };
+        let len = |vis: bool| -> f64 { runs.iter().filter(|r| r.0 == vis).flat_map(|r| r.1.windows(2).map(|w| (w[1] - w[0]).len())).sum() };
         let (lv, lh) = (len(true), len(false));
         assert!((lv - lh).abs() < 0.05 * (lv + lh), "{lv} {lh}");
         // ось цилиндра внутри — закрыта на π₂

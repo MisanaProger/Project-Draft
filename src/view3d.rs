@@ -19,8 +19,50 @@ pub struct View3D {
     pub dist: f64,
     pub target: V3,
     pub fov: f64,
+    /// Вид: перспектива или аксонометрия по ГОСТ 2.317 (параллельная проекция).
+    pub axo: Axo,
     #[serde(skip)]
     needs_fit: bool,
+    /// Запрошен снимок 3D-вида для экспорта и сам снимок.
+    #[serde(skip)]
+    pub capture: bool,
+    #[serde(skip)]
+    pub captured: Option<crate::dxf::Capture>,
+}
+
+/// Вид в 3D.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Axo {
+    /// Центральная проекция — свободное вращение.
+    #[default]
+    Persp,
+    /// Прямоугольная изометрия (ГОСТ 2.317): оси x и y под 30° к горизонтали,
+    /// коэффициенты искажения по всем осям равны (≈ 0,82).
+    Iso,
+    /// Прямоугольная диметрия (ГОСТ 2.317): ось x под 7°10′, ось y под 41°25′ к
+    /// горизонтали; коэффициенты искажения x, z ≈ 0,94, y ≈ 0,47.
+    Dim,
+}
+
+impl Axo {
+    pub const ALL: [Axo; 3] = [Axo::Persp, Axo::Iso, Axo::Dim];
+    pub fn title(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Axo::Persp => "перспектива (вращение)",
+            Axo::Iso => "изометрия (ГОСТ 2.317)",
+            Axo::Dim => "диметрия (ГОСТ 2.317)",
+        })
+    }
+    /// Направление взгляда (от наблюдателя к сцене) для аксонометрии. Ось x на
+    /// изображении уходит влево вниз, y — вправо вниз, z — вверх.
+    fn dir(self) -> Option<V3> {
+        match self {
+            Axo::Persp => None,
+            Axo::Iso => Some(V3::new(-1.0, -1.0, -1.0).normalized()),
+            // |f_x| = |f_z| = 1/3, |f_y| = √7/3: коэффициенты √(1 − f²) = 0,94 и 0,47
+            Axo::Dim => Some(V3::new(-1.0, -(7f64).sqrt(), -1.0) / 3.0),
+        }
+    }
 }
 
 impl Default for View3D {
@@ -31,7 +73,10 @@ impl Default for View3D {
             dist: 300.0,
             target: V3::new(40.0, 30.0, 30.0),
             fov: 40f64.to_radians(),
+            axo: Axo::Persp,
             needs_fit: true,
+            capture: false,
+            captured: None,
         }
     }
 }
@@ -53,10 +98,7 @@ impl Cam {
         V3::new(c.dot(self.r), c.dot(self.u), c.dot(self.f))
     }
     fn screen(&self, c: V3) -> Pos2 {
-        Pos2::new(
-            self.center.x + (c.x * self.focal / c.z) as f32,
-            self.center.y - (c.y * self.focal / c.z) as f32,
-        )
+        Pos2::new(self.center.x + (c.x * self.focal / c.z) as f32, self.center.y - (c.y * self.focal / c.z) as f32)
     }
     fn point(&self, p: V3) -> Option<Pos2> {
         let c = self.to_cam(p);
@@ -122,9 +164,11 @@ impl Occluder {
 
 impl View3D {
     pub fn fit(&mut self, bx: &Aabb) {
-        let fov = self.fov;
+        let (fov, axo, capture) = (self.fov, self.axo, self.capture);
         *self = Self::default();
         self.fov = fov;
+        self.axo = axo;
+        self.capture = capture;
         self.target = (bx.min + bx.max) * 0.5;
         self.dist = (bx.max - bx.min).len() * 1.45;
         self.needs_fit = false;
@@ -166,6 +210,12 @@ impl View3D {
             let k = self.dist * (self.fov * 0.5).tan() * 2.0 / rect.height() as f64;
             let (r, u, _) = self.basis();
             self.target = self.target - r * (d.x as f64 * k) + u * (d.y as f64 * k);
+        } else if resp.dragged_by(egui::PointerButton::Primary) && self.axo != Axo::Persp {
+            // в аксонометрии направление взгляда задано — ЛКМ сдвигает вид
+            let d = resp.drag_delta();
+            let k = self.dist * (self.fov * 0.5).tan() * 2.0 / rect.height() as f64;
+            let (r, u, _) = self.basis();
+            self.target = self.target - r * (d.x as f64 * k) + u * (d.y as f64 * k);
         } else if resp.dragged_by(egui::PointerButton::Primary) {
             let d = resp.drag_delta();
             self.yaw -= d.x as f64 * 0.008;
@@ -181,43 +231,37 @@ impl View3D {
         }
 
         let (r, u, f) = self.basis();
-        let cam = Cam {
-            eye: self.target - f * self.dist,
-            r,
-            u,
-            f,
-            focal: rect.height() as f64 * 0.5 / (self.fov * 0.5).tan(),
-            center: rect.center(),
+        // аксонометрия — параллельная проекция: наблюдатель очень далеко, масштаб — как
+        // у перспективы в точке цели
+        let px_per_unit = rect.height() as f64 * 0.5 / ((self.fov * 0.5).tan() * self.dist);
+        let far = 1e5;
+        let cam = if self.axo == Axo::Persp {
+            Cam {
+                eye: self.target - f * self.dist,
+                r,
+                u,
+                f,
+                focal: rect.height() as f64 * 0.5 / (self.fov * 0.5).tan(),
+                center: rect.center(),
+            }
+        } else {
+            Cam { eye: self.target - f * far, r, u, f, focal: px_per_unit * far, center: rect.center() }
         };
 
         let painter = ui.painter_at(rect);
+        let layer = painter.layer_id();
+        let first_shape = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
         painter.rect_filled(rect, 0.0, themed(Color32::from_rgb(244, 246, 250), Color32::from_rgb(26, 28, 34)));
         let font = FontId::proportional(14.0);
         let text = |pos: Pos2, anchor: Align2, t: String, font: FontId, col: Color32| {
-            ui.ctx()
-                .fonts_mut(|fv| Shape::text(fv, pos, anchor, t, font, col))
+            ui.ctx().fonts_mut(|fv| Shape::text(fv, pos, anchor, t, font, col))
         };
 
         // --- плоскости проекций
         let (lo, hi) = (bx.min, bx.max);
-        let p1 = vec![
-            V3::new(lo.x, lo.y, 0.0),
-            V3::new(hi.x, lo.y, 0.0),
-            V3::new(hi.x, hi.y, 0.0),
-            V3::new(lo.x, hi.y, 0.0),
-        ];
-        let p2 = vec![
-            V3::new(lo.x, 0.0, lo.z),
-            V3::new(hi.x, 0.0, lo.z),
-            V3::new(hi.x, 0.0, hi.z),
-            V3::new(lo.x, 0.0, hi.z),
-        ];
-        let p3 = vec![
-            V3::new(0.0, lo.y, lo.z),
-            V3::new(0.0, hi.y, lo.z),
-            V3::new(0.0, hi.y, hi.z),
-            V3::new(0.0, lo.y, hi.z),
-        ];
+        let p1 = vec![V3::new(lo.x, lo.y, 0.0), V3::new(hi.x, lo.y, 0.0), V3::new(hi.x, hi.y, 0.0), V3::new(lo.x, hi.y, 0.0)];
+        let p2 = vec![V3::new(lo.x, 0.0, lo.z), V3::new(hi.x, 0.0, lo.z), V3::new(hi.x, 0.0, hi.z), V3::new(lo.x, 0.0, hi.z)];
+        let p3 = vec![V3::new(0.0, lo.y, lo.z), V3::new(0.0, hi.y, lo.z), V3::new(0.0, hi.y, hi.z), V3::new(0.0, lo.y, hi.z)];
         let mut base: Vec<(Vec<V3>, Color32, &str)> = vec![
             (p1, Color32::from_rgba_unmultiplied(120, 160, 220, 50), "π₁"),
             (p2, Color32::from_rgba_unmultiplied(120, 200, 140, 50), "π₂"),
@@ -232,11 +276,7 @@ impl View3D {
         });
         for (poly, col, name) in &base {
             if let Some(sp) = cam.poly(poly) {
-                painter.add(Shape::convex_polygon(
-                    sp.clone(),
-                    *col,
-                    Stroke::new(1.0, gray(170)),
-                ));
+                painter.add(Shape::convex_polygon(sp.clone(), *col, Stroke::new(1.0, gray(170))));
                 // подпись в углу плоскости
                 let corner = poly[2];
                 if let Some(q) = cam.point(corner * 0.92 + centroid(poly) * 0.08) {
@@ -254,13 +294,7 @@ impl View3D {
         for (a, b, name) in axes {
             if let Some((qa, qb)) = cam.seg(a, b) {
                 painter.line_segment([qa, qb], Stroke::new(1.6, axis_color()));
-                painter.text(
-                    qb + (qb - qa).normalized() * 10.0,
-                    Align2::CENTER_CENTER,
-                    name,
-                    FontId::proportional(16.0),
-                    axis_color(),
-                );
+                painter.text(qb + (qb - qa).normalized() * 10.0, Align2::CENTER_CENTER, name, FontId::proportional(16.0), axis_color());
             }
         }
         if let Some(q) = cam.point(V3::ZERO) {
@@ -291,34 +325,20 @@ impl View3D {
                 }
                 occluders.push(Occluder { pl: *pl, poly: poly.clone() });
                 let tri = (pts.len() >= 3).then(|| pts.clone());
-                planes.push((
-                    cam.depth(centroid(&poly)),
-                    poly,
-                    color(o.color),
-                    selected.contains(&o.id),
-                    tri,
-                ));
+                planes.push((cam.depth(centroid(&poly)), poly, color(o.color), selected.contains(&o.id), tri));
             }
         }
         planes.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         for (_, poly, col, sel, tri) in &planes {
             if let Some(sp) = cam.poly(poly) {
                 let fill = with_alpha(*col, if *sel { 85 } else { 55 });
-                let border = if *sel {
-                    Stroke::new(2.5, SELECT_COLOR)
-                } else {
-                    Stroke::new(1.2, with_alpha(*col, 200))
-                };
+                let border = if *sel { Stroke::new(2.5, SELECT_COLOR) } else { Stroke::new(1.2, with_alpha(*col, 200)) };
                 painter.add(Shape::convex_polygon(sp, fill, border));
             }
             if let Some(tri) = tri
                 && let Some(sp) = cam.poly(tri)
             {
-                painter.add(Shape::convex_polygon(
-                    sp,
-                    with_alpha(*col, 70),
-                    Stroke::new(1.0, *col),
-                ));
+                painter.add(Shape::convex_polygon(sp, with_alpha(*col, 70), Stroke::new(1.0, *col)));
             }
         }
 
@@ -339,12 +359,8 @@ impl View3D {
                     };
                     let k = 0.45 + 0.55 * n.normalized().dot(cam.f).abs() as f32;
                     let shade = |v: u8| (v as f32 * k).min(255.0) as u8;
-                    let col = Color32::from_rgba_unmultiplied(
-                        shade(base.r()),
-                        shade(base.g()),
-                        shade(base.b()),
-                        if sel { 230 } else { 200 },
-                    );
+                    let col =
+                        Color32::from_rgba_unmultiplied(shade(base.r()), shade(base.g()), shade(base.b()), if sel { 230 } else { 200 });
                     let depth = cam.depth((tri[0] + tri[1] + tri[2]) / 3.0);
                     tris.push((depth, [a, b, c], col));
                 }
@@ -375,12 +391,7 @@ impl View3D {
                 if let Some((qa, qb)) = cam.seg(pa, pb) {
                     if hid {
                         if st.show_hidden {
-                            out.extend(Shape::dashed_line(
-                                &[qa, qb],
-                                Stroke::new(1.0, with_alpha(stroke.color, 150)),
-                                5.0,
-                                4.0,
-                            ));
+                            out.extend(Shape::dashed_line(&[qa, qb], Stroke::new(1.0, with_alpha(stroke.color, 150)), 5.0, 4.0));
                         }
                     } else {
                         out.push(Shape::line_segment([qa, qb], stroke));
@@ -454,13 +465,7 @@ impl View3D {
                         top.push(Shape::circle_stroke(s, 4.5, Stroke::new(1.0, Color32::WHITE)));
                         hits.push((s, None, o.id));
                         if st.show_labels {
-                            top.push(text(
-                                s + Vec2::new(6.0, -5.0),
-                                Align2::LEFT_BOTTOM,
-                                o.name.clone(),
-                                font.clone(),
-                                c,
-                            ));
+                            top.push(text(s + Vec2::new(6.0, -5.0), Align2::LEFT_BOTTOM, o.name.clone(), font.clone(), c));
                         }
                     }
                 }
@@ -480,23 +485,19 @@ impl View3D {
                         }
                     }
                     if sel && let Some((qa, qb)) = cam.seg(a, b) {
-                        shapes.push(Shape::line_segment(
-                            [qa, qb],
-                            Stroke::new(7.0, with_alpha(SELECT_COLOR, 110)),
-                        ));
+                        shapes.push(Shape::line_segment([qa, qb], Stroke::new(7.0, with_alpha(SELECT_COLOR, 110))));
                     }
                     draw_vis(a, b, Stroke::new(if sel { 3.0 } else { 2.0 }, col), &mut shapes);
                     if let Some((qa, qb)) = cam.seg(a, b) {
                         hits.push((qa, Some(qb), o.id));
                         if st.show_labels {
-                            let at = qb + (qa - qb).normalized() * 14.0
-                                + (qb - qa).normalized().rot90() * 9.0;
+                            let at = qb + (qa - qb).normalized() * 14.0 + (qb - qa).normalized().rot90() * 9.0;
                             top.push(text(at, Align2::CENTER_CENTER, o.name.clone(), font.clone(), col));
                         }
                     }
                 }
                 Geo::Plane(pl, _) => {
-                    if st.show_traces {
+                    if st.show_traces || matches!(o.def, crate::scene::Def::PlaneTraces { .. }) {
                         let mut tr = vec![V3::Z, V3::Y];
                         if st.show_p3 {
                             tr.push(V3::X);
@@ -530,10 +531,8 @@ impl View3D {
                         }
                         if st.show_3d_projections {
                             for pp in [V3::new(1.0, 1.0, 0.0), V3::new(1.0, 0.0, 1.0)] {
-                                let q: Vec<Pos2> = p
-                                    .iter()
-                                    .filter_map(|v| cam.point(V3::new(v.x * pp.x, v.y * pp.y, v.z * pp.z)))
-                                    .collect();
+                                let q: Vec<Pos2> =
+                                    p.iter().filter_map(|v| cam.point(V3::new(v.x * pp.x, v.y * pp.y, v.z * pp.z))).collect();
                                 shapes.push(Shape::line(q, thin(col)));
                             }
                         }
@@ -551,11 +550,7 @@ impl View3D {
                     }
                 }
                 Geo::Surface(sg) => {
-                    let dark = Color32::from_rgb(
-                        (col.r() as f32 * 0.6) as u8,
-                        (col.g() as f32 * 0.6) as u8,
-                        (col.b() as f32 * 0.6) as u8,
-                    );
+                    let dark = Color32::from_rgb((col.r() as f32 * 0.6) as u8, (col.g() as f32 * 0.6) as u8, (col.b() as f32 * 0.6) as u8);
                     for line in sg.boundaries() {
                         let q: Vec<Pos2> = line.iter().filter_map(|v| cam.point(*v)).collect();
                         shapes.push(Shape::line(q.clone(), Stroke::new(if sel { 3.0 } else { 1.8 }, dark)));
@@ -578,11 +573,7 @@ impl View3D {
                     }
                 }
                 Geo::Poly(pg) => {
-                    let dark = Color32::from_rgb(
-                        (col.r() as f32 * 0.5) as u8,
-                        (col.g() as f32 * 0.5) as u8,
-                        (col.b() as f32 * 0.5) as u8,
-                    );
+                    let dark = Color32::from_rgb((col.r() as f32 * 0.5) as u8, (col.g() as f32 * 0.5) as u8, (col.b() as f32 * 0.5) as u8);
                     for (a, b) in pg.edges() {
                         if let Some((qa, qb)) = cam.seg(a, b) {
                             shapes.push(Shape::line_segment([qa, qb], Stroke::new(if sel { 3.0 } else { 1.6 }, dark)));
@@ -679,10 +670,48 @@ impl View3D {
             }
         }
 
+        // снимок для экспорта: всё нарисованное в 3D (кроме фона и подсказки)
+        if std::mem::take(&mut self.capture) {
+            let last = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+            let mut shapes = Vec::new();
+            let mut texts = Vec::new();
+            ui.ctx().graphics_mut(|g| {
+                let list = g.entry(layer);
+                for i in first_shape.0 + 1..last.0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |cs| match &cs.shape {
+                        Shape::Text(t) => {
+                            let size = t.galley.job.sections.first().map_or(14.0, |s| s.format.font_id.size);
+                            let color = t.galley.job.sections.first().map_or(t.fallback_color, |s| s.format.color);
+                            texts.push(crate::gost::CapText {
+                                pos: t.pos + Vec2::new(0.0, size * 0.85),
+                                h: size * 0.68,
+                                text: t.galley.job.text.clone(),
+                                color,
+                                angle: 0.0,
+                            });
+                        }
+                        sh => shapes.push(sh.clone()),
+                    });
+                }
+            });
+            self.captured = Some(crate::dxf::Capture {
+                o: rect.center(),
+                // 1 единица сцены = 1 мм бумаги
+                s: px_per_unit as f32,
+                page: None,
+                color: true,
+                shapes,
+                texts,
+            });
+        }
         painter.text(
             rect.left_top() + Vec2::new(8.0, 6.0),
             Align2::LEFT_TOP,
-            "3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб, двойной щелчок — сброс",
+            crate::i18n::tr(match self.axo {
+                Axo::Persp => "3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб, двойной щелчок — сброс",
+                Axo::Iso => "3D: изометрия (ГОСТ 2.317) — ЛКМ/ПКМ — сдвиг, колесо — масштаб",
+                Axo::Dim => "3D: диметрия (ГОСТ 2.317) — ЛКМ/ПКМ — сдвиг, колесо — масштаб",
+            }),
             FontId::proportional(12.0),
             gray(90),
         );
@@ -706,6 +735,15 @@ impl View3D {
     }
 
     fn basis(&self) -> (V3, V3, V3) {
+        if let Some(f) = self.axo.dir() {
+            // вертикаль — ось z; ось y на изображении — вправо
+            let u = (V3::Z - f * f.dot(V3::Z)).normalized();
+            let mut r = f.cross(u).normalized();
+            if r.dot(V3::Y) < 0.0 {
+                r = -r;
+            }
+            return (r, u, f);
+        }
         let (cp, sp) = (self.pitch.cos(), self.pitch.sin());
         let (cy, sy) = (self.yaw.cos(), self.yaw.sin());
         let back = V3::new(cp * cy, cp * sy, sp); // от цели к камере
@@ -829,8 +867,8 @@ fn mediator(cam: &Cam, s: &crate::mediators::Step, cur: bool, acc: Color32, shap
             }
             let pad = 6.0;
             let base = pl.n * pl.d;
-            let corners = [(u0 - pad, v0 - pad), (u1 + pad, v0 - pad), (u1 + pad, v1 + pad), (u0 - pad, v1 + pad)]
-                .map(|(x, y)| base + u * x + v * y);
+            let corners =
+                [(u0 - pad, v0 - pad), (u1 + pad, v0 - pad), (u1 + pad, v1 + pad), (u0 - pad, v1 + pad)].map(|(x, y)| base + u * x + v * y);
             let sp = cam.poly(&corners)?;
             let at = sp[2];
             shapes.push(Shape::convex_polygon(sp, with_alpha(acc, if cur { 55 } else { 14 }), edge));
@@ -884,4 +922,40 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     }
     let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
     (p - (a + ab * t)).length()
+}
+
+#[cfg(test)]
+mod axo_tests {
+    use super::*;
+
+    /// Угол проекции оси с горизонталью (градусы, вниз — положительный) и её коэффициент.
+    fn axis(v: &View3D, e: V3) -> (f64, f64, f64) {
+        let (r, u, _) = v.basis();
+        let (x, y) = (e.dot(r), e.dot(u));
+        ((-y).atan2(x.abs()).to_degrees(), x.hypot(y), x)
+    }
+
+    /// Направления осей и коэффициенты искажения по ГОСТ 2.317.
+    #[test]
+    fn gost_axonometry() {
+        let v = View3D { axo: Axo::Iso, ..Default::default() };
+        let (ax, kx, sx) = axis(&v, V3::X);
+        let (ay, ky, sy) = axis(&v, V3::Y);
+        let (az, kz, _) = axis(&v, V3::Z);
+        assert!((ax - 30.0).abs() < 1e-9 && (ay - 30.0).abs() < 1e-9, "{ax} {ay}");
+        assert!(sx < 0.0 && sy > 0.0, "x — влево, y — вправо");
+        assert!((az + 90.0).abs() < 1e-9, "z — вверх");
+        for k in [kx, ky, kz] {
+            assert!((k - (2.0f64 / 3.0).sqrt()).abs() < 1e-9);
+        }
+        let v = View3D { axo: Axo::Dim, ..Default::default() };
+        let (ax, kx, sx) = axis(&v, V3::X);
+        let (ay, ky, sy) = axis(&v, V3::Y);
+        let (_, kz, _) = axis(&v, V3::Z);
+        // 7°10′ и 41°25′
+        assert!((ax - (7.0 + 10.0 / 60.0)).abs() < 0.05, "{ax}");
+        assert!((ay - (41.0 + 25.0 / 60.0)).abs() < 0.05, "{ay}");
+        assert!(sx < 0.0 && sy > 0.0);
+        assert!((kx - 0.943).abs() < 1e-3 && (kz - 0.943).abs() < 1e-3 && (ky - 0.471).abs() < 1e-3);
+    }
 }

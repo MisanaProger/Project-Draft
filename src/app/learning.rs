@@ -75,7 +75,9 @@ impl DgApp {
             None if !self.scene.about.trim().is_empty() => self.scene.about.clone(),
             None => "исходное состояние: пустой эпюр".into(),
         };
-        ui.add(egui::Label::new(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240)))).wrap());
+        ui.add(
+            egui::Label::new(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240)))).wrap(),
+        );
         // комментарии к шагу: пользователей (здесь) и ИИ-агентов (window.projectDraft.addComment)
         let step_id = p.step.checked_sub(1).and_then(|i| steps.get(i)).copied();
         let list = self.scene.comments_mut(step_id).map(|c| c.clone()).unwrap_or_default();
@@ -102,7 +104,11 @@ impl DgApp {
             let w = (ui.available_width() - 90.0).max(120.0);
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.comment_draft)
-                    .hint_text(if p.step == 0 { "вопрос или замечание к условию…" } else { "вопрос или замечание к этому шагу…" })
+                    .hint_text(if p.step == 0 {
+                        "вопрос или замечание к условию…"
+                    } else {
+                        "вопрос или замечание к этому шагу…"
+                    })
                     .desired_width(w),
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -130,7 +136,9 @@ impl DgApp {
             self.dirty = true;
         }
         // клавиши: ← → и пробел
-        let (left, right, space) = ui.ctx().input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space)));
+        let (left, right, space) = ui
+            .ctx()
+            .input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space)));
         if ui.ctx().memory(|m| m.focused().is_none()) {
             if left {
                 p.step = p.step.saturating_sub(1);
@@ -184,7 +192,17 @@ impl DgApp {
             egui::Window::new("Задания").open(&mut open).default_width(380.0).show(ctx, |ui| {
                 ui.label("Выберите задание: загрузятся исходные данные. Постройте ответ любыми инструментами и нажмите «Проверить».");
                 ui.separator();
-                ui.label(RichText::new("Встроенные").strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Встроенные").strong());
+                    ui.label("— вариант");
+                    ui.add(egui::DragValue::new(&mut self.task_variant).range(0..=9999)).on_hover_text(
+                        "0 — исходные данные; другой номер — свои координаты точек (задача решается, ответ проверяется так же)",
+                    );
+                    if ui.small_button("🎲").on_hover_text("Случайный вариант").clicked() {
+                        let t = ui.input(|i| i.time);
+                        self.task_variant = 1 + ((t * 1000.0) as u64 % 9999) as u32;
+                    }
+                });
                 for (i, t) in TASKS.iter().enumerate() {
                     if ui.button(format!("{}. {}", i + 1, t.title)).on_hover_text(t.text).clicked() {
                         start = Some(TaskSrc::Builtin(i));
@@ -208,7 +226,10 @@ impl DgApp {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     import = ui.button("Импорт из JSON…").clicked();
-                    author = ui.button("Создать из текущей сцены…").on_hover_text("Постройте решение, отметьте исходные данные и ответы — получится задание в JSON").clicked();
+                    author = ui
+                        .button("Создать из текущей сцены…")
+                        .on_hover_text("Постройте решение, отметьте исходные данные и ответы — получится задание в JSON")
+                        .clicked();
                     export = ui.add_enabled(!self.custom_tasks.is_empty(), egui::Button::new("Сохранить мои задания…")).clicked();
                 });
             });
@@ -252,7 +273,10 @@ impl DgApp {
         let idx = src.index();
         let mut open = true;
         let (mut check, mut restart, mut hint, mut next) = (false, false, false, false);
-        egui::Window::new(format!("Задание {}: {}", idx + 1, title))
+        let mut check_steps = false;
+        let variant = ts.variant;
+        let vtitle = if variant > 0 && matches!(src, TaskSrc::Builtin(_)) { format!(" (вариант {variant})") } else { String::new() };
+        egui::Window::new(format!("Задание {}: {}{vtitle}", idx + 1, title))
             .open(&mut open)
             .default_width(440.0)
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 110.0))
@@ -268,8 +292,40 @@ impl DgApp {
                     if !hint_text.is_empty() {
                         hint = ui.button("Подсказка").clicked();
                     }
+                    if matches!(src, TaskSrc::Builtin(_)) {
+                        check_steps = ui.button("По шагам").on_hover_text("Какие шаги решения уже сделаны и что делать дальше").clicked();
+                    }
                     restart = ui.button("Начать заново").on_hover_text("Удалить построения и вернуть исходные данные").clicked();
                 });
+                if let Some(st) = &ts.steps {
+                    ui.separator();
+                    let next_i = st.iter().position(|x| x.1 != Some(true));
+                    for (i, (text, done)) in st.iter().enumerate() {
+                        let (mark, col) = match done {
+                            Some(true) => ("✔", OK_COLOR),
+                            _ if Some(i) == next_i => ("➜", ui.visuals().strong_text_color()),
+                            _ => ("·", ui.visuals().weak_text_color()),
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(col, format!("{mark} {}.", i + 1));
+                            if Some(i) == next_i {
+                                ui.label(RichText::new(text).strong());
+                            } else if *done == Some(true) {
+                                ui.colored_label(col, text);
+                            } else {
+                                ui.label(RichText::new("…").weak());
+                            }
+                        });
+                    }
+                    match next_i {
+                        Some(i) => {
+                            ui.label(RichText::new(format!("Следующий шаг — {}.", i + 1)).italics());
+                        }
+                        None => {
+                            ui.colored_label(OK_COLOR, "Все шаги сделаны — нажмите «Проверить».");
+                        }
+                    }
+                }
                 if let Some(v) = &ts.verdict {
                     ui.separator();
                     for x in v {
@@ -300,13 +356,21 @@ impl DgApp {
                 ts.verdict = Some(crate::tasks::check_answers(ans, &self.scene, &geo, &ts.given));
             }
         }
+        if check_steps && let TaskSrc::Builtin(i) = src {
+            let geo = self.scene.evaluate();
+            if let Some(ts) = &mut self.task {
+                ts.steps = Some(crate::tasks::check_steps(&crate::tasks::TASKS[i], &self.scene, &geo, &ts.given));
+            }
+        }
         if hint && let Some(ts) = &mut self.task {
             ts.hint = !ts.hint;
         }
         if restart {
+            self.task_variant = variant;
             self.start_task(src);
         }
         if next {
+            self.task_variant = variant;
             self.start_task(src.with_index(idx + 1));
         }
         if !open {
@@ -317,7 +381,7 @@ impl DgApp {
     pub(super) fn start_task(&mut self, src: TaskSrc) {
         let (s, given) = match src {
             TaskSrc::Builtin(i) => {
-                let s = (crate::tasks::TASKS[i].build)();
+                let s = crate::tasks::variant(&crate::tasks::TASKS[i], self.task_variant);
                 let given = s.objects.iter().map(|o| o.id).collect();
                 (s, given)
             }
@@ -329,7 +393,8 @@ impl DgApp {
         self.load_scene(s);
         self.play = None;
         self.task_author = None;
-        self.task = Some(TaskState { src, given, verdict: None, hint: false });
+        let variant = if matches!(src, TaskSrc::Builtin(_)) { self.task_variant } else { 0 };
+        self.task = Some(TaskState { src, given, verdict: None, hint: false, variant, steps: None });
     }
 
     /// Импорт заданий: вставка текста JSON или файл.
