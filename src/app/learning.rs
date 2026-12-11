@@ -332,6 +332,9 @@ impl DgApp {
         let (mut check, mut restart, mut hint, mut next) = (false, false, false, false);
         let mut check_steps = false;
         let mut copied = false;
+        let mut ask_ai = false;
+        let mut copied_prompt = false;
+        let mut tutor_close = false;
         let variant = ts.variant;
         let vtitle = if variant > 0 && matches!(src, TaskSrc::Builtin(_)) { format!(" (вариант {variant})") } else { String::new() };
         egui::Window::new(format!("Задание {}: {}{vtitle}", idx + 1, title))
@@ -354,6 +357,14 @@ impl DgApp {
                         check_steps = ui.button("По шагам").on_hover_text("Какие шаги решения уже сделаны и что делать дальше").clicked();
                     }
                     restart = ui.button("Начать заново").on_hover_text("Удалить построения и вернуть исходные данные").clicked();
+                    if matches!(src, TaskSrc::Builtin(_)) {
+                        ask_ai = ui
+                            .button("Спросить ИИ")
+                            .on_hover_text(
+                                "Вопрос ИИ-репетитору: условие, ваше построение и итог проверки. Он подскажет, а не решит за вас",
+                            )
+                            .clicked();
+                    }
                     if let TaskSrc::Builtin(i) = src {
                         let link = format!("{}#task={}&v={variant}", super::link::page_url(), crate::tasks::TASKS[i].id);
                         if ui.button("Ссылка").on_hover_text(format!("Скопировать ссылку на это задание и вариант:\n{link}")).clicked()
@@ -392,6 +403,37 @@ impl DgApp {
                         }
                     }
                 }
+                if let Some(q) = &ts.tutor {
+                    ui.separator();
+                    ui.label(RichText::new("Вопрос ИИ-репетитору").strong());
+                    ui.label(
+                        RichText::new(
+                            "Текст ниже — условие, ваше построение и итог проверки. Скопируйте его в любой ИИ-чат \
+                             или откройте Claude: репетитор подскажет следующий шаг, а не решит за вас.",
+                        )
+                        .weak(),
+                    );
+                    egui::ScrollArea::vertical().id_salt("tutor_prompt").max_height(140.0).show(ui, |ui| {
+                        ui.label(RichText::new(q).monospace().small());
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Копировать").clicked() {
+                            ui.ctx().copy_text(q.clone());
+                            copied_prompt = true;
+                        }
+                        if ui
+                            .button("Открыть в Claude")
+                            .on_hover_text("Откроется claude.ai с этим вопросом (нужен вход в аккаунт)")
+                            .clicked()
+                        {
+                            let url = format!("https://claude.ai/new?q={}", pct_encode(q));
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                        if ui.button("Скрыть").clicked() {
+                            tutor_close = true;
+                        }
+                    });
+                }
                 if let Some(v) = &ts.verdict {
                     ui.separator();
                     for x in v {
@@ -401,6 +443,9 @@ impl DgApp {
                             ui.label(mark);
                             ui.colored_label(col, format!("{}{by}", x.what));
                         });
+                        if let Some(d) = &x.diag {
+                            ui.label(RichText::new(format!("    {d}")).italics());
+                        }
                     }
                     if v.iter().all(|x| x.ok) {
                         ui.colored_label(OK_COLOR, RichText::new("Задание решено верно!").strong());
@@ -437,6 +482,18 @@ impl DgApp {
                 ts.steps = Some(crate::tasks::check_steps(&crate::tasks::TASKS[i], &self.scene, &geo, &ts.given));
             }
         }
+        if ask_ai {
+            let q = self.task_report().map(|r| crate::tasks::tutor_prompt(&r));
+            if let Some(ts) = &mut self.task {
+                ts.tutor = q;
+            }
+        }
+        if tutor_close && let Some(ts) = &mut self.task {
+            ts.tutor = None;
+        }
+        if copied_prompt {
+            self.form.message = Some((true, "Вопрос для ИИ скопирован — вставьте его в чат".into()));
+        }
         if copied {
             self.form.message = Some((true, "Ссылка на задание скопирована: по ней откроется тот же вариант".into()));
         }
@@ -460,6 +517,15 @@ impl DgApp {
     pub(super) fn task_topic(&self) -> Option<usize> {
         match self.task.as_ref()?.src {
             TaskSrc::Builtin(i) => crate::tasks::TASKS.get(i).map(|t| t.topic),
+            TaskSrc::Custom(_) => None,
+        }
+    }
+
+    /// Отчёт о решении встроенного задания (для ИИ-репетитора и `getTaskReport()`).
+    pub(super) fn task_report(&self) -> Option<serde_json::Value> {
+        let ts = self.task.as_ref()?;
+        match ts.src {
+            TaskSrc::Builtin(i) => Some(crate::tasks::report(&crate::tasks::TASKS[i], ts.variant, &self.scene)),
             TaskSrc::Custom(_) => None,
         }
     }
@@ -554,7 +620,7 @@ impl DgApp {
         self.play = None;
         self.task_author = None;
         let variant = if matches!(src, TaskSrc::Builtin(_)) { self.task_variant } else { 0 };
-        self.task = Some(TaskState { src, given, verdict: None, hint: false, variant, steps: None });
+        self.task = Some(TaskState { src, given, verdict: None, hint: false, variant, steps: None, tutor: None });
     }
 
     /// Импорт заданий: вставка текста JSON или файл.
@@ -818,4 +884,11 @@ fn voice_menu(ui: &mut egui::Ui, settings: &mut Settings) {
         voice::set_prefs(&settings.voice_name, settings.voice_rate);
         voice::speak(sample);
     }
+}
+
+/// URL-кодирование (UTF-8, всё кроме букв, цифр и `-_.~`).
+fn pct_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }

@@ -170,6 +170,8 @@ struct TaskState {
     variant: u32,
     /// Пошаговая проверка: шаги решения и сделан ли каждый.
     steps: Option<Vec<(String, Option<bool>)>>,
+    /// Вопрос ИИ-репетитору (показан в окне задания).
+    tutor: Option<String>,
 }
 
 impl Default for DgApp {

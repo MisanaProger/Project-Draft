@@ -15,6 +15,7 @@
 //! `getScene()` → JSON текущей сцены, `setScene(json)`, `loadTasks(json)`,
 //! `open(fragment)` — то же, что адрес `#…`, `addComment(шаг, текст, автор)` и
 //! `getComments()` — комментарии к шагам, `getLink()` — ссылка на текущую сцену,
+//! `getTaskReport()` — отчёт о решении открытого задания (как у `pd-check check`),
 //! `help` — ссылка на описание.
 //! Это интерфейс для ИИ-агентов и скриптов (см. llms.txt).
 //! Настольная версия принимает фрагмент или путь к .json первым аргументом.
@@ -256,7 +257,7 @@ impl DgApp {
                     }
                 }
             }
-            web::publish_scene(ctx, &self.scene);
+            web::publish_scene(ctx, &self.scene, || self.task_report().map_or_else(|| "null".into(), |r| r.to_string()));
         }
         // настольная версия: первый аргумент командной строки — фрагмент
         // (`example=hw1`, `demo=aux&play`) или путь к файлу сцены .json
@@ -293,8 +294,9 @@ mod web {
         static INSTALLED: RefCell<bool> = const { RefCell::new(false) };
         static LAST_HASH: RefCell<String> = const { RefCell::new(String::new()) };
         static REQUEST: RefCell<Vec<Req>> = const { RefCell::new(Vec::new()) };
-        /// Время обновления, JSON сцены, JSON комментариев.
-        static SCENE: RefCell<(f64, String, String)> = const { RefCell::new((-1.0, String::new(), String::new())) };
+        /// Время обновления, JSON сцены, JSON комментариев, отчёт о решении задания.
+        static SCENE: RefCell<(f64, String, String, String)> =
+            const { RefCell::new((-1.0, String::new(), String::new(), String::new())) };
     }
 
     /// Запрос из JavaScript, выполняемый в следующем кадре.
@@ -327,12 +329,12 @@ mod web {
     }
 
     /// Обновлять JSON сцены для `getScene()` не чаще двух раз в секунду.
-    pub fn publish_scene(ctx: &egui::Context, s: &Scene) {
+    pub fn publish_scene(ctx: &egui::Context, s: &Scene, report: impl FnOnce() -> String) {
         let now = ctx.input(|i| i.time);
         SCENE.with(|c| {
             let mut c = c.borrow_mut();
             if now - c.0 >= 0.5 || c.0 < 0.0 {
-                *c = (now, serde_json::to_string(s).unwrap_or_default(), super::comments_json(s).to_string());
+                *c = (now, serde_json::to_string(s).unwrap_or_default(), super::comments_json(s).to_string(), report());
             }
         });
     }
@@ -358,6 +360,9 @@ mod web {
         };
         let comments = Closure::<dyn Fn() -> String>::new(|| SCENE.with(|c| c.borrow().2.clone()));
         set("getComments", comments.into_js_value());
+        // getTaskReport() → отчёт о решении текущего задания (JSON) или null
+        let report = Closure::<dyn Fn() -> String>::new(|| SCENE.with(|c| c.borrow().3.clone()));
+        set("getTaskReport", report.into_js_value());
         // getLink() → адрес этой страницы с текущей сценой (#scene=…), чтобы поделиться
         let link = Closure::<dyn Fn() -> String>::new(|| {
             let json = SCENE.with(|c| c.borrow().1.clone());

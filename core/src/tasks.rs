@@ -1414,6 +1414,9 @@ pub struct Verdict {
     pub ok: bool,
     /// Имя объекта, совпавшего с ответом.
     pub by: Option<String>,
+    /// Если пункт не решён — что построено не так (ближайший объект и насколько он
+    /// отличается от ответа): «точка K в 3,2 мм от ответа: ошибка по высоте z».
+    pub diag: Option<String>,
 }
 
 /// Проверить встроенное задание: исходные объекты (`given`) ответом не считаются.
@@ -1426,7 +1429,7 @@ pub fn check(task: &Task, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) 
 pub fn check_answers(ans: Vec<(String, Expect)>, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>) -> Vec<Verdict> {
     if ans.is_empty() {
         return vec![Verdict {
-            what: "исходные данные изменены так, что у задачи нет решения".into(), ok: false, by: None
+            what: "исходные данные изменены так, что у задачи нет решения".into(), ok: false, by: None, diag: None
         }];
     }
     let tol = 1.0;
@@ -1434,7 +1437,9 @@ pub fn check_answers(ans: Vec<(String, Expect)>, s: &Scene, g: &HashMap<Id, Geo>
     ans.into_iter()
         .map(|(what, e)| {
             if let Expect::Unsupported = e {
-                return Verdict { what: format!("{what} (такой ответ не проверяется)"), ok: false, by: None };
+                return Verdict {
+                    what: format!("{what} (такой ответ не проверяется)"), ok: false, by: None, diag: None
+                };
             }
             let hit = s
                 .objects
@@ -1444,9 +1449,223 @@ pub fn check_answers(ans: Vec<(String, Expect)>, s: &Scene, g: &HashMap<Id, Geo>
             if let Some(o) = hit {
                 used.insert(o.id);
             }
-            Verdict { what, ok: hit.is_some(), by: hit.map(|o| o.name.clone()) }
+            let diag = if hit.is_none() { diagnose(&e, s, g, given, &used) } else { None };
+            Verdict { what, ok: hit.is_some(), by: hit.map(|o| o.name.clone()), diag }
         })
         .collect()
+}
+
+/// Число с одним знаком после запятой: «3,2».
+fn mm(x: f64) -> String {
+    format!("{x:.1}").replace('.', ",")
+}
+
+/// Угол между направлениями в градусах (0…90).
+fn angle_deg(a: V3, b: V3) -> f64 {
+    let c = (a.dot(b).abs() / (a.len() * b.len()).max(1e-12)).min(1.0);
+    c.acos().to_degrees()
+}
+
+/// Почему пункт ответа не засчитан: ближайший подходящий по виду построенный объект
+/// и чем он отличается от ответа. `None` — сказать нечего (вид ответа не сравнивается).
+pub fn diagnose(e: &Expect, s: &Scene, g: &HashMap<Id, Geo>, given: &HashSet<Id>, used: &HashSet<Id>) -> Option<String> {
+    let built = || s.objects.iter().filter(|o| !given.contains(&o.id) && !used.contains(&o.id)).filter_map(|o| Some((o, g.get(&o.id)?)));
+    let nearest =
+        |f: &dyn Fn(&Geo) -> Option<f64>| built().filter_map(|(o, x)| f(x).map(|d| (o.name.clone(), d))).min_by(|a, b| a.1.total_cmp(&b.1));
+    match e {
+        Expect::Point(p) => {
+            let Some((name, q)) = built()
+                .filter_map(|(o, x)| x.as_point().map(|q| (o.name.clone(), q)))
+                .min_by(|a, b| (a.1 - *p).len().total_cmp(&(b.1 - *p).len()))
+            else {
+                return Some("точка не построена".into());
+            };
+            let d = q - *p;
+            let small = |v: f64| v.abs() < 1.0;
+            let why = if small(d.x) && small(d.y) {
+                " Горизонтальная проекция верна, ошибка во фронтальной — по высоте z."
+            } else if small(d.x) && small(d.z) {
+                " Фронтальная проекция верна, ошибка в горизонтальной — по глубине y."
+            } else if small(d.x) {
+                " Точка на верной линии связи, но обе проекции смещены вдоль неё."
+            } else {
+                ""
+            };
+            Some(format!(
+                "ближайшая построенная точка {name} — в {} мм от ответа (Δx = {}, Δy = {}, Δz = {}).{why}",
+                mm(d.len()),
+                mm(d.x),
+                mm(d.y),
+                mm(d.z)
+            ))
+        }
+        Expect::Line(a, b) => {
+            let dir = *b - *a;
+            let r = nearest(&|x| {
+                let l = x.as_line()?;
+                (l.d.len() > 1e-9).then(|| angle_deg(l.d, dir) * 10.0 + dist_poly(*a, &[l.p - l.d * 1e4, l.p + l.d * 1e4]))
+            });
+            let (name, _) = r?;
+            let o = s.objects.iter().find(|o| o.name == name)?;
+            let l = g.get(&o.id)?.as_line()?;
+            let off = dist_poly(*a, &[l.p - l.d * 1e4, l.p + l.d * 1e4]).max(dist_poly(*b, &[l.p - l.d * 1e4, l.p + l.d * 1e4]));
+            Some(format!(
+                "ближайшая построенная прямая {name}: угол с ответом {}°, отходит от него до {} мм",
+                mm(angle_deg(l.d, dir)),
+                mm(off)
+            ))
+        }
+        Expect::Length(want) => match nearest(&|x| match x {
+            Geo::Flat(segs, _) => segs.iter().map(|(a, b)| ((b.0 - a.0).hypot(b.1 - a.1) - want).abs()).reduce(f64::min),
+            _ => None,
+        }) {
+            Some((name, d)) => Some(format!(
+                "ближайшая натуральная величина на эпюре ({name}) отличается от верной на {} мм (верная — {} мм)",
+                mm(d),
+                mm(*want)
+            )),
+            None => Some(
+                "натуральная величина на эпюре не построена: нужен отрезок натуральной величины (прямоугольный треугольник, \
+                 замена плоскостей или вращение)"
+                    .into(),
+            ),
+        },
+        Expect::Plane(p) => {
+            let (name, _) = nearest(&|x| x.as_plane().map(|q| angle_deg(q.n, p.n)))?;
+            let o = s.objects.iter().find(|o| o.name == name)?;
+            let q = g.get(&o.id)?.as_plane()?;
+            let a = angle_deg(q.n, p.n);
+            let d = (q.d / q.n.len() * q.n.normalized().dot(p.n.normalized()).signum() - p.d / p.n.len()).abs();
+            Some(if a < 0.5 {
+                format!("плоскость {name} параллельна верной, но сдвинута на {} мм — проверьте, через какую точку она проходит", mm(d))
+            } else {
+                format!("ближайшая построенная плоскость {name} наклонена к верной на {}°", mm(a))
+            })
+        }
+        Expect::Curve(pts) => {
+            let dev = |x: &Geo| {
+                let parts: Vec<Vec<V3>> = match x {
+                    Geo::Curve(p, c) => vec![closed_pts(p, *c)],
+                    Geo::Curves(v) => v.iter().map(|(p, c)| closed_pts(p, *c)).collect(),
+                    _ => return None,
+                };
+                let near = |p: V3| parts.iter().map(|q| dist_poly(p, q)).fold(f64::INFINITY, f64::min);
+                Some(pts.iter().map(|p| near(*p)).fold(0.0, f64::max))
+            };
+            match nearest(&dev) {
+                Some((name, d)) => Some(format!(
+                    "кривая {name} отходит от верной линии до {} мм — проверьте опорные точки (на очерках, высшую и низшую) и \
+                     точки на линиях связи",
+                    mm(d)
+                )),
+                None => Some("кривая не построена".into()),
+            }
+        }
+        Expect::Area(want) => match nearest(&|x| match x {
+            Geo::Sheet(sh) => Some((sh.area() - want).abs()),
+            _ => None,
+        }) {
+            Some((name, d)) => Some(format!(
+                "площадь развёртки {name} отличается от верной на {} % — не хватает граней или неверны длины рёбер",
+                mm(d / want * 100.0)
+            )),
+            None => Some("развёртка не построена".into()),
+        },
+        Expect::Flat(_) | Expect::Test(_) | Expect::Unsupported => None,
+    }
+}
+
+/// Отчёт о решении встроенного задания (JSON): условие, пункты ответа с разбором
+/// ошибок, пошаговая проверка, следующий шаг и что построено. Его читают ИИ-репетитор
+/// (кнопка «Спросить ИИ»), `window.projectDraft.getTaskReport()` и утилита `pd-check`.
+/// Исходные данные — объекты варианта `n`, которые есть в сцене `s` (по `id`).
+pub fn report(task: &Task, n: u32, s: &Scene) -> serde_json::Value {
+    use serde_json::json;
+    let base = variant(task, n);
+    let given: HashSet<Id> = base.objects.iter().map(|o| o.id).filter(|id| s.get(*id).is_some()).collect();
+    let g = s.evaluate();
+    let verdict = check_answers((task.answer)(s, &g), s, &g, &given);
+    let steps = check_steps(task, s, &g, &given);
+    let next = steps.iter().position(|x| x.1 != Some(true));
+    let built: Vec<_> = s
+        .objects
+        .iter()
+        .filter(|o| !given.contains(&o.id))
+        .map(|o| {
+            let mut v = json!({ "name": o.name, "what": s.describe(&o.def) });
+            if let Some(Geo::Invalid(e)) = g.get(&o.id) {
+                v["error"] = json!(e);
+            }
+            v
+        })
+        .collect();
+    json!({
+        "task": {
+            "id": task.id,
+            "topic": TOPICS.get(task.topic).copied().unwrap_or(""),
+            "title": task.title,
+            "text": task.text,
+            "hint": task.hint,
+            "variant": n,
+        },
+        "solved": verdict.iter().all(|v| v.ok),
+        "answers": verdict.iter().map(|v| json!({ "what": v.what, "ok": v.ok, "by": v.by, "diagnosis": v.diag })).collect::<Vec<_>>(),
+        "steps": steps.iter().enumerate().map(|(i, (t, d))| json!({ "n": i + 1, "text": t, "done": d })).collect::<Vec<_>>(),
+        "next_step": next.map(|i| json!({ "n": i + 1, "text": steps[i].0 })),
+        "construction": built,
+    })
+}
+
+/// Запрос ИИ-репетитору по отчёту [`report`]: роль, условие, что построено, итог
+/// проверки и просьба навести на мысль, а не решать за ученика.
+pub fn tutor_prompt(r: &serde_json::Value) -> String {
+    let t = &r["task"];
+    let st = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+    let mut out = String::new();
+    out += "Ты — репетитор по начертательной геометрии (эпюр Монжа, обозначения по ГОСТ: A′ — горизонтальная проекция, \
+            A″ — фронтальная, π₁, π₂ — плоскости проекций). Студент решает задачу в приложении Project Draft. \
+            Не давай готовый ответ и не перечисляй всё решение: коротко объясни, в чём ошибка или что делать дальше, \
+            и задай один наводящий вопрос. Отвечай по-русски, 3–6 предложений.\n\n";
+    out += &format!("Тема: {}. Задача «{}» (вариант {}): {}\n", st(&t["topic"]), st(&t["title"]), t["variant"], st(&t["text"]));
+    out += "\nЧто построил студент:\n";
+    let built = r["construction"].as_array().cloned().unwrap_or_default();
+    if built.is_empty() {
+        out += "— пока ничего\n";
+    }
+    for o in built.iter().take(40) {
+        out += &format!("— {}: {}", st(&o["name"]), st(&o["what"]));
+        if let Some(e) = o["error"].as_str() {
+            out += &format!(" (ошибка построения: {e})");
+        }
+        out += "\n";
+    }
+    out += "\nАвтоматическая проверка ответа:\n";
+    for a in r["answers"].as_array().cloned().unwrap_or_default() {
+        let ok = a["ok"].as_bool().unwrap_or(false);
+        out += &format!("— {}: {}", st(&a["what"]), if ok { "верно" } else { "не найдено" });
+        if let Some(d) = a["diagnosis"].as_str() {
+            out += &format!(" — {d}");
+        }
+        out += "\n";
+    }
+    let steps = r["steps"].as_array().cloned().unwrap_or_default();
+    if !steps.is_empty() {
+        out += "\nХод решения (✔ — сделано по построенному):\n";
+        for s in &steps {
+            let mark = match s["done"].as_bool() {
+                Some(true) => "✔",
+                Some(false) => "✘",
+                None => "·",
+            };
+            out += &format!("{mark} {}. {}\n", s["n"], st(&s["text"]));
+        }
+    }
+    if r["solved"].as_bool() == Some(true) {
+        out += "\nЗадача решена верно. Похвали и предложи проверить себя вопросом по теории этой темы.\n";
+    } else if let Some(n) = r["next_step"].as_object() {
+        out += &format!("\nСтудент сейчас на шаге {}. Помоги именно с ним.\n", n.get("n").cloned().unwrap_or_default());
+    }
+    out
 }
 
 /// Пошаговая проверка: для каждого шага — его подсказка и сделан ли он (`Some(true)` —
@@ -2004,6 +2223,40 @@ mod tests {
         // исходные данные включают зависимости
         let t = &parse_tasks(&one.to_string()).unwrap()[0];
         assert_eq!(t.student_scene().objects.len(), 3);
+    }
+
+    /// Разбор ошибок: точка с неверной высотой, отчёт и запрос репетитору.
+    #[test]
+    fn diagnosis_and_report() {
+        let t = task_by_id("point-in-plane").unwrap();
+        let mut s = variant(t, 2);
+        let g = s.evaluate();
+        let Expect::Point(k) = (t.answer)(&s, &g)[0].1.clone() else { panic!() };
+        s.add("K".into(), Def::Point { p: k + V3::new(0.0, 0.0, 4.0) });
+        let r = report(t, 2, &s);
+        assert_eq!(r["solved"], false);
+        let d = r["answers"][0]["diagnosis"].as_str().unwrap();
+        assert!(d.contains("K") && d.contains("4,0") && d.contains("по высоте z"), "{d}");
+        assert_eq!(r["construction"].as_array().unwrap().len(), 1);
+        let p = tutor_prompt(&r);
+        assert!(p.contains("Точка в плоскости") && p.contains("по высоте z") && p.contains("наводящий вопрос"), "{p}");
+        // верное решение
+        s.add("K₁".into(), Def::Point { p: k });
+        let r = report(t, 2, &s);
+        assert_eq!(r["solved"], true, "{r}");
+        assert!(tutor_prompt(&r).contains("решена верно"));
+        // не построено ничего: подсказка о натуральной величине
+        let t = task_by_id("true-length").unwrap();
+        let r = report(t, 0, &variant(t, 0));
+        assert!(r["answers"][0]["diagnosis"].as_str().unwrap().contains("не построена"), "{r}");
+        assert_eq!(r["next_step"]["n"], 1);
+        // плоскость параллельна верной, но не через ту точку
+        let t = task_by_id("parallel-plane").unwrap();
+        let mut s = variant(t, 0);
+        let (a, al) = (id(&s, "A"), id(&s, "α"));
+        s.add("β".into(), Def::PlanePar { p: a, plane: al });
+        let r = report(t, 0, &s);
+        assert!(r["answers"][0]["diagnosis"].as_str().unwrap().contains("параллельна верной"), "{r}");
     }
 
     /// Банк задач: у каждой темы есть задания, имена (id) уникальны, задания идут по темам.
