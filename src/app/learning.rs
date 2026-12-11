@@ -89,25 +89,25 @@ impl DgApp {
                             voice::stop();
                         }
                     }
-                    ui.menu_button("Голос", |ui| voice_menu(ui, &mut self.settings, &mut self.spoken))
-                        .response
+                    egui::containers::menu::MenuButton::new(voice_button(ui, &self.settings))
+                        // меню не закрывается при выборе: виден ход загрузки голоса
+                        .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+                        .ui(ui, |ui| voice_menu(ui, &mut self.settings))
+                        .0
                         .on_hover_text("Выбор голоса и скорости озвучки");
                 }
             });
         });
         // пояснение к шагу (у учебных примеров — своё, иначе — описание объекта)
-        let text = match p.step.checked_sub(1).and_then(|i| steps.get(i)).and_then(|id| self.scene.get(*id)) {
-            // пояснение, начинающееся с имени объекта («H = MN ∩ β…»), — без повтора имени
-            Some(o) if o.note.starts_with(&o.name) => o.note.clone(),
-            Some(o) if !o.note.trim().is_empty() => format!("{} — {}", o.name, o.note),
-            Some(o) => format!("{} — {}", o.name, self.scene.describe(&o.def)),
-            None if !self.scene.about.trim().is_empty() => self.scene.about.clone(),
-            None => "исходное состояние: пустой эпюр".into(),
-        };
-        // озвучка: новое пояснение — прочитать (предыдущее прерывается)
+        let text = step_text(&self.scene, &steps, p.step);
+        // озвучка: новое пояснение — прочитать (предыдущее прерывается), следующее —
+        // синтезировать заранее (нейросетевой голос), чтобы не ждать
         if voice_on && self.spoken.as_deref() != Some(text.as_str()) {
             voice::speak(&text);
             self.spoken = Some(text.clone());
+            if p.step < n {
+                voice::prefetch(&step_text(&self.scene, &steps, p.step + 1));
+            }
         }
         ui.add(
             egui::Label::new(RichText::new(text).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240)))).wrap(),
@@ -599,36 +599,99 @@ fn short_time(t: &str) -> String {
     t.get(..16).unwrap_or(&t).to_string()
 }
 
-/// Настройки озвучки: голос, скорость, проверка.
-fn voice_menu(ui: &mut egui::Ui, settings: &mut Settings, spoken: &mut Option<String>) {
-    ui.set_min_width(320.0);
+/// Пояснение к шагу `k` пошагового просмотра (0 — условие): у учебных примеров — своё,
+/// иначе — описание объекта.
+fn step_text(scene: &Scene, steps: &[Id], k: usize) -> String {
+    match k.checked_sub(1).and_then(|i| steps.get(i)).and_then(|id| scene.get(*id)) {
+        // пояснение, начинающееся с имени объекта («H = MN ∩ β…»), — без повтора имени
+        Some(o) if o.note.starts_with(&o.name) => o.note.clone(),
+        Some(o) if !o.note.trim().is_empty() => format!("{} — {}", o.name, o.note),
+        Some(o) => format!("{} — {}", o.name, scene.describe(&o.def)),
+        None if !scene.about.trim().is_empty() => scene.about.clone(),
+        None => "исходное состояние: пустой эпюр".into(),
+    }
+}
+
+/// Надпись кнопки «Голос»: с ходом загрузки нейросетевого голоса.
+fn voice_button(ui: &egui::Ui, settings: &Settings) -> String {
+    if settings.voice_name.starts_with(voice::PIPER)
+        && let Some(st) = voice::piper_status()
+        && st.state == "loading"
+    {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        return format!("Голос: загрузка {:.0}%", st.progress * 100.0);
+    }
+    "Голос".into()
+}
+
+/// Настройки озвучки: нейросетевой голос или голос браузера, скорость, проверка.
+fn voice_menu(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.set_min_width(360.0);
+    let mut changed = false;
+    let sample = "Плоскость α ⊥ π₁, угол наклона 30°, цилиндр Ø60.";
+    // нейросетевые голоса Piper — в браузере, без сервера
+    if let Some(st) = voice::piper_status() {
+        ui.label(RichText::new("Нейросетевой голос").strong());
+        ui.label(
+            RichText::new(
+                "Звучит естественнее голосов браузера. Синтез — прямо в браузере, без сервера; \
+                 голос скачивается один раз (≈ 63 МБ), дальше — из кэша.",
+            )
+            .small()
+            .weak(),
+        );
+        for (id, label) in voice::PIPER_VOICES {
+            let key = format!("{}{id}", voice::PIPER);
+            changed |= ui.radio_value(&mut settings.voice_name, key, label).changed();
+        }
+        if let Some(id) = settings.voice_name.strip_prefix(voice::PIPER) {
+            if st.voice == id {
+                match st.state.as_str() {
+                    "loading" => {
+                        ui.add(egui::ProgressBar::new(st.progress).text(st.message.clone()).desired_width(330.0));
+                        ui.label(RichText::new("Пока голос загружается, читает голос браузера.").small().weak());
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                    }
+                    "ready" => {
+                        ui.label(RichText::new("✔ голос загружен").small());
+                    }
+                    "error" => {
+                        ui.colored_label(Color32::from_rgb(200, 60, 50), format!("Не удалось загрузить голос: {}", st.message));
+                        if ui.button("Повторить").clicked() {
+                            voice::piper_reload(id);
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+        ui.separator();
+    }
+    ui.label(RichText::new("Голос браузера").strong());
     let list = voice::voices();
     if list.is_empty() {
-        ui.label("В системе нет русских голосов: установите русский язык с голосом в настройках ОС или откройте сайт в Edge или Chrome.");
+        ui.label(
+            RichText::new("В системе нет русских голосов браузера: установите русский язык с голосом в настройках ОС.").small().weak(),
+        );
     }
-    let cur =
-        if settings.voice_name.is_empty() { "Автоматически (лучший)".to_string() } else { settings.voice_name.clone() };
-    let mut changed = false;
-    egui::ComboBox::from_label("Голос").selected_text(cur).width(240.0).show_ui(ui, |ui| {
-        changed |= ui.selectable_value(&mut settings.voice_name, String::new(), "Автоматически (лучший)").changed();
-        for name in &list {
-            changed |= ui.selectable_value(&mut settings.voice_name, name.clone(), name).changed();
-        }
-    });
-    changed |= ui.add(egui::Slider::new(&mut settings.voice_rate, 0.6..=1.6).step_by(0.05).text("Скорость")).changed();
-    if ui.button("Проверить").clicked() || changed {
-        voice::set_prefs(&settings.voice_name, settings.voice_rate);
-        voice::speak("Плоскость α ⊥ π₁, угол наклона 30°, цилиндр Ø60.");
-        *spoken = None;
+    changed |= ui.radio_value(&mut settings.voice_name, String::new(), "Автоматически (лучший)").changed();
+    for name in &list {
+        changed |= ui.radio_value(&mut settings.voice_name, name.clone(), name).changed();
     }
-    ui.separator();
     ui.label(
         RichText::new(
-            "Лучше всего звучат нейросетевые голоса «Microsoft Svetlana / Dmitry Online (Natural)» — \
-             они есть в браузере Edge (Windows, macOS, Android). В Chrome — «Google русский». \
-             Системные голоса (Milena, Microsoft Irina) звучат механически.",
+            "Лучшие голоса браузера — «Microsoft Svetlana / Dmitry Online (Natural)» в Edge; \
+             в Chrome — «Google русский». Системные (Milena, Irina) звучат механически.",
         )
         .small()
         .weak(),
     );
+    ui.separator();
+    changed |= ui.add(egui::Slider::new(&mut settings.voice_rate, 0.6..=1.6).step_by(0.05).text("Скорость")).changed();
+    if ui.button("Проверить").clicked() || changed {
+        voice::set_prefs(&settings.voice_name, settings.voice_rate);
+        voice::speak(sample);
+    }
 }

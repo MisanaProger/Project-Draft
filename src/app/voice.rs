@@ -391,17 +391,69 @@ fn sub_letter(c: char) -> Option<&'static str> {
     })
 }
 
-/// Выбранный голос (имя; пусто — лучший русский) и скорость речи (1 — обычная).
+/// Нейросетевые голоса Piper (работают в браузере, web/piper.js): id, название.
+/// Каждый скачивается один раз (≈ 63 МБ) и хранится в кэше браузера.
+pub const PIPER_VOICES: [(&str, &str); 4] = [
+    ("ru_RU-irina-medium", "Ирина (женский)"),
+    ("ru_RU-denis-medium", "Денис (мужской)"),
+    ("ru_RU-dmitri-medium", "Дмитрий (мужской)"),
+    ("ru_RU-ruslan-medium", "Руслан (мужской)"),
+];
+
+/// Префикс имени голоса в настройках для нейросетевых голосов: `piper:ru_RU-irina-medium`.
+pub const PIPER: &str = "piper:";
+
+/// Состояние нейросетевого голоса.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PiperStatus {
+    /// "off", "loading", "ready", "error".
+    pub state: String,
+    pub voice: String,
+    /// Доля загрузки модели, 0…1.
+    pub progress: f32,
+    pub message: String,
+}
+
+/// Выбранный голос (имя голоса браузера, `piper:…` — нейросетевой, пусто — лучший
+/// русский браузера) и скорость речи (1 — обычная). Нейросетевой голос начинает
+/// загружаться сразу (из кэша — быстро).
 pub fn set_prefs(voice: &str, rate: f32) {
     #[cfg(target_arch = "wasm32")]
-    web::PREFS.with(|p| {
-        let mut p = p.borrow_mut();
-        if p.0 != voice || p.1 != rate {
-            *p = (voice.to_string(), rate);
+    {
+        web::PREFS.with(|p| {
+            let mut p = p.borrow_mut();
+            if p.0 != voice || p.1 != rate {
+                *p = (voice.to_string(), rate);
+            }
+        });
+        if let Some(id) = voice.strip_prefix(PIPER)
+            && let Some(st) = piper_status()
+            && st.voice != id
+        {
+            web::piper_call("load", &[id.into()]);
         }
-    });
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (voice, rate);
+}
+
+/// Состояние нейросетевого голоса (`None` — нет web/piper.js).
+pub fn piper_status() -> Option<PiperStatus> {
+    #[cfg(target_arch = "wasm32")]
+    return web::piper_status();
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
+/// Загрузить нейросетевой голос заново (после ошибки).
+pub fn piper_reload(id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::piper_call("stop", &[]);
+        web::piper_force_load(id);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = id;
 }
 
 /// Русские голоса браузера: сначала лучшие («естественные»).
@@ -412,10 +464,39 @@ pub fn voices() -> Vec<String> {
     Vec::new()
 }
 
-/// Произнести текст по-русски (прерывает предыдущий).
+/// Нейросетевой голос выбран и готов.
+#[cfg(target_arch = "wasm32")]
+fn piper_ready() -> bool {
+    let chosen = web::PREFS.with(|p| p.borrow().0.strip_prefix(PIPER).map(str::to_string));
+    chosen.is_some_and(|id| piper_status().is_some_and(|s| s.state == "ready" && s.voice == id))
+}
+
+/// Произнести текст по-русски (прерывает предыдущий). Нейросетевым голосом, если он
+/// выбран и загружен, иначе — голосом браузера.
 pub fn speak(text: &str) {
     #[cfg(target_arch = "wasm32")]
-    web::speak(&speech_text(text));
+    {
+        web::stop();
+        web::piper_call("stop", &[]);
+        let t = speech_text(text);
+        if piper_ready() {
+            let rate = web::PREFS.with(|p| p.borrow().1);
+            web::piper_call("speak", &[t.as_str().into(), (rate as f64).into()]);
+        } else {
+            web::speak(&t);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = text;
+}
+
+/// Заранее синтезировать текст (следующий шаг) нейросетевым голосом.
+pub fn prefetch(text: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if piper_ready() && !text.trim().is_empty() {
+        let rate = web::PREFS.with(|p| p.borrow().1);
+        web::piper_call("prefetch", &[speech_text(text).as_str().into(), (rate as f64).into()]);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = text;
 }
@@ -423,13 +504,16 @@ pub fn speak(text: &str) {
 /// Замолчать.
 pub fn stop() {
     #[cfg(target_arch = "wasm32")]
-    web::stop();
+    {
+        web::stop();
+        web::piper_call("stop", &[]);
+    }
 }
 
 /// Идёт ли (или ждёт) речь.
 pub fn busy() -> bool {
     #[cfg(target_arch = "wasm32")]
-    return web::busy();
+    return web::busy() || web::piper_call("busy", &[]).and_then(|v| v.as_bool()).unwrap_or(false);
     #[cfg(not(target_arch = "wasm32"))]
     false
 }
@@ -437,7 +521,7 @@ pub fn busy() -> bool {
 /// Есть ли синтез речи в этом браузере.
 pub fn available() -> bool {
     #[cfg(target_arch = "wasm32")]
-    return web::synth().is_some();
+    return web::synth().is_some() || piper_status().is_some();
     #[cfg(not(target_arch = "wasm32"))]
     false
 }
@@ -484,6 +568,33 @@ mod web {
 
     pub fn voices() -> Vec<String> {
         synth().map(|s| ru_voices(&s).iter().map(|v| v.name()).collect()).unwrap_or_default()
+    }
+
+    fn piper() -> Option<wasm_bindgen::JsValue> {
+        let w = web_sys::window()?;
+        js_sys::Reflect::get(&w, &"pdPiper".into()).ok().filter(|v| v.is_object())
+    }
+
+    /// Вызвать `window.pdPiper[name](args…)`.
+    pub fn piper_call(name: &str, args: &[wasm_bindgen::JsValue]) -> Option<wasm_bindgen::JsValue> {
+        let p = piper()?;
+        let f: js_sys::Function = js_sys::Reflect::get(&p, &name.into()).ok()?.dyn_into().ok()?;
+        f.apply(&p, &args.iter().cloned().collect::<js_sys::Array>()).ok()
+    }
+
+    pub fn piper_force_load(id: &str) {
+        piper_call("load", &[id.into(), true.into()]);
+    }
+
+    pub fn piper_status() -> Option<super::PiperStatus> {
+        let v = piper_call("status", &[])?;
+        let get = |k: &str| js_sys::Reflect::get(&v, &k.into()).ok();
+        Some(super::PiperStatus {
+            state: get("state").and_then(|x| x.as_string()).unwrap_or_default(),
+            voice: get("voice").and_then(|x| x.as_string()).unwrap_or_default(),
+            progress: get("progress").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+            message: get("message").and_then(|x| x.as_string()).unwrap_or_default(),
+        })
     }
 
     pub fn synth() -> Option<SpeechSynthesis> {
