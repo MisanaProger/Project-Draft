@@ -235,6 +235,11 @@ impl DgApp {
             });
             ui.menu_button(crate::i18n::tr("Справка"), |ui| {
                 ui.set_max_width(380.0);
+                if ui.button(crate::i18n::tr("Первые шаги…")).clicked() {
+                    self.welcome = true;
+                    ui.close();
+                }
+                ui.separator();
                 ui.label(crate::i18n::tr("Эпюр: колесо — масштаб, перетаскивание фона — сдвиг, двойной щелчок — вписать."));
                 ui.label(crate::i18n::tr("3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб."));
                 ui.label(crate::i18n::tr("Esc — отмена / выход в режим выбора, Delete — удалить выбранное."));
@@ -292,6 +297,36 @@ impl DgApp {
                 ui.add_space(4.0);
                 ui.separator();
                 ui.add_space(4.0);
+                let topic = self.task_topic();
+                if let Some(k) = topic
+                    && !self.task_all_tools
+                {
+                    // решается задание: только инструменты его темы
+                    for &t in [Tool::Select].iter().chain(TOPIC_TOOLS[k]) {
+                        let tip = format!("{}\n{}", t.title(), t.tip());
+                        if icons::button(ui, t.icon(), self.form.tool == t, &tip).clicked() {
+                            self.tool_clicked(t);
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.separator();
+                    if ui
+                        .small_button(crate::i18n::tr("Все инструменты"))
+                        .on_hover_text(crate::i18n::tr("На панели — инструменты, нужные для заданий этой темы. Показать все инструменты"))
+                        .clicked()
+                    {
+                        self.task_all_tools = true;
+                    }
+                    return;
+                }
+                if topic.is_some()
+                    && ui
+                        .small_button(crate::i18n::tr("Для задания"))
+                        .on_hover_text(crate::i18n::tr("Оставить на панели только инструменты для заданий этой темы"))
+                        .clicked()
+                {
+                    self.task_all_tools = false;
+                }
                 if self.settings.full_toolbar {
                     for (gi, group) in Tool::GROUPS.iter().enumerate() {
                         if gi > 0 {

@@ -805,7 +805,7 @@ pub fn align_name(scene: &Scene, al: &AuxAlign, idx: Option<u8>) -> String {
         .map(|id| {
             let n = scene.get(*id).map(|o| o.name.clone()).unwrap_or("?".into());
             match idx {
-                Some(i) => crate::common::sub(&n, i),
+                Some(i) => crate::names::sub(&n, i),
                 None => n,
             }
         })
@@ -892,8 +892,29 @@ impl Geo {
     }
 }
 
+/// Версия формата сцены (JSON). Увеличивается, когда старые сцены нужно
+/// преобразовывать при чтении: шаги — в [`Scene::migrate_json`] (до разбора) и
+/// [`Scene::migrate`] (после). Сцена без поля `version` — версии 0.
+///
+/// * 0 — до появления версии;
+/// * 1 — поле `version`; доп. плоскости «π₄», а не «П₄».
+pub const FORMAT_VERSION: u64 = 1;
+
+/// Поле `version` сцены: при записи — всегда текущая версия [`FORMAT_VERSION`];
+/// при чтении версию проверяет [`Scene::from_json`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormatVersion;
+
+impl Serialize for FormatVersion {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(FORMAT_VERSION)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
+    #[serde(rename = "version", skip_deserializing)]
+    pub format: FormatVersion,
     pub objects: Vec<Object>,
     /// Следующий свободный номер; если не задан (сцена написана вручную), вычисляется при загрузке.
     #[serde(default)]
@@ -902,7 +923,7 @@ pub struct Scene {
     pub constraints: Vec<Constraint>,
     /// Лист чертежа: формат, масштаб, основная надпись.
     #[serde(default)]
-    pub sheet: crate::gost::SheetDoc,
+    pub sheet: crate::sheet::SheetDoc,
     /// Условие задачи / описание примера (показывается в начале пошагового просмотра).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
@@ -962,9 +983,50 @@ impl Scene {
         self.objects.iter_mut().find(|o| o.id == id)
     }
 
-    /// Свободное имя для нового объекта данного вида.
-    /// Старые сцены: доп. плоскости назывались «П₄», теперь — «π₄».
-    pub fn migrate_plane_names(&mut self) {
+    /// Прочитать сцену из JSON (файл, ссылка, вставленный текст) с проверкой
+    /// версии формата и преобразованием старых сцен.
+    pub fn from_json(text: &str) -> Result<Scene, String> {
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("не JSON: {e}"))?;
+        Self::from_value(v)
+    }
+
+    /// То же для разобранного JSON.
+    pub fn from_value(mut v: serde_json::Value) -> Result<Scene, String> {
+        Self::migrate_json(&mut v)?;
+        let mut s: Scene = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        s.migrate();
+        Ok(s)
+    }
+
+    /// Версия формата сцены в JSON (0 — поля нет).
+    pub fn json_version(v: &serde_json::Value) -> Result<u64, String> {
+        match v.get("version") {
+            None | Some(serde_json::Value::Null) => Ok(0),
+            Some(x) => x.as_u64().ok_or_else(|| format!("version должно быть целым числом, а не {x}")),
+        }
+    }
+
+    /// Проверить версию и преобразовать JSON старой сцены до разбора (переименованные
+    /// поля и т. п.). Сцену более новой версии не читаем: поля, которых эта версия
+    /// приложения не знает, потерялись бы молча.
+    pub fn migrate_json(v: &mut serde_json::Value) -> Result<(), String> {
+        let ver = Self::json_version(v)?;
+        if ver > FORMAT_VERSION {
+            return Err(format!(
+                "сцена сохранена более новой версией приложения (формат {ver}, эта версия читает до {FORMAT_VERSION}). \
+                 Обновите страницу (Ctrl+F5)"
+            ));
+        }
+        if !v.is_object() {
+            return Err("сцена должна быть объектом JSON".into());
+        }
+        // 0 → 1: в JSON ничего не меняется (имена плоскостей — в migrate)
+        Ok(())
+    }
+
+    /// Преобразования после разбора, общие для всех версий: next_id, если его нет
+    /// (сцена написана вручную или ИИ-агентом), старые имена доп. плоскостей «П₄» → «π₄».
+    pub fn migrate(&mut self) {
         // сцена, написанная вручную (или ИИ-агентом), может не задавать next_id
         let free = self.objects.iter().map(|o| o.id + 1).max().unwrap_or(0);
         self.next_id = self.next_id.max(free);
@@ -997,6 +1059,7 @@ impl Scene {
         (1..).map(|i| format!("{base}{i}")).find(|n| !names.contains(n.as_str())).unwrap()
     }
 
+    /// Свободное имя для нового объекта данного вида.
     pub fn suggest_name(&self, k: Kind) -> String {
         let names: std::collections::HashSet<&str> = self.objects.iter().map(|o| o.name.as_str()).collect();
         let taken = |n: &str| names.contains(n);
@@ -1006,7 +1069,7 @@ impl Scene {
             Kind::Plane => PLANE_NAMES.iter().map(|s| s.to_string()).collect(),
             Kind::Curve => ["k", "l", "n", "q", "r", "s", "t", "u", "v", "w"].iter().map(|s| s.to_string()).collect(),
             Kind::Aux => ["π₄", "π₅", "π₆", "π₇", "π₈"].iter().map(|s| s.to_string()).collect(),
-            Kind::Epure => (1..=9).map(|i| format!("c{}", crate::view2d::subscript(i))).collect(),
+            Kind::Epure => (1..=9).map(|i| format!("c{}", crate::names::subscript(i))).collect(),
             Kind::Surface => ["Φ", "Ψ", "Ω", "Λ", "Θ", "Δ", "Γ", "Ξ"].iter().map(|s| s.to_string()).collect(),
         };
         for round in 0.. {
@@ -1618,8 +1681,8 @@ impl Scene {
         // по сечениям: окружность, эллипс (дугами не задать — окружность через 3 точки), окружность
         let mut sects = Vec::new();
         for (i, (x, z, r)) in [(130.0, 0.0, 16.0), (125.0, 25.0, 26.0), (132.0, 55.0, 12.0)].iter().enumerate() {
-            let c = s.add(format!("O{}", crate::view2d::subscript(i as u8 + 1)), Def::Point { p: V3::new(*x, 45.0, *z) });
-            sects.push(s.add(format!("k{}", crate::view2d::subscript(i as u8 + 1)), Def::Circle { c, axis: Axis::Z, r: *r }));
+            let c = s.add(format!("O{}", crate::names::subscript(i as u8 + 1)), Def::Point { p: V3::new(*x, 45.0, *z) });
+            sects.push(s.add(format!("k{}", crate::names::subscript(i as u8 + 1)), Def::Circle { c, axis: Axis::Z, r: *r }));
         }
         let lf = s.add("Φ".into(), Def::SurfLoft { sects });
         // кинематическая: сечение — дуга ABC, направляющие из A и C
@@ -2968,5 +3031,41 @@ mod tests {
         let a = s.objects[0].id;
         s.remove_cascade(a);
         assert!(s.objects.iter().all(|o| o.name != "α" && o.name != "K"));
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    /// Сцена записывается с текущей версией формата и читается обратно без потерь.
+    #[test]
+    fn version_written_and_read() {
+        let s = Scene::demo();
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.starts_with(&format!("{{\"version\":{FORMAT_VERSION},")), "{}", &json[..40]);
+        assert_eq!(Scene::from_json(&json).unwrap(), s);
+    }
+
+    /// Старая сцена без версии (формат 0): «П₄» → «π₄», next_id вычисляется.
+    #[test]
+    fn legacy_scene_migrated() {
+        let old = r#"{"objects":[
+            {"id":0,"name":"A","def":{"Point":{"p":{"x":10,"y":20,"z":30}}}},
+            {"id":1,"name":"B","def":{"Point":{"p":{"x":60,"y":5,"z":0}}}},
+            {"id":2,"name":"П₄","def":{"AuxProj":{"base":"H","p":[0,0],"q":[50,30],"side":1}}}]}"#;
+        let s = Scene::from_json(old).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(s.next_id, 3);
+        assert!(s.objects.iter().any(|o| o.name == "π₄"), "{:?}", s.objects.iter().map(|o| &o.name).collect::<Vec<_>>());
+    }
+
+    /// Сцену из более новой версии не читаем молча — понятная ошибка.
+    #[test]
+    fn newer_version_rejected() {
+        let newer = format!(r#"{{"version":{},"objects":[]}}"#, FORMAT_VERSION + 1);
+        let e = Scene::from_json(&newer).unwrap_err();
+        assert!(e.contains("более новой версией"), "{e}");
+        assert!(Scene::from_json(r#"{"version":"x","objects":[]}"#).is_err());
+        assert!(Scene::from_json("[1,2]").is_err());
     }
 }

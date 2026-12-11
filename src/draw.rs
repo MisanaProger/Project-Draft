@@ -520,7 +520,7 @@ pub fn parse(src: &str) -> Result<Scene, String> {
     }
     let mut scene: Scene =
         serde_json::from_value(json!({"objects": b.objects, "about": b.about})).map_err(|e| format!("построение не прочитано: {e}"))?;
-    scene.migrate_plane_names();
+    scene.migrate();
     // место надписей у выносок — рядом с объектом
     if !b.place.is_empty() {
         let g = scene.evaluate();

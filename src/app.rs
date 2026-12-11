@@ -119,6 +119,12 @@ pub struct DgApp {
     task_import: Option<(String, Option<(bool, String)>)>,
     #[serde(skip)]
     task_author: Option<learning::Author>,
+    /// Окно «Первые шаги».
+    #[serde(skip)]
+    welcome: bool,
+    /// Во время задания — все инструменты на панели (иначе только нужные для его темы).
+    #[serde(skip)]
+    task_all_tools: bool,
     /// Набираемый комментарий к шагу пошагового просмотра.
     #[serde(skip)]
     comment_draft: String,
@@ -164,6 +170,8 @@ struct TaskState {
     variant: u32,
     /// Пошаговая проверка: шаги решения и сделан ли каждый.
     steps: Option<Vec<(String, Option<bool>)>>,
+    /// Вопрос ИИ-репетитору (показан в окне задания).
+    tutor: Option<String>,
 }
 
 impl Default for DgApp {
@@ -199,6 +207,8 @@ impl Default for DgApp {
             custom_tasks: Vec::new(),
             task_import: None,
             task_author: None,
+            welcome: false,
+            task_all_tools: false,
             comment_draft: String::new(),
             spoken: None,
             plane_menu: None,
@@ -287,11 +297,12 @@ impl DgApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app: DgApp = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         install_fonts(&cc.egui_ctx);
-        app.scene.migrate_plane_names();
+        app.scene.migrate();
         set_dark(app.settings.dark);
         crate::i18n::set_english(app.settings.english);
         cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         app.form.name = app.scene.suggest_name(Kind::Point);
+        app.welcome = !app.settings.welcomed;
         app.dirty = true;
         app
     }
@@ -464,9 +475,8 @@ impl DgApp {
         if let Some((kind, name, text)) = take_opened() {
             match kind.as_str() {
                 "tasks" => self.task_import = Some((text, None)),
-                _ => match serde_json::from_str::<Scene>(&text) {
-                    Ok(mut s) => {
-                        s.migrate_plane_names();
+                _ => match Scene::from_json(&text) {
+                    Ok(s) => {
                         self.load_scene(s);
                         self.form.message = Some((true, format!("Открыт файл {name}")));
                     }
@@ -754,6 +764,7 @@ impl DgApp {
         self.json_window(&ctx);
         self.sheet_window(&ctx);
         self.tasks_window(&ctx);
+        self.welcome_window(&ctx);
     }
 }
 

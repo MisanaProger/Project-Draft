@@ -28,7 +28,7 @@ jobs:
         with:
           version: latest
       - name: Test
-        run: cargo test
+        run: cargo test --workspace
       - name: Build
         run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
       - uses: actions/configure-pages@v5

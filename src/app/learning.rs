@@ -239,11 +239,32 @@ impl DgApp {
                         self.task_variant = 1 + ((t * 1000.0) as u64 % 9999) as u32;
                     }
                 });
-                for (i, t) in TASKS.iter().enumerate() {
-                    if ui.button(format!("{}. {}", i + 1, t.title)).on_hover_text(t.text).clicked() {
-                        start = Some(TaskSrc::Builtin(i));
+                let cur_topic = self.task_topic();
+                egui::ScrollArea::vertical().id_salt("task_bank").max_height(380.0).show(ui, |ui| {
+                    for (k, topic) in crate::tasks::TOPICS.iter().enumerate() {
+                        let items: Vec<usize> = (0..TASKS.len()).filter(|&i| TASKS[i].topic == k).collect();
+                        let done = items.iter().filter(|&&i| self.is_solved(TASKS[i].id)).count();
+                        let head = format!("{}. {topic} — {done} из {}", k + 1, items.len());
+                        egui::CollapsingHeader::new(head)
+                            .id_salt(("task_topic", k))
+                            .default_open(cur_topic.map_or(k == 0, |c| c == k))
+                            .show(ui, |ui| {
+                                for i in items {
+                                    let t = &TASKS[i];
+                                    ui.horizontal(|ui| {
+                                        if self.is_solved(t.id) {
+                                            ui.colored_label(OK_COLOR, "✔").on_hover_text("Решено");
+                                        } else {
+                                            ui.label(RichText::new("·").weak());
+                                        }
+                                        if ui.button(format!("{}. {}", i + 1, t.title)).on_hover_text(t.text).clicked() {
+                                            start = Some(TaskSrc::Builtin(i));
+                                        }
+                                    });
+                                }
+                            });
                     }
-                }
+                });
                 ui.separator();
                 ui.label(RichText::new("Мои задания").strong());
                 if self.custom_tasks.is_empty() {
@@ -310,6 +331,10 @@ impl DgApp {
         let mut open = true;
         let (mut check, mut restart, mut hint, mut next) = (false, false, false, false);
         let mut check_steps = false;
+        let mut copied = false;
+        let mut ask_ai = false;
+        let mut copied_prompt = false;
+        let mut tutor_close = false;
         let variant = ts.variant;
         let vtitle = if variant > 0 && matches!(src, TaskSrc::Builtin(_)) { format!(" (вариант {variant})") } else { String::new() };
         egui::Window::new(format!("Задание {}: {}{vtitle}", idx + 1, title))
@@ -332,6 +357,22 @@ impl DgApp {
                         check_steps = ui.button("По шагам").on_hover_text("Какие шаги решения уже сделаны и что делать дальше").clicked();
                     }
                     restart = ui.button("Начать заново").on_hover_text("Удалить построения и вернуть исходные данные").clicked();
+                    if matches!(src, TaskSrc::Builtin(_)) {
+                        ask_ai = ui
+                            .button("Спросить ИИ")
+                            .on_hover_text(
+                                "Вопрос ИИ-репетитору: условие, ваше построение и итог проверки. Он подскажет, а не решит за вас",
+                            )
+                            .clicked();
+                    }
+                    if let TaskSrc::Builtin(i) = src {
+                        let link = format!("{}#task={}&v={variant}", super::link::page_url(), crate::tasks::TASKS[i].id);
+                        if ui.button("Ссылка").on_hover_text(format!("Скопировать ссылку на это задание и вариант:\n{link}")).clicked()
+                        {
+                            ui.ctx().copy_text(link);
+                            copied = true;
+                        }
+                    }
                 });
                 if let Some(st) = &ts.steps {
                     ui.separator();
@@ -362,6 +403,37 @@ impl DgApp {
                         }
                     }
                 }
+                if let Some(q) = &ts.tutor {
+                    ui.separator();
+                    ui.label(RichText::new("Вопрос ИИ-репетитору").strong());
+                    ui.label(
+                        RichText::new(
+                            "Текст ниже — условие, ваше построение и итог проверки. Скопируйте его в любой ИИ-чат \
+                             или откройте Claude: репетитор подскажет следующий шаг, а не решит за вас.",
+                        )
+                        .weak(),
+                    );
+                    egui::ScrollArea::vertical().id_salt("tutor_prompt").max_height(140.0).show(ui, |ui| {
+                        ui.label(RichText::new(q).small());
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Копировать").clicked() {
+                            ui.ctx().copy_text(q.clone());
+                            copied_prompt = true;
+                        }
+                        if ui
+                            .button("Открыть в Claude")
+                            .on_hover_text("Откроется claude.ai с этим вопросом (нужен вход в аккаунт)")
+                            .clicked()
+                        {
+                            let url = format!("https://claude.ai/new?q={}", pct_encode(q));
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                        if ui.button("Скрыть").clicked() {
+                            tutor_close = true;
+                        }
+                    });
+                }
                 if let Some(v) = &ts.verdict {
                     ui.separator();
                     for x in v {
@@ -371,6 +443,9 @@ impl DgApp {
                             ui.label(mark);
                             ui.colored_label(col, format!("{}{by}", x.what));
                         });
+                        if let Some(d) = &x.diag {
+                            ui.label(RichText::new(format!("    {d}")).italics());
+                        }
                     }
                     if v.iter().all(|x| x.ok) {
                         ui.colored_label(OK_COLOR, RichText::new("Задание решено верно!").strong());
@@ -389,7 +464,16 @@ impl DgApp {
                 TaskSrc::Custom(i) => self.custom_tasks[i].answers(&self.scene),
             };
             if let Some(ts) = &mut self.task {
-                ts.verdict = Some(crate::tasks::check_answers(ans, &self.scene, &geo, &ts.given));
+                let v = crate::tasks::check_answers(ans, &self.scene, &geo, &ts.given);
+                if let TaskSrc::Builtin(i) = src
+                    && v.iter().all(|x| x.ok)
+                {
+                    let id = crate::tasks::TASKS[i].id.to_string();
+                    if !self.settings.solved.contains(&id) {
+                        self.settings.solved.push(id);
+                    }
+                }
+                ts.verdict = Some(v);
             }
         }
         if check_steps && let TaskSrc::Builtin(i) = src {
@@ -397,6 +481,21 @@ impl DgApp {
             if let Some(ts) = &mut self.task {
                 ts.steps = Some(crate::tasks::check_steps(&crate::tasks::TASKS[i], &self.scene, &geo, &ts.given));
             }
+        }
+        if ask_ai {
+            let q = self.task_report().map(|r| crate::tasks::tutor_prompt(&r));
+            if let Some(ts) = &mut self.task {
+                ts.tutor = q;
+            }
+        }
+        if tutor_close && let Some(ts) = &mut self.task {
+            ts.tutor = None;
+        }
+        if copied_prompt {
+            self.form.message = Some((true, "Вопрос для ИИ скопирован — вставьте его в чат".into()));
+        }
+        if copied {
+            self.form.message = Some((true, "Ссылка на задание скопирована: по ней откроется тот же вариант".into()));
         }
         if hint && let Some(ts) = &mut self.task {
             ts.hint = !ts.hint;
@@ -411,6 +510,97 @@ impl DgApp {
         }
         if !open {
             self.task = None;
+        }
+    }
+
+    /// Тема решаемого встроенного задания (для панели инструментов).
+    pub(super) fn task_topic(&self) -> Option<usize> {
+        match self.task.as_ref()?.src {
+            TaskSrc::Builtin(i) => crate::tasks::TASKS.get(i).map(|t| t.topic),
+            TaskSrc::Custom(_) => None,
+        }
+    }
+
+    /// Отчёт о решении встроенного задания (для ИИ-репетитора и `getTaskReport()`).
+    pub(super) fn task_report(&self) -> Option<serde_json::Value> {
+        let ts = self.task.as_ref()?;
+        match ts.src {
+            TaskSrc::Builtin(i) => Some(crate::tasks::report(&crate::tasks::TASKS[i], ts.variant, &self.scene)),
+            TaskSrc::Custom(_) => None,
+        }
+    }
+
+    fn is_solved(&self, id: &str) -> bool {
+        self.settings.solved.iter().any(|s| s == id)
+    }
+
+    /// Окно «Первые шаги»: открывается при первом запуске и из меню «Справка».
+    pub(super) fn welcome_window(&mut self, ctx: &egui::Context) {
+        if !self.welcome {
+            return;
+        }
+        let mut open = true;
+        let mut action = None;
+        egui::Window::new("Первые шаги")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(470.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    "Project Draft — начертательная геометрия: слева эпюр Монжа (комплексный чертёж), справа — \
+                     то же в 3D. Виды связаны: сдвиньте точку — пересчитается всё построение.",
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new("С чего начать").strong());
+                let n = crate::tasks::TASKS.len();
+                let big = |ui: &mut egui::Ui, title: &str, sub: &str| {
+                    ui.add_sized([ui.available_width(), 0.0], egui::Button::new(format!("{title}\n{sub}")).wrap()).clicked()
+                };
+                if big(ui, "Решать задания", &format!("{n} задач по темам курса: проверка ответа, подсказки, разбор по шагам"))
+                {
+                    action = Some(0);
+                }
+                if big(ui, "Посмотреть решённый пример", "построение по шагам с пояснениями, можно озвучить")
+                {
+                    action = Some(1);
+                }
+                if big(ui, "Строить самому", "пустой чертёж; инструменты — на панели сверху")
+                {
+                    action = Some(2);
+                }
+                ui.separator();
+                ui.label(RichText::new("Коротко об управлении").strong());
+                for t in [
+                    "Точка на эпюре — двумя щелчками: проекция на π₁, затем высота на π₂.",
+                    "Отрезок и прямая — щелчками по точкам; Esc — закончить, вернуться к выбору.",
+                    "Проекции точек можно перетаскивать; Ctrl+Z — отменить.",
+                    "Колесо — масштаб, перетаскивание фона — сдвиг; в 3D левая кнопка — вращение.",
+                    "Во время задания на панели только нужные инструменты; остальные — кнопкой «Все инструменты».",
+                ] {
+                    ui.label(format!("•  {t}"));
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new("Это окно открывается снова: «Справка → Первые шаги».").weak());
+            });
+        if action.is_some() || !open {
+            self.welcome = false;
+            self.settings.welcomed = true;
+        }
+        match action {
+            Some(0) => self.tasks_win = true,
+            Some(1) => {
+                let e = &crate::homework::EXAMPLES[0];
+                self.load_scene((e.build)());
+                self.play = Some(Play { step: 0, playing: false, last: ctx.input(|i| i.time) });
+                self.form.message = Some((true, format!("Открыто: {} — кнопки ◀ ▶ под эпюром листают шаги", e.title)));
+            }
+            Some(2) => {
+                self.load_scene(Scene::default());
+                self.task = None;
+            }
+            _ => {}
         }
     }
 
@@ -430,7 +620,7 @@ impl DgApp {
         self.play = None;
         self.task_author = None;
         let variant = if matches!(src, TaskSrc::Builtin(_)) { self.task_variant } else { 0 };
-        self.task = Some(TaskState { src, given, verdict: None, hint: false, variant, steps: None });
+        self.task = Some(TaskState { src, given, verdict: None, hint: false, variant, steps: None, tutor: None });
     }
 
     /// Импорт заданий: вставка текста JSON или файл.
@@ -694,4 +884,11 @@ fn voice_menu(ui: &mut egui::Ui, settings: &mut Settings) {
         voice::set_prefs(&settings.voice_name, settings.voice_rate);
         voice::speak(sample);
     }
+}
+
+/// URL-кодирование (UTF-8, всё кроме букв, цифр и `-_.~`).
+fn pct_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }

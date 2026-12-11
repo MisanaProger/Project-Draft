@@ -15,6 +15,7 @@
 //! `getScene()` → JSON текущей сцены, `setScene(json)`, `loadTasks(json)`,
 //! `open(fragment)` — то же, что адрес `#…`, `addComment(шаг, текст, автор)` и
 //! `getComments()` — комментарии к шагам, `getLink()` — ссылка на текущую сцену,
+//! `getTaskReport()` — отчёт о решении открытого задания (как у `pd-check check`),
 //! `help` — ссылка на описание.
 //! Это интерфейс для ИИ-агентов и скриптов (см. llms.txt).
 //! Настольная версия принимает фрагмент или путь к .json первым аргументом.
@@ -46,12 +47,25 @@ pub enum Link {
     Scene(Box<Scene>, bool, String),
     /// Текст заданий для окна импорта.
     Tasks(String),
+    /// Встроенное задание (номер в `TASKS`) и вариант: `#task=line-plane&v=5`.
+    Task(usize, u32),
     /// Ошибка разбора.
     Bad(String),
     /// Вид 3D (`axo=iso|dim|persp`) и, возможно, ещё ссылка.
     View(crate::view3d::Axo, Option<Box<Link>>),
     /// Язык интерфейса (`lang=en|ru`; `true` — английский) и, возможно, ещё ссылка.
     Lang(bool, Option<Box<Link>>),
+}
+
+/// Адрес страницы приложения (без `#…`): в браузере — текущий, в настольной версии — сайт.
+pub fn page_url() -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(l) = web_sys::window().map(|w| w.location())
+        && let (Ok(o), Ok(p)) = (l.origin(), l.pathname())
+    {
+        return format!("{o}{p}");
+    }
+    "https://misanaproger.github.io/Project-Draft/".into()
 }
 
 /// Раскодировать %XX (UTF-8).
@@ -125,11 +139,8 @@ pub fn parse(fragment: &str) -> Option<Link> {
             Some(d) => Link::Scene(Box::new((d.1)()), play, format!("пример {val}")),
             None => Link::Bad(format!("нет примера «{val}»")),
         },
-        "scene" => match serde_json::from_str::<Scene>(&pct_decode(val)) {
-            Ok(mut s) => {
-                s.migrate_plane_names();
-                Link::Scene(Box::new(s), play, "сцена из ссылки".into())
-            }
+        "scene" => match Scene::from_json(&pct_decode(val)) {
+            Ok(s) => Link::Scene(Box::new(s), play, "сцена из ссылки".into()),
             Err(e) => Link::Bad(format!("сцена из ссылки не прочитана: {e}")),
         },
         "draw" | "d" => match crate::draw::parse(val) {
@@ -137,6 +148,15 @@ pub fn parse(fragment: &str) -> Option<Link> {
             Err(e) => Link::Bad(format!("ссылка #draw: {e}")),
         },
         "tasks" => Link::Tasks(pct_decode(val)),
+        "task" => {
+            let (id, rest) = val.split_once('&').unwrap_or((val, ""));
+            let v = rest.split('&').find_map(|p| p.strip_prefix("v=").or_else(|| p.strip_prefix("variant="))).unwrap_or("0");
+            match (crate::tasks::TASKS.iter().position(|t| t.id == id), v.parse::<u32>()) {
+                (Some(i), Ok(v)) => Link::Task(i, v),
+                (None, _) => Link::Bad(format!("нет задания «{id}»")),
+                (_, Err(_)) => Link::Bad(format!("номер варианта — целое число, а не «{v}»")),
+            }
+        }
         _ => return None,
     })
 }
@@ -185,6 +205,12 @@ impl DgApp {
                 self.task_import = Some((text, None));
                 self.tasks_win = true;
             }
+            Link::Task(i, v) => {
+                self.task_variant = v;
+                self.start_task(TaskSrc::Builtin(i));
+                self.welcome = false;
+                self.form.message = Some((true, format!("Открыто задание «{}»", crate::tasks::TASKS[i].title)));
+            }
             Link::Bad(e) => self.form.message = Some((false, e)),
             Link::View(axo, rest) => {
                 if let Some(l) = rest {
@@ -231,7 +257,7 @@ impl DgApp {
                     }
                 }
             }
-            web::publish_scene(ctx, &self.scene);
+            web::publish_scene(ctx, &self.scene, || self.task_report().map_or_else(|| "null".into(), |r| r.to_string()));
         }
         // настольная версия: первый аргумент командной строки — фрагмент
         // (`example=hw1`, `demo=aux&play`) или путь к файлу сцены .json
@@ -268,8 +294,9 @@ mod web {
         static INSTALLED: RefCell<bool> = const { RefCell::new(false) };
         static LAST_HASH: RefCell<String> = const { RefCell::new(String::new()) };
         static REQUEST: RefCell<Vec<Req>> = const { RefCell::new(Vec::new()) };
-        /// Время обновления, JSON сцены, JSON комментариев.
-        static SCENE: RefCell<(f64, String, String)> = const { RefCell::new((-1.0, String::new(), String::new())) };
+        /// Время обновления, JSON сцены, JSON комментариев, отчёт о решении задания.
+        static SCENE: RefCell<(f64, String, String, String)> =
+            const { RefCell::new((-1.0, String::new(), String::new(), String::new())) };
     }
 
     /// Запрос из JavaScript, выполняемый в следующем кадре.
@@ -302,12 +329,12 @@ mod web {
     }
 
     /// Обновлять JSON сцены для `getScene()` не чаще двух раз в секунду.
-    pub fn publish_scene(ctx: &egui::Context, s: &Scene) {
+    pub fn publish_scene(ctx: &egui::Context, s: &Scene, report: impl FnOnce() -> String) {
         let now = ctx.input(|i| i.time);
         SCENE.with(|c| {
             let mut c = c.borrow_mut();
             if now - c.0 >= 0.5 || c.0 < 0.0 {
-                *c = (now, serde_json::to_string(s).unwrap_or_default(), super::comments_json(s).to_string());
+                *c = (now, serde_json::to_string(s).unwrap_or_default(), super::comments_json(s).to_string(), report());
             }
         });
     }
@@ -333,6 +360,9 @@ mod web {
         };
         let comments = Closure::<dyn Fn() -> String>::new(|| SCENE.with(|c| c.borrow().2.clone()));
         set("getComments", comments.into_js_value());
+        // getTaskReport() → отчёт о решении текущего задания (JSON) или null
+        let report = Closure::<dyn Fn() -> String>::new(|| SCENE.with(|c| c.borrow().3.clone()));
+        set("getTaskReport", report.into_js_value());
         // getLink() → адрес этой страницы с текущей сценой (#scene=…), чтобы поделиться
         let link = Closure::<dyn Fn() -> String>::new(|| {
             let json = SCENE.with(|c| c.borrow().1.clone());
@@ -382,6 +412,12 @@ mod tests {
         assert!(matches!(parse("demo=move&lang=en"), Some(Link::Lang(true, Some(l))) if matches!(*l, Link::Scene(..))));
         assert!(matches!(parse("lang=ru"), Some(Link::Lang(false, None))));
         assert!(matches!(parse("demo=nope"), Some(Link::Bad(_))));
+        // встроенное задание и вариант
+        let k = crate::tasks::TASKS.iter().position(|t| t.id == "cone-section").unwrap();
+        assert!(matches!(parse("#task=cone-section&v=17"), Some(Link::Task(i, 17)) if i == k));
+        assert!(matches!(parse("task=cone-section"), Some(Link::Task(i, 0)) if i == k));
+        assert!(matches!(parse("task=nope"), Some(Link::Bad(e)) if e.contains("nope")));
+        assert!(matches!(parse("task=cone-section&v=x"), Some(Link::Bad(_))));
         // короткая запись для ИИ-агентов
         assert!(
             matches!(parse("#draw=A(1,2,3);B(40,5,9);AB=seg(A,B)~Отрезок&play"), Some(Link::Scene(s, true, _)) if s.objects.len() == 3)
@@ -447,8 +483,7 @@ mod tests {
                 if !json.contains("\"objects\"") || json.contains('…') {
                     continue;
                 }
-                let mut s: Scene = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
-                s.migrate_plane_names();
+                let s = Scene::from_json(json).unwrap_or_else(|e| panic!("{e}: {json}"));
                 let g = s.evaluate();
                 for o in &s.objects {
                     assert!(!matches!(g.get(&o.id), Some(Geo::Invalid(_)) | None), "{}", o.name);

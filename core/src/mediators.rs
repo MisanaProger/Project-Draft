@@ -125,7 +125,7 @@ impl Build {
 
 /// Число нижними индексами: 12 → «₁₂».
 pub fn sub_num(n: usize) -> String {
-    n.to_string().chars().map(|c| crate::view2d::subscript(c as u8 - b'0')).collect()
+    n.to_string().chars().map(|c| crate::names::subscript(c as u8 - b'0')).collect()
 }
 
 /// Кратко — для описания объекта.
