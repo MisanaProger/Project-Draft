@@ -46,12 +46,25 @@ pub enum Link {
     Scene(Box<Scene>, bool, String),
     /// Текст заданий для окна импорта.
     Tasks(String),
+    /// Встроенное задание (номер в `TASKS`) и вариант: `#task=line-plane&v=5`.
+    Task(usize, u32),
     /// Ошибка разбора.
     Bad(String),
     /// Вид 3D (`axo=iso|dim|persp`) и, возможно, ещё ссылка.
     View(crate::view3d::Axo, Option<Box<Link>>),
     /// Язык интерфейса (`lang=en|ru`; `true` — английский) и, возможно, ещё ссылка.
     Lang(bool, Option<Box<Link>>),
+}
+
+/// Адрес страницы приложения (без `#…`): в браузере — текущий, в настольной версии — сайт.
+pub fn page_url() -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(l) = web_sys::window().map(|w| w.location())
+        && let (Ok(o), Ok(p)) = (l.origin(), l.pathname())
+    {
+        return format!("{o}{p}");
+    }
+    "https://misanaproger.github.io/Project-Draft/".into()
 }
 
 /// Раскодировать %XX (UTF-8).
@@ -134,6 +147,15 @@ pub fn parse(fragment: &str) -> Option<Link> {
             Err(e) => Link::Bad(format!("ссылка #draw: {e}")),
         },
         "tasks" => Link::Tasks(pct_decode(val)),
+        "task" => {
+            let (id, rest) = val.split_once('&').unwrap_or((val, ""));
+            let v = rest.split('&').find_map(|p| p.strip_prefix("v=").or_else(|| p.strip_prefix("variant="))).unwrap_or("0");
+            match (crate::tasks::TASKS.iter().position(|t| t.id == id), v.parse::<u32>()) {
+                (Some(i), Ok(v)) => Link::Task(i, v),
+                (None, _) => Link::Bad(format!("нет задания «{id}»")),
+                (_, Err(_)) => Link::Bad(format!("номер варианта — целое число, а не «{v}»")),
+            }
+        }
         _ => return None,
     })
 }
@@ -181,6 +203,12 @@ impl DgApp {
             Link::Tasks(text) => {
                 self.task_import = Some((text, None));
                 self.tasks_win = true;
+            }
+            Link::Task(i, v) => {
+                self.task_variant = v;
+                self.start_task(TaskSrc::Builtin(i));
+                self.welcome = false;
+                self.form.message = Some((true, format!("Открыто задание «{}»", crate::tasks::TASKS[i].title)));
             }
             Link::Bad(e) => self.form.message = Some((false, e)),
             Link::View(axo, rest) => {
@@ -379,6 +407,12 @@ mod tests {
         assert!(matches!(parse("demo=move&lang=en"), Some(Link::Lang(true, Some(l))) if matches!(*l, Link::Scene(..))));
         assert!(matches!(parse("lang=ru"), Some(Link::Lang(false, None))));
         assert!(matches!(parse("demo=nope"), Some(Link::Bad(_))));
+        // встроенное задание и вариант
+        let k = crate::tasks::TASKS.iter().position(|t| t.id == "cone-section").unwrap();
+        assert!(matches!(parse("#task=cone-section&v=17"), Some(Link::Task(i, 17)) if i == k));
+        assert!(matches!(parse("task=cone-section"), Some(Link::Task(i, 0)) if i == k));
+        assert!(matches!(parse("task=nope"), Some(Link::Bad(e)) if e.contains("nope")));
+        assert!(matches!(parse("task=cone-section&v=x"), Some(Link::Bad(_))));
         // короткая запись для ИИ-агентов
         assert!(
             matches!(parse("#draw=A(1,2,3);B(40,5,9);AB=seg(A,B)~Отрезок&play"), Some(Link::Scene(s, true, _)) if s.objects.len() == 3)

@@ -55,6 +55,10 @@ pub struct Settings {
     pub voice_name: String,
     /// Скорость речи (1 — обычная).
     pub voice_rate: f32,
+    /// Окно «Первые шаги» уже показано (оно открывается при первом запуске).
+    pub welcomed: bool,
+    /// Решённые встроенные задания (их id), для отметок ✔ в окне «Задания».
+    pub solved: Vec<String>,
 }
 
 impl Default for Settings {
@@ -83,6 +87,8 @@ impl Default for Settings {
             voice: false,
             voice_name: String::new(),
             voice_rate: 1.0,
+            welcomed: false,
+            solved: Vec::new(),
         }
     }
 }

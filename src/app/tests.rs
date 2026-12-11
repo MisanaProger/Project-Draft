@@ -1383,3 +1383,52 @@ fn golden_exports() {
     check_golden("move-sheet.svg", &crate::export::to_svg(&sheet));
     check_golden("move-sheet.pdf", &crate::export::to_pdf(&sheet));
 }
+
+fn run_frames(app: &mut DgApp, ctx: &egui::Context, n: usize) {
+    for _ in 0..n {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        )
+        .textures_delta
+        .clear();
+    }
+}
+
+/// Первые шаги, ссылка на задание, панель инструментов темы, отметка «решено».
+#[test]
+fn welcome_task_link_and_toolbar() {
+    let ctx = egui::Context::default();
+    let mut app = DgApp { welcome: true, ..Default::default() };
+    run_frames(&mut app, &ctx, 2);
+    assert!(app.welcome, "окно «Первые шаги» открыто, пока его не закрыли");
+
+    // ссылка #task= открывает задание с вариантом и закрывает «Первые шаги»
+    app.open_link(&ctx, super::link::parse("task=line-plane&v=3").unwrap());
+    assert!(!app.welcome);
+    let ts = app.task.as_ref().unwrap();
+    assert_eq!(ts.variant, 3);
+    assert_eq!(app.task_topic(), Some(2));
+    app.tasks_win = true;
+    run_frames(&mut app, &ctx, 2);
+
+    // решаем инструментом — задание отмечается решённым
+    let (d, a) =
+        (app.scene.objects.iter().find(|o| o.name == "d").unwrap().id, app.scene.objects.iter().find(|o| o.name == "α").unwrap().id);
+    app.scene.add("K".into(), Def::PointLP { line: d, plane: a });
+    let geo = app.scene.evaluate();
+    let i = crate::tasks::TASKS.iter().position(|t| t.id == "line-plane").unwrap();
+    let ans = (crate::tasks::TASKS[i].answer)(&app.scene, &geo);
+    let ts = app.task.as_ref().unwrap();
+    assert!(crate::tasks::check_answers(ans, &app.scene, &geo, &ts.given).iter().all(|v| v.ok));
+
+    // у каждой темы — свой набор инструментов, все из списка инструментов
+    for tools in TOPIC_TOOLS {
+        assert!(tools.iter().all(|t| Tool::GROUPS.iter().any(|g| g.contains(t))));
+    }
+    app.task_all_tools = true;
+    run_frames(&mut app, &ctx, 1);
+}

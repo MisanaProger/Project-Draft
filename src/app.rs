@@ -119,6 +119,12 @@ pub struct DgApp {
     task_import: Option<(String, Option<(bool, String)>)>,
     #[serde(skip)]
     task_author: Option<learning::Author>,
+    /// Окно «Первые шаги».
+    #[serde(skip)]
+    welcome: bool,
+    /// Во время задания — все инструменты на панели (иначе только нужные для его темы).
+    #[serde(skip)]
+    task_all_tools: bool,
     /// Набираемый комментарий к шагу пошагового просмотра.
     #[serde(skip)]
     comment_draft: String,
@@ -199,6 +205,8 @@ impl Default for DgApp {
             custom_tasks: Vec::new(),
             task_import: None,
             task_author: None,
+            welcome: false,
+            task_all_tools: false,
             comment_draft: String::new(),
             spoken: None,
             plane_menu: None,
@@ -292,6 +300,7 @@ impl DgApp {
         crate::i18n::set_english(app.settings.english);
         cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         app.form.name = app.scene.suggest_name(Kind::Point);
+        app.welcome = !app.settings.welcomed;
         app.dirty = true;
         app
     }
@@ -753,6 +762,7 @@ impl DgApp {
         self.json_window(&ctx);
         self.sheet_window(&ctx);
         self.tasks_window(&ctx);
+        self.welcome_window(&ctx);
     }
 }
 

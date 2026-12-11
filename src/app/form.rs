@@ -1093,3 +1093,23 @@ impl Form {
         }
     }
 }
+
+/// Инструменты на панели во время задания — по темам банка задач (`tasks::TOPICS`):
+/// только то, что нужно для заданий темы (остальное — кнопкой «Все инструменты»).
+pub(super) const TOPIC_TOOLS: [&[Tool]; 6] = {
+    use Tool::*;
+    [
+        // точка и прямая
+        &[Point, Segment, Line, EpLine, Plane, PointLP, TrueLen, AuxPlane],
+        // плоскость
+        &[Point, Segment, Line, EpLine, Plane3, Plane, PlaneLines, Through, PointLL, PointLP, LinePP],
+        // взаимное положение
+        &[Point, Segment, Line, EpLine, Plane3, Plane, Through, PointLL, PointLP, LinePP],
+        // метрические задачи
+        &[Point, Segment, Line, EpLine, Plane, PlaneLines, Through, PointLP, TrueLen, AuxPlane, Rotate],
+        // поверхности и многогранники
+        &[Point, Segment, Line, EpLine, Spline, Plane, PointSurf, LineSurf, SurfPlane, PointLP, AuxPlane, Align, TrueLen],
+        // пересечение поверхностей и развёртки
+        &[Point, Segment, EpLine, Spline, Plane, PointSurf, SurfPlane, SurfSurf, TrueLen, Unfold],
+    ]
+};
