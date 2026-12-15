@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Project Draft
+GenericName=Descriptive geometry
+GenericName[ru]=Начертательная геометрия
+Comment=Monge drawing and 3D view of descriptive geometry constructions
+Comment[ru]=Эпюр Монжа и 3D-вид для построений начертательной геометрии
+Exec=project-draft %f
+Icon=project-draft
+Terminal=false
+Categories=Education;Science;Math;Graphics;Engineering;
+MimeType=application/json;
+Keywords=geometry;drawing;epure;Monge;CAD;начертательная;эпюр;чертёж;
+StartupWMClass=dg_visualizer

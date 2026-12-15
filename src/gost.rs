@@ -291,22 +291,29 @@ pub struct CapText {
     pub angle: f32,
 }
 
-/// Линии подписи чертёжным шрифтом на экране (ось y экрана — вниз).
+/// Подпись чертёжным шрифтом на экране (ось y экрана — вниз): буквы залиты
+/// треугольниками, по контуру — тонкая сглаженная линия (края без «лесенки»;
+/// у мелких букв она же не даёт линиям стать тоньше ~1,1 пикселя).
 pub fn text_shapes(t: &CapText, s: &Style) -> Vec<Shape> {
-    let w = (t.h / 10.0 * if s.sheet { 0.9 } else { 1.0 }).max(0.8);
-    let st = Stroke::new(w, s.ink(t.color));
+    let color = s.ink(t.color);
     let (sn, cs) = t.angle.sin_cos();
-    crate::gostfont::strokes(&t.text, t.h)
-        .into_iter()
-        .map(|poly| {
-            let pts: Vec<Pos2> = poly.iter().map(|p| t.pos + Vec2::new(p[0] * cs - p[1] * sn, -(p[0] * sn + p[1] * cs))).collect();
-            if pts.len() == 2 && (pts[0] - pts[1]).length() < 0.3 * w {
-                Shape::circle_filled(pts[0], w * 0.6, st.color)
-            } else {
-                Shape::line(pts, st)
-            }
-        })
-        .collect()
+    let h = t.h;
+    let map = |x: f32, y: f32| t.pos + Vec2::new(x * cs - y * sn, -(x * sn + y * cs));
+    let edge = Stroke::new((1.1 - h / 10.0).clamp(0.35, 1.0), color);
+    let mut mesh = egui::Mesh::default();
+    let mut out = Vec::new();
+    for (at, g) in crate::gostfont::layout(&t.text) {
+        let base = mesh.vertices.len() as u32;
+        for v in &g.verts {
+            mesh.colored_vertex(map((at + v[0]) * h, v[1] * h), color);
+        }
+        mesh.indices.extend(g.tris.iter().map(|i| base + i));
+        for c in &g.contours {
+            out.push(Shape::closed_line(c.iter().map(|p| map((at + p[0]) * h, p[1] * h)).collect(), edge));
+        }
+    }
+    out.insert(0, Shape::mesh(mesh));
+    out
 }
 
 // ---------------------------------------------------------------------------

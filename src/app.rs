@@ -337,12 +337,12 @@ fn install_fonts(ctx: &egui::Context) {
 }
 
 /// Сохранить текстовый файл: в браузере — скачиванием, в настольной версии —
-/// в текущую папку.
+/// через системный диалог «Сохранить».
 fn save_text_file(name: &str, mime: &str, text: &str) -> Result<String, String> {
     save_file(name, mime, text.as_bytes())
 }
 
-/// Сохранить файл: в браузере — загрузкой, на компьютере — в текущую папку.
+/// Сохранить файл: в браузере — загрузкой, на компьютере — в выбранное в диалоге место.
 fn save_file(name: &str, mime: &str, data: &[u8]) -> Result<String, String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -365,9 +365,79 @@ fn save_file(name: &str, mime: &str, data: &[u8]) -> Result<String, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = mime;
-        std::fs::write(name, data).map_err(|e| e.to_string())?;
-        let path = std::fs::canonicalize(name).map(|p| p.display().to_string()).unwrap_or(name.into());
-        Ok(format!("Сохранено в {path}"))
+        let path = native::save_path(name)?;
+        std::fs::write(&path, data).map_err(|e| e.to_string())?;
+        Ok(format!("Сохранено в {}", path.display()))
+    }
+}
+
+/// Системные диалоги настольной версии.
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// Папка, из которой открывали или в которую сохраняли последний раз.
+    static LAST_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    fn remember(p: &Path) {
+        if let Some(d) = p.parent() {
+            *LAST_DIR.lock().unwrap() = Some(d.to_path_buf());
+        }
+    }
+
+    fn dialog() -> rfd::FileDialog {
+        let d = rfd::FileDialog::new();
+        match LAST_DIR.lock().unwrap().clone().or_else(|| std::env::current_dir().ok()) {
+            Some(dir) => d.set_directory(dir),
+            None => d,
+        }
+    }
+
+    /// Описание типа файла для фильтра диалога по расширению.
+    fn filter(ext: &str) -> &'static str {
+        match ext {
+            "json" => "Сцена или задания (JSON)",
+            "png" => "Изображение PNG",
+            "svg" => "Рисунок SVG",
+            "pdf" => "Документ PDF",
+            "dxf" => "Чертёж DXF",
+            _ => "Файл",
+        }
+    }
+
+    /// Куда сохранить файл с предложенным именем `name`. При тестах и без
+    /// графической среды (`PD_NO_DIALOGS`) — в текущую папку.
+    pub fn save_path(name: &str) -> Result<PathBuf, String> {
+        if cfg!(test) || std::env::var_os("PD_NO_DIALOGS").is_some() {
+            let p = PathBuf::from(name);
+            return Ok(std::fs::canonicalize(".").map(|d| d.join(&p)).unwrap_or(p));
+        }
+        let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("");
+        let mut d = dialog().set_title("Сохранить").set_file_name(name);
+        if !ext.is_empty() {
+            d = d.add_filter(filter(ext), &[ext]);
+        }
+        let mut p = d.save_file().ok_or_else(|| "сохранение отменено".to_string())?;
+        if !ext.is_empty() && p.extension().is_none() {
+            p.set_extension(ext);
+        }
+        remember(&p);
+        Ok(p)
+    }
+
+    /// Выбрать и прочитать текстовый файл: (имя, текст). `accept` — как у
+    /// `<input accept>`: расширения через запятую (`.json,application/json`).
+    pub fn open_text(accept: &str) -> Option<Result<(String, String), String>> {
+        let exts: Vec<&str> = accept.split(',').filter_map(|a| a.trim().strip_prefix('.')).collect();
+        let mut d = dialog().set_title("Открыть");
+        if let Some(e) = exts.first() {
+            d = d.add_filter(filter(e), &exts);
+        }
+        let p = d.pick_file()?;
+        remember(&p);
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Some(std::fs::read_to_string(&p).map(|t| (name, t)).map_err(|e| format!("{}: {e}", p.display())))
     }
 }
 
@@ -391,9 +461,9 @@ thread_local! {
     static OPENED: std::cell::RefCell<Option<(String, String, String)>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Можно ли открыть файл диалогом (пока только в браузере).
+/// Можно ли открыть файл диалогом (в браузере и в настольной версии).
 fn can_open_files() -> bool {
-    cfg!(target_arch = "wasm32")
+    true
 }
 
 /// Забрать прочитанный файл, если он есть.
@@ -401,7 +471,7 @@ fn take_opened() -> Option<(String, String, String)> {
     OPENED.with(|o| o.borrow_mut().take())
 }
 
-/// Открыть текстовый файл через диалог браузера; результат — в `take_opened`.
+/// Открыть текстовый файл через диалог браузера или системы; результат — в `take_opened`.
 fn open_text_file(ctx: &egui::Context, kind: &str, accept: &str) {
     #[cfg(target_arch = "wasm32")]
     {
@@ -430,8 +500,16 @@ fn open_text_file(ctx: &egui::Context, kind: &str, accept: &str) {
         input.click();
     }
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (ctx, kind, accept);
+    match native::open_text(accept) {
+        Some(Ok((name, text))) => {
+            OPENED.with(|o| *o.borrow_mut() = Some((kind.to_string(), name, text)));
+            ctx.request_repaint();
+        }
+        Some(Err(e)) => {
+            OPENED.with(|o| *o.borrow_mut() = Some(("error".into(), String::new(), format!("Не удалось открыть файл {e}"))));
+            ctx.request_repaint();
+        }
+        None => {}
     }
 }
 
@@ -475,6 +553,7 @@ impl DgApp {
         if let Some((kind, name, text)) = take_opened() {
             match kind.as_str() {
                 "tasks" => self.task_import = Some((text, None)),
+                "error" => self.form.message = Some((false, text)),
                 _ => match Scene::from_json(&text) {
                     Ok(s) => {
                         self.load_scene(s);

@@ -1,0 +1,102 @@
+name: Desktop builds
+
+# Настольные версии для Windows и Linux.
+# - пуш в main: архивы обновляются в выпуске desktop-latest — на них ведут
+#   постоянные ссылки «Скачать» на сайте (…/releases/download/desktop-latest/…);
+# - тег v* (например, v0.2.0): отдельный выпуск с архивами;
+# - pull request и ручной запуск: архивы — в Artifacts запуска.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: project-draft-windows-x64.zip
+          # сборка на более старой системе — бинарник работает и на свежих дистрибутивах (glibc ≥ 2.35)
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: project-draft-linux-x64.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Test
+        run: cargo test --workspace
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/dg_visualizer.exe pkg/ProjectDraft.exe
+          Copy-Item packaging/README.txt pkg/README.txt
+          Compress-Archive -Path pkg/* -DestinationPath ${{ matrix.archive }}
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          d=project-draft
+          mkdir -p pkg/$d
+          cp target/${{ matrix.target }}/release/dg_visualizer pkg/$d/project-draft
+          strip pkg/$d/project-draft
+          cp packaging/linux/project-draft.desktop packaging/linux/project-draft.png packaging/linux/install.sh pkg/$d/
+          cp packaging/README.txt pkg/$d/README.txt
+          tar -C pkg -czf ${{ matrix.archive }} $d
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.archive }}
+
+  # последняя сборка из main — выпуск desktop-latest (тег переносится на новый коммит,
+  # архивы с теми же именами заменяются)
+  latest:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Move tag desktop-latest
+        run: |
+          git tag -f desktop-latest
+          git push -f origin desktop-latest
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-latest
+          name: Настольная версия (последняя сборка)
+          body: |
+            Последняя сборка из ветки main (${{ github.sha }}).
+            Windows: распакуйте project-draft-windows-x64.zip и запустите ProjectDraft.exe.
+            Linux: распакуйте project-draft-linux-x64.tar.gz, запустите ./project-draft или sh install.sh.
+            Веб-версия: https://misanaproger.github.io/Project-Draft/
+          make_latest: true
+          files: dist/*

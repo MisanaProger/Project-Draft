@@ -91,10 +91,11 @@ pub fn prims(c: &Capture) -> Vec<Prim> {
     out
 }
 
-/// Ломаные подписи в мм (ось y вверх), строка повёрнута на `angle` против часовой стрелки.
+/// Контуры букв подписи в мм (ось y вверх), строка повёрнута на `angle` против
+/// часовой стрелки. Контуры замкнуты; заливка — по правилу ненулевого обхода.
 pub fn text_polys(pos: (f64, f64), h: f64, text: &str, angle: f64) -> Vec<Vec<(f64, f64)>> {
     let (sn, cs) = angle.sin_cos();
-    crate::gostfont::strokes(text, h as f32)
+    crate::gostfont::outlines(text, h as f32)
         .into_iter()
         .map(|s| {
             s.iter()
@@ -105,6 +106,26 @@ pub fn text_polys(pos: (f64, f64), h: f64, text: &str, angle: f64) -> Vec<Vec<(f
                 .collect()
         })
         .collect()
+}
+
+/// Треугольники заливки букв подписи в мм (ось y вверх), как у `text_polys`.
+pub fn text_tris(pos: (f64, f64), h: f64, text: &str, angle: f64) -> Vec<[(f64, f64); 3]> {
+    let (sn, cs) = angle.sin_cos();
+    let at = |x: f32, y: f32| {
+        let (x, y) = (x as f64 * h, y as f64 * h);
+        (pos.0 + x * cs - y * sn, pos.1 + x * sn + y * cs)
+    };
+    let mut out = Vec::new();
+    for (dx, g) in crate::gostfont::layout(text) {
+        for t in g.tris.chunks_exact(3) {
+            let v = |i: u32| {
+                let p = g.verts[i as usize];
+                at(dx + p[0], p[1])
+            };
+            out.push([v(t[0]), v(t[1]), v(t[2])]);
+        }
+    }
+    out
 }
 
 /// Страница: размер (мм) и сдвиг примитивов на неё.
@@ -214,12 +235,21 @@ pub fn to_svg(c: &Capture) -> String {
                 let _ = writeln!(o, r#"<circle cx="{:.3}" cy="{:.3}" r="{r:.2}" {paint}/>"#, x(*q), y(*q));
             }
             Prim::Text { pos, h, text, color, angle } => {
-                let _ =
-                    writeln!(o, r#"<g stroke="{}" stroke-width="{:.3}"><title>{}</title>"#, hex(ink(*color, c.color)), h / 10.0, esc(text));
+                // буквы — залитые контуры шрифта ГОСТ тип Б, одним путём на подпись
+                let mut d = String::new();
                 for poly in text_polys(*pos, *h, text, *angle) {
-                    let _ = writeln!(o, r#"<polyline points="{}"/>"#, pts(&poly));
+                    for (i, q) in poly.iter().enumerate() {
+                        let _ = write!(d, "{}{:.3} {:.3} ", if i == 0 { "M" } else { "L" }, x(*q), y(*q));
+                    }
+                    d.push_str("Z ");
                 }
-                let _ = writeln!(o, "</g>");
+                let _ = writeln!(
+                    o,
+                    r#"<path fill="{}" stroke="none" fill-rule="nonzero" d="{}"><title>{}</title></path>"#,
+                    hex(ink(*color, c.color)),
+                    d.trim_end(),
+                    esc(text)
+                );
             }
         }
     }
@@ -269,9 +299,17 @@ pub fn to_pdf(c: &Capture) -> String {
                 s.push_str(if *fill { "f\n" } else { "S\n" });
             }
             Prim::Text { pos, h, text, color, angle } => {
-                let _ = writeln!(s, "{} RG {:.3} w [] 0 d", rgb(*color), h / 10.0 * k);
-                for v in text_polys(*pos, *h, text, *angle) {
-                    poly(&mut s, &v);
+                // буквы — залитые контуры (правило ненулевого обхода — оператор f)
+                let _ = writeln!(s, "{} rg", rgb(*color));
+                let polys = text_polys(*pos, *h, text, *angle);
+                for v in &polys {
+                    for (i, p) in v.iter().enumerate() {
+                        let _ = writeln!(s, "{:.3} {:.3} {}", x(*p), y(*p), if i == 0 { "m" } else { "l" });
+                    }
+                    s.push_str("h\n");
+                }
+                if !polys.is_empty() {
+                    s.push_str("f\n");
                 }
             }
         }

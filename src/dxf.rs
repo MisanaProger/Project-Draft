@@ -1,7 +1,8 @@
 //! Экспорт эпюра в DXF (AutoCAD R12, ASCII).
 //!
 //! Эпюр берётся таким, как он нарисован: линии, ломаные, окружности (точки) и
-//! подписи. Координаты — в единицах модели (мм) от начала координат O, ось Y
+//! подписи (буквы шрифта ГОСТ тип Б — залитыми треугольниками SOLID).
+//! Координаты — в единицах модели (мм) от начала координат O, ось Y
 //! чертежа направлена вверх. Формат DWG закрыт, поэтому сохраняется DXF — его
 //! открывают AutoCAD, nanoCAD, КОМПАС, LibreCAD и др. и могут сохранить в DWG.
 
@@ -201,16 +202,17 @@ pub fn to_dxf(c: &Capture) -> String {
                 w.num(40, r);
             }
             Prim::Text { pos, h, text, color, angle } => {
-                w.head("TEXT", "TEXT", color);
-                w.num(10, pos.0);
-                w.num(20, pos.1);
-                w.num(40, h);
-                w.pair(1, dxf_text(&text));
-                if angle.abs() > 1e-9 {
-                    w.num(50, angle.to_degrees());
+                // буквы шрифта ГОСТ тип Б — залитыми треугольниками (SOLID): так они
+                // выглядят одинаково в любой CAD-программе, без шрифтов в системе
+                w.pair(999, format!("text: {}", dxf_text(&text)));
+                for t in crate::export::text_tris(pos, h, &text, angle) {
+                    w.head("SOLID", "TEXT", color);
+                    // у SOLID третья и четвёртая вершины идут «крест-накрест»; у треугольника они совпадают
+                    for (k, q) in [t[0], t[1], t[2], t[2]].into_iter().enumerate() {
+                        w.pair(10 + k as i32, format!("{:.3}", q.0));
+                        w.pair(20 + k as i32, format!("{:.3}", q.1));
+                    }
                 }
-                // наклон букв 15° (ГОСТ 2.304)
-                w.num(51, 15.0);
             }
         }
     }
@@ -258,7 +260,9 @@ mod tests {
         assert_eq!(d.matches("\nCIRCLE\n").count(), 1);
         assert_eq!(d.matches("\nPOLYLINE\n").count(), 1);
         assert!(d.contains("11\n10.0000\n21\n10.0000\n"), "конец линии (20 px → 10 мм, ось Y вверх)");
-        assert!(d.contains("A\\U+2032 \\U+03C0\\U+2081"));
+        assert!(d.contains("A\\U+2032 \\U+03C0\\U+2081"), "текст подписи — в комментарии");
+        assert!(d.matches("\nSOLID\n8\nTEXT\n").count() > 20, "буквы — залитыми треугольниками в слое TEXT");
+        assert!(!d.contains("\nTEXT\n8\n"), "без объектов TEXT: шрифт CAD-программы не подменяет ГОСТ тип Б");
         assert!(d.ends_with("0\nEOF\n"));
         assert_eq!(aci(Color32::RED), 10);
         assert_eq!(aci(Color32::from_gray(40)), 7);
