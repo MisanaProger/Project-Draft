@@ -1432,3 +1432,18 @@ fn welcome_task_link_and_toolbar() {
     app.task_all_tools = true;
     run_frames(&mut app, &ctx, 1);
 }
+
+/// Тема из настроек приложения не меняется вслед за темой системы (браузера):
+/// панели, кнопки и чертёж — в одной теме.
+#[test]
+fn theme_follows_settings_not_system() {
+    for (dark, system) in [(true, egui::Theme::Light), (false, egui::Theme::Dark)] {
+        let ctx = egui::Context::default();
+        super::apply_theme(&ctx, dark);
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput { system_theme: Some(system), ..Default::default() }, |_| {}).textures_delta.clear();
+        }
+        assert_eq!(ctx.global_style().visuals.dark_mode, dark, "тёмная тема: {dark}, система: {system:?}");
+        assert_eq!(crate::common::is_dark(), dark);
+    }
+}

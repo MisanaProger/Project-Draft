@@ -122,6 +122,9 @@ pub struct DgApp {
     /// Окно «Первые шаги».
     #[serde(skip)]
     welcome: bool,
+    /// Дерево построений показано (None — по ширине экрана: на телефоне скрыто).
+    #[serde(skip)]
+    tree_open: Option<bool>,
     /// Во время задания — все инструменты на панели (иначе только нужные для его темы).
     #[serde(skip)]
     task_all_tools: bool,
@@ -208,6 +211,7 @@ impl Default for DgApp {
             task_import: None,
             task_author: None,
             welcome: false,
+            tree_open: None,
             task_all_tools: false,
             comment_draft: String::new(),
             spoken: None,
@@ -300,7 +304,7 @@ impl DgApp {
         app.scene.migrate();
         set_dark(app.settings.dark);
         crate::i18n::set_english(app.settings.english);
-        cc.egui_ctx.set_visuals(if app.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+        apply_theme(&cc.egui_ctx, app.settings.dark);
         app.form.name = app.scene.suggest_name(Kind::Point);
         app.welcome = !app.settings.welcomed;
         app.dirty = true;
@@ -334,6 +338,20 @@ fn install_fonts(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+}
+
+/// Узкий экран (телефон, узкое окно): дерево построений по умолчанию скрыто,
+/// меню прокручивается, окна — по ширине экрана.
+pub(crate) fn is_compact(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < 720.0
+}
+
+/// Тема интерфейса — та, что выбрана в приложении («Вид → Тёмная тема»), а не тема
+/// системы или браузера: иначе egui берёт стиль панелей и кнопок по теме системы,
+/// а чертёж и свои элементы — по настройке, и получается смесь светлого с тёмным.
+pub(crate) fn apply_theme(ctx: &egui::Context, dark: bool) {
+    set_dark(dark);
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
 }
 
 /// Сохранить текстовый файл: в браузере — скачиванием, в настольной версии —
@@ -667,9 +685,15 @@ impl DgApp {
 
         let geo = self.scene.evaluate();
 
-        egui::Panel::top("menu")
-            .frame(egui::Frame::new().fill(gray(238)).inner_margin(egui::Margin::symmetric(8, 4)))
-            .show(ui, |ui| self.menu_bar(ui, &geo));
+        // узкий экран (телефон): дерево скрыто, меню прокручивается, подсказки короче
+        let compact = is_compact(&ctx);
+        egui::Panel::top("menu").frame(egui::Frame::new().fill(gray(238)).inner_margin(egui::Margin::symmetric(8, 4))).show(ui, |ui| {
+            if compact {
+                egui::ScrollArea::horizontal().id_salt("menu_scroll").show(ui, |ui| self.menu_bar(ui, &geo));
+            } else {
+                self.menu_bar(ui, &geo);
+            }
+        });
         egui::Panel::top("toolbar")
             .frame(egui::Frame::new().fill(gray(250)).inner_margin(egui::Margin::symmetric(8, 3)))
             .show(ui, |ui| self.toolbar(ui));
@@ -679,9 +703,12 @@ impl DgApp {
                 ui.horizontal(|ui| {
                     icons::small(ui, self.form.tool.icon());
                     ui.label(RichText::new(self.form.tool.title()).strong());
-                    ui.label(
-                        RichText::new(self.status_hint()).color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))),
-                    );
+                    if !compact {
+                        ui.label(
+                            RichText::new(self.status_hint())
+                                .color(themed(Color32::from_rgb(40, 90, 160), Color32::from_rgb(130, 180, 240))),
+                        );
+                    }
                     if let Some((good, msg)) = &self.form.message
                         && (self.form.tool.dialogless() || self.form.tool == Tool::Select)
                     {
@@ -696,9 +723,18 @@ impl DgApp {
                 .frame(egui::Frame::new().fill(gray(246)).inner_margin(egui::Margin::symmetric(8, 4)))
                 .show(ui, |ui| self.play_panel(ui));
         }
-        egui::Panel::left("tree").resizable(true).default_size(250.0).min_size(170.0).max_size(600.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.feature_tree(ui, &geo));
-        });
+        let mut tree_open = self.tree_open.unwrap_or(!compact);
+        let tree_max = if compact { (ctx.content_rect().width() * 0.8).max(170.0) } else { 600.0 };
+        egui::Panel::left("tree").resizable(true).default_size(250.0).min_size(170.0).max_size(tree_max).show_collapsible(
+            ui,
+            &mut tree_open,
+            |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.feature_tree(ui, &geo));
+            },
+        );
+        if tree_open != self.tree_open.unwrap_or(!compact) {
+            self.tree_open = Some(tree_open);
+        }
 
         let geo = self.scene.evaluate();
         let bx = work_box(&geo);
