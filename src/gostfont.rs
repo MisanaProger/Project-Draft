@@ -259,8 +259,85 @@ fn parse(s: &str) -> Glyph {
             strokes.push(cur.into_iter().map(|[x, y]| [x / 10.0, y / 10.0]).collect());
         }
     }
+    // левый край знака — в начале его места (буквы с выносом влево, как «Д»,
+    // иначе налезали бы на предыдущую)
+    let minx = strokes.iter().flatten().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+    let minx = if minx.is_finite() { minx } else { 0.0 };
+    for p in strokes.iter_mut().flatten() {
+        p[0] -= minx;
+    }
     let maxx = strokes.iter().flatten().map(|p| p[0]).fold(0.0f32, f32::max);
-    Glyph { strokes, adv: maxx + 0.2 }
+    Glyph { strokes, adv: maxx + GAP }
+}
+
+/// Интервал между буквами (ГОСТ 2.304: 0,2·h).
+const GAP: f32 = 0.2;
+
+/// Число полос по высоте для профилей знаков (от −0,4·h до 1,2·h).
+const BANDS: usize = 32;
+
+fn band(y: f32) -> usize {
+    (((y + 0.4) / 1.6 * BANDS as f32).floor().max(0.0) as usize).min(BANDS - 1)
+}
+
+/// Профиль знака: самая левая и самая правая точка в каждой полосе по высоте.
+fn profile(g: &Glyph) -> [(f32, f32); BANDS] {
+    let mut pr = [(f32::INFINITY, f32::NEG_INFINITY); BANDS];
+    let mut put = |x: f32, y: f32| {
+        let b = &mut pr[band(y)];
+        *b = (b.0.min(x), b.1.max(x));
+    };
+    for s in &g.strokes {
+        for w in s.windows(2) {
+            let n = ((w[1][1] - w[0][1]).abs() / (1.6 / BANDS as f32) * 2.0).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let t = k as f32 / n as f32;
+                put(w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t);
+            }
+        }
+        if let [p] = s.as_slice() {
+            put(p[0], p[1]);
+        }
+    }
+    pr
+}
+
+/// Штрихи прижимаются к предыдущей букве (у «A′» штрих стоит
+/// над правым скатом, а не через интервал от нижнего края).
+fn hugs(c: char) -> bool {
+    matches!(c, '′' | '″' | '‴' | '\'' | '"')
+}
+
+/// Положения букв строки (в единицах h) и её полная ширина с последним интервалом.
+fn layout(text: &str) -> (Vec<(f32, Glyph)>, f32) {
+    let mut out: Vec<(f32, Glyph)> = Vec::new();
+    let mut x = 0.0f32;
+    for c in text.chars() {
+        let g = glyph(c);
+        let mut at = x;
+        if hugs(c)
+            && let Some((px, pg)) = out.last()
+            && !pg.strokes.is_empty()
+        {
+            // сдвиг влево, пока зазор до предыдущей буквы на общей высоте не станет 0,3·h (на экране буквы мелкие, а линии толще h/10)
+            let (a, b) = (profile(pg), profile(&g));
+            let gap = a
+                .iter()
+                .zip(&b)
+                .filter(|(l, r)| l.1.is_finite() && r.0.is_finite())
+                .map(|(l, r)| x + r.0 - (px + l.1))
+                .fold(f32::INFINITY, f32::min);
+            if gap.is_finite() {
+                at = (x - (gap - 0.3).max(0.0)).max(*px);
+            } else {
+                // над буквой ничего нет: сразу за её верхним краем
+                at = x - GAP * 0.6;
+            }
+        }
+        x = at + g.adv;
+        out.push((at, g));
+    }
+    (out, x)
 }
 
 /// Буква: пробел, известная буква, индекс или «квадрат» для неизвестных знаков.
@@ -279,7 +356,7 @@ fn glyph(c: char) -> Glyph {
         let base = glyph(b);
         Glyph {
             strokes: base.strokes.iter().map(|s| s.iter().map(|p| [p[0] * k, p[1] * k + dy]).collect()).collect(),
-            adv: (base.adv - 0.2) * k + 0.15,
+            adv: (base.adv - GAP) * k + 0.15,
         }
     } else {
         Glyph { strokes: vec![vec![[0.0, 0.0], [0.5, 0.0], [0.5, 0.8], [0.0, 0.8], [0.0, 0.0]]], adv: 0.7 }
@@ -296,21 +373,18 @@ pub fn covers(text: &str) -> bool {
 
 /// Ширина строки высотой `h` (без последнего интервала).
 pub fn width(text: &str, h: f32) -> f32 {
-    let w: f32 = text.chars().map(|c| glyph(c).adv).sum();
-    ((w - 0.2).max(0.0)) * h
+    let (_, w) = layout(text);
+    ((w - GAP).max(0.0)) * h
 }
 
 /// Ломаные строки высотой `h` с наклоном 75°: начало — левый конец базовой
 /// линии, ось y вверх.
 pub fn strokes(text: &str, h: f32) -> Vec<Vec<[f32; 2]>> {
     let mut out = Vec::new();
-    let mut x = 0.0f32;
-    for c in text.chars() {
-        let g = glyph(c);
+    for (x, g) in layout(text).0 {
         for s in &g.strokes {
             out.push(s.iter().map(|p| [(x + p[0] + p[1] * SLANT) * h, p[1] * h]).collect());
         }
-        x += g.adv;
     }
     out
 }
@@ -342,5 +416,20 @@ mod tests {
         assert!((top[0] - 10.0 * SLANT).abs() < 1e-3);
         // индекс меньше буквы
         assert!(width("₁", 10.0) < width("1", 10.0));
+    }
+
+    #[test]
+    fn spacing() {
+        let minx = |t: &str| strokes(t, 10.0).iter().flatten().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        // вынос «Д» влево не залезает за начало строки (кроме наклона ножек)
+        assert!(minx("Д") >= -10.0 * 0.2 * SLANT);
+        assert!((width("НД", 10.0) - (width("Н", 10.0) + 2.0 + width("Д", 10.0))).abs() < 1e-3);
+        // штрих прижат к букве: «A′» уже, чем «A» + интервал + «′»
+        assert!(width("A′", 10.0) < width("A", 10.0) + 2.0 + width("′", 10.0) - 1.0);
+        // но не налезает на неё и не уходит левее её начала
+        assert!(width("A′", 10.0) > width("A", 10.0) - 3.0);
+        assert!(width("Н′", 10.0) >= width("Н", 10.0));
+        // штрих в начале строки — как обычный знак
+        assert!((width("′", 10.0) - width("′A", 10.0) + width("A", 10.0) + 2.0).abs() < 1e-3);
     }
 }

@@ -293,7 +293,9 @@ pub struct CapText {
 
 /// Линии подписи чертёжным шрифтом на экране (ось y экрана — вниз).
 pub fn text_shapes(t: &CapText, s: &Style) -> Vec<Shape> {
-    let w = (t.h / 10.0 * if s.sheet { 0.9 } else { 1.0 }).max(0.8);
+    // толщина линий шрифта — h/10 (ГОСТ 2.304, тип Б), но на экране не тоньше
+    // 1,1 пикселя: более тонкие линии сглаживание делает бледными и рваными
+    let w = (t.h / 10.0).max(1.1);
     let st = Stroke::new(w, s.ink(t.color));
     let (sn, cs) = t.angle.sin_cos();
     crate::gostfont::strokes(&t.text, t.h)
