@@ -108,6 +108,26 @@ pub fn text_polys(pos: (f64, f64), h: f64, text: &str, angle: f64) -> Vec<Vec<(f
         .collect()
 }
 
+/// Треугольники заливки букв подписи в мм (ось y вверх), как у `text_polys`.
+pub fn text_tris(pos: (f64, f64), h: f64, text: &str, angle: f64) -> Vec<[(f64, f64); 3]> {
+    let (sn, cs) = angle.sin_cos();
+    let at = |x: f32, y: f32| {
+        let (x, y) = (x as f64 * h, y as f64 * h);
+        (pos.0 + x * cs - y * sn, pos.1 + x * sn + y * cs)
+    };
+    let mut out = Vec::new();
+    for (dx, g) in crate::gostfont::layout(text) {
+        for t in g.tris.chunks_exact(3) {
+            let v = |i: u32| {
+                let p = g.verts[i as usize];
+                at(dx + p[0], p[1])
+            };
+            out.push([v(t[0]), v(t[1]), v(t[2])]);
+        }
+    }
+    out
+}
+
 /// Страница: размер (мм) и сдвиг примитивов на неё.
 struct Page {
     w: f64,
