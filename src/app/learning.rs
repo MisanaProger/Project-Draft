@@ -541,11 +541,16 @@ impl DgApp {
         }
         let mut open = true;
         let mut action = None;
+        // на узком экране — по его ширине, с прокруткой
+        let width = 470.0f32.min(ctx.content_rect().width() - 24.0);
         egui::Window::new("Первые шаги")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(470.0)
+            .default_width(width)
+            .max_width(width)
+            .max_height(ctx.content_rect().height() - 40.0)
+            .vscroll(true)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.label(

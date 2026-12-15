@@ -125,6 +125,7 @@ fn en(s: &str) -> Option<&'static str> {
         "Задания…" => "Tasks…",
         "Справка" => "Help",
         "О программе и скачивание…" => "About and downloads…",
+        "Дерево построений: показать или скрыть" => "Feature tree: show or hide",
         "Эпюр: колесо — масштаб, перетаскивание фона — сдвиг, двойной щелчок — вписать." => {
             "Epure: wheel — zoom, drag the background — pan, double-click — fit."
         }

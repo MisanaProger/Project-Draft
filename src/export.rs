@@ -117,13 +117,11 @@ pub fn text_tris(pos: (f64, f64), h: f64, text: &str, angle: f64) -> Vec<[(f64, 
     };
     let mut out = Vec::new();
     for (dx, g) in crate::gostfont::layout(text) {
-        for t in g.tris.chunks_exact(3) {
-            let v = |i: u32| {
-                let p = g.verts[i as usize];
-                at(dx + p[0], p[1])
-            };
-            out.push([v(t[0]), v(t[1]), v(t[2])]);
-        }
+        let v = |i: u32| {
+            let p = g.verts[i as usize];
+            at(dx + p[0], p[1])
+        };
+        out.extend(g.tris.as_chunks::<3>().0.iter().map(|&[a, b, c]| [v(a), v(b), v(c)]));
     }
     out
 }

@@ -10,7 +10,7 @@
 
 Оба вида синхронны: изменение в одном сразу видно в другом.
 
-<p align="center"><img src="docs/screenshots/overview.png" width="900" alt="Эпюр и 3D-вид: пересечение прямой с плоскостью"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png"><img src="docs/screenshots/overview.png" width="900" alt="Эпюр и 3D-вид: пересечение прямой с плоскостью"></picture></p>
 
 ## Возможности
 

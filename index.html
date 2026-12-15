@@ -51,7 +51,7 @@
     <link data-trunk rel="copy-file" href="skills/project-draft/SKILL.md" />
     <link rel="apple-touch-icon" href="logo-192.png" />
     <link data-trunk rel="copy-file" href="docs/screenshots/overview.png" />
-    <link data-trunk rel="copy-file" href="docs/screenshots/sheet.png" />
+    <link data-trunk rel="copy-file" href="docs/screenshots/overview-dark.png" />
 
     <style>
         html, body { overflow: hidden; margin: 0 !important; padding: 0 !important; height: 100%; width: 100%; }
@@ -67,76 +67,121 @@
 
         /* Стартовая страница: описание, скачивание, вход в веб-версию. Поверх приложения,
            которое тем временем загружается; ссылки с #… открывают приложение сразу. */
-        #landing { position: fixed; inset: 0; z-index: 10; overflow-y: auto; background: #f6f6f2; color: #1d1f22;
-            font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Ubuntu, Roboto, sans-serif; }
-        #landing[hidden] { display: none; }
-        #landing .wrap { max-width: 1040px; margin: 0 auto; padding: 40px 24px 56px; }
-        #landing header { display: flex; align-items: center; gap: 20px; }
-        #landing header img { width: 72px; height: 72px; border-radius: 16px; }
-        #landing h1 { font-size: 34px; line-height: 1.15; margin: 0; letter-spacing: -0.01em; }
-        #landing .lead { font-size: 19px; color: #444a52; margin: 18px 0 26px; max-width: 760px; }
-        #landing .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-        #landing .btn { display: inline-flex; align-items: center; gap: 10px; padding: 12px 20px; border-radius: 10px;
-            border: 1px solid #c9ccd1; background: #fff; color: #1d1f22; font: inherit; font-weight: 600;
-            text-decoration: none; cursor: pointer; }
-        #landing .btn small { font-weight: 400; color: #6a7078; }
-        #landing .btn:hover { border-color: #8d939b; }
-        #landing .btn.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
-        #landing .btn.primary:hover { background: #1a5fcc; }
-        #landing .btn.os { border-color: #1f6feb; }
-        #landing .hint { font-size: 14px; color: #6a7078; margin: 12px 0 0; }
-        #landing .shot { width: 100%; margin: 32px 0 8px; border-radius: 12px; border: 1px solid #dcdfe3;
-            box-shadow: 0 6px 24px rgba(0,0,0,.08); background: #fff; }
-        #landing h2 { font-size: 22px; margin: 36px 0 12px; }
-        #landing .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px 28px; }
-        #landing .grid div { padding: 14px 16px; border-radius: 10px; background: #fff; border: 1px solid #e3e5e8; }
-        #landing .grid b { display: block; margin-bottom: 2px; }
-        #landing .dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
-        #landing .dl .card { padding: 18px; border-radius: 12px; background: #fff; border: 1px solid #e3e5e8; }
-        #landing .dl .card h3 { margin: 0 0 6px; font-size: 18px; }
-        #landing .dl .card p { margin: 0 0 12px; font-size: 14px; color: #555b63; }
-        #landing code { font-size: 13px; background: #eceef0; padding: 1px 5px; border-radius: 4px; }
-        #landing footer { margin-top: 40px; font-size: 14px; color: #6a7078; }
-        #landing a { color: #1f6feb; }
-        #landing label { font-size: 14px; color: #555b63; user-select: none; }
+        #landing {
+            --bg: #f6f6f2; --fg: #1d1f22; --muted: #5d636b; --card: #ffffff; --line: #e2e4e7;
+            --btn: #ffffff; --btn-line: #c9ccd1; --btn-hover: #8d939b; --accent: #1f6feb; --accent-hover: #1a5fcc;
+            --on-accent: #ffffff; --on-accent-muted: #d6e4ff; --code: #eceef0; --shadow: 0 8px 28px rgba(20, 30, 50, .10);
+            --hero: linear-gradient(180deg, #ffffff 0%, #f6f6f2 100%);
+            position: fixed; inset: 0; z-index: 10; overflow-y: auto; -webkit-overflow-scrolling: touch;
+            background: var(--bg); color: var(--fg);
+            font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Ubuntu, Roboto, sans-serif; }
         @media (prefers-color-scheme: dark) {
-            #landing { background: #1e2024; color: #e6e7e9; }
-            #landing .lead { color: #b8bcc2; }
-            #landing .btn, #landing .grid div, #landing .dl .card { background: #2a2d32; border-color: #3c4048; color: #e6e7e9; }
-            #landing .btn small, #landing .hint, #landing footer, #landing label, #landing .dl .card p { color: #9aa0a8; }
-            #landing .btn.primary { background: #2f7bf0; border-color: #2f7bf0; color: #fff; }
-            #landing code { background: #33363c; }
-            #landing a { color: #6aa6ff; }
-            #landing .shot { border-color: #3c4048; }
+            #landing {
+                --bg: #15171a; --fg: #e8eaed; --muted: #a2a8b0; --card: #1e2125; --line: #2e3238;
+                --btn: #24282d; --btn-line: #3a3f47; --btn-hover: #5b616b; --accent: #3b82f6; --accent-hover: #4b8df8;
+                --on-accent: #ffffff; --on-accent-muted: #dbe7ff; --code: #2a2e34; --shadow: 0 8px 28px rgba(0, 0, 0, .45);
+                --hero: linear-gradient(180deg, #1b1e22 0%, #15171a 100%); }
         }
-        @media (max-width: 600px) { #landing h1 { font-size: 26px; } #landing .lead { font-size: 17px; } }
+        #landing[hidden] { display: none; }
+        #landing .hero { background: var(--hero); border-bottom: 1px solid var(--line); }
+        #landing .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+        #landing .hero .wrap { padding-top: 40px; padding-bottom: 36px; }
+        #landing header { display: flex; align-items: center; gap: 18px; }
+        #landing header img { width: 64px; height: 64px; border-radius: 14px; flex: none; }
+        #landing h1 { font-size: 34px; line-height: 1.15; margin: 0; letter-spacing: -0.01em; }
+        #landing .tag { color: var(--muted); margin-top: 2px; }
+        #landing .lead { font-size: 18px; color: var(--muted); margin: 20px 0 26px; max-width: 760px; }
+        #landing .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
+        #landing .btn { display: inline-flex; flex-direction: column; justify-content: center; padding: 10px 20px;
+            min-height: 52px; box-sizing: border-box; border-radius: 10px; border: 1px solid var(--btn-line);
+            background: var(--btn); color: var(--fg); font: inherit; font-weight: 600; line-height: 1.25;
+            text-decoration: none; cursor: pointer; text-align: left; }
+        #landing .btn small { font-weight: 400; font-size: 13px; color: var(--muted); }
+        #landing .btn:hover { border-color: var(--btn-hover); }
+        #landing .btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+        #landing .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); padding: 10px 26px; }
+        #landing .btn.primary small { color: var(--on-accent-muted); }
+        #landing .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+        #landing .opt { font-size: 14px; color: var(--muted); margin: 14px 0 0; }
+        #landing .opt label { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;
+            -webkit-tap-highlight-color: transparent; }
+        #landing .opt label:hover { color: var(--fg); }
+        #landing .opt input { appearance: none; -webkit-appearance: none; flex: none; position: relative; margin: 0;
+            width: 38px; height: 22px; border-radius: 11px; cursor: pointer;
+            background: var(--btn-line); transition: background .2s ease, box-shadow .2s ease; }
+        #landing .opt input::before { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+            border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35);
+            transition: transform .2s cubic-bezier(.3,1.4,.6,1); }
+        #landing .opt label:hover input:not(:checked) { background: var(--btn-hover); }
+        #landing .opt input:checked { background: var(--accent); }
+        #landing .opt input:checked::before { transform: translateX(16px); }
+        #landing .opt input:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent); }
+        #landing .opt input:checked + span { color: var(--fg); }
+        @media (prefers-reduced-motion: reduce) { #landing .opt input, #landing .opt input::before { transition: none; } }
+        #landing .shot { display: block; width: 100%; height: auto; margin: 32px 0 0; border-radius: 12px;
+            border: 1px solid var(--line); box-shadow: var(--shadow); }
+        #landing main { padding-bottom: 48px; }
+        #landing h2 { font-size: 22px; margin: 40px 0 14px; }
+        #landing .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+        #landing .grid div, #landing .card { padding: 16px 18px; border-radius: 12px; background: var(--card);
+            border: 1px solid var(--line); color: var(--muted); }
+        #landing .grid b { display: block; margin-bottom: 4px; color: var(--fg); }
+        #landing .dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }
+        #landing .card h3 { margin: 0 0 6px; font-size: 18px; color: var(--fg); }
+        #landing .card p { margin: 0 0 14px; font-size: 15px; }
+        #landing .card .btn { min-height: 44px; }
+        #landing .card.mine { border-color: var(--accent); }
+        #landing .note { font-size: 14px; color: var(--muted); margin: 14px 0 0; }
+        #landing code { font-size: 13px; background: var(--code); padding: 1px 5px; border-radius: 4px; color: var(--fg); }
+        #landing footer { border-top: 1px solid var(--line); padding: 20px 0 32px; font-size: 14px; color: var(--muted); }
+        #landing a { color: var(--accent); }
+        #landing .mobile-only { display: none; }
+        @media (max-width: 640px) {
+            #landing .wrap { padding: 0 16px; }
+            #landing .hero .wrap { padding-top: 24px; padding-bottom: 24px; }
+            #landing header img { width: 52px; height: 52px; border-radius: 12px; }
+            #landing h1 { font-size: 26px; }
+            #landing .lead { font-size: 16px; margin: 16px 0 20px; }
+            #landing .actions { flex-direction: column; }
+            #landing .actions .btn { width: 100%; text-align: center; align-items: center; }
+            #landing .actions .desktop-dl { display: none; }
+            #landing .mobile-only { display: block; }
+            #landing .shot { margin-top: 22px; border-radius: 8px; }
+            #landing h2 { font-size: 20px; margin-top: 32px; }
+            #landing .card .btn { width: 100%; align-items: center; }
+        }
     </style>
 </head>
 <body>
     <canvas id="the_canvas_id"></canvas>
     <section id="landing" hidden aria-label="Project Draft — описание и скачивание">
-        <div class="wrap">
-            <header>
-                <img src="logo-192.png" alt="" />
-                <div>
-                    <h1>Project Draft</h1>
-                    <div style="color:#6a7078">Начертательная геометрия: эпюр Монжа и 3D</div>
+        <div class="hero">
+            <div class="wrap">
+                <header>
+                    <img src="logo-192.png" alt="" />
+                    <div>
+                        <h1>Project Draft</h1>
+                        <div class="tag">Начертательная геометрия: эпюр Монжа и 3D</div>
+                    </div>
+                </header>
+                <p class="lead">Построения на комплексном чертеже и в 3D одновременно: точки, прямые, плоскости,
+                    поверхности, их пересечения и развёртки, способы преобразования чертежа. Решённые примеры по шагам,
+                    задания с автопроверкой, лист по ЕСКД, экспорт в PDF, SVG и DXF. Бесплатно и без регистрации.</p>
+                <div class="actions">
+                    <button class="btn primary" id="open_app" type="button">Открыть веб-версию<small>в браузере, без установки</small></button>
+                    <a class="btn desktop-dl" id="dl_windows" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-windows-x64.zip">Скачать для Windows<small>.zip, без установки</small></a>
+                    <a class="btn desktop-dl" id="dl_linux" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-linux-x64.tar.gz">Скачать для Linux<small>.tar.gz, X11 и Wayland</small></a>
                 </div>
-            </header>
-            <p class="lead">Построения начертательной геометрии на комплексном чертеже и в 3D одновременно:
-                точки, прямые, плоскости, поверхности, их пересечения и развёртки, способы преобразования чертежа.
-                Решённые учебные примеры по шагам, задания с автопроверкой, лист с рамкой и основной надписью
-                по ЕСКД, экспорт в PDF, SVG и DXF. Бесплатно и без регистрации.</p>
-            <div class="actions">
-                <button class="btn primary" id="open_app" type="button">Открыть веб-версию <small style="color:#dce8ff">в браузере, без установки</small></button>
-                <a class="btn" id="dl_windows" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-windows-x64.zip">Скачать для Windows <small>.zip</small></a>
-                <a class="btn" id="dl_linux" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-linux-x64.tar.gz">Скачать для Linux <small>.tar.gz</small></a>
+                <p class="opt"><label><input type="checkbox" role="switch" id="skip_landing" /><span>Сразу открывать веб-версию</span></label></p>
+                <p class="note mobile-only">На телефоне удобнее в горизонтальном положении; полностью — на компьютере
+                    или планшете. Настольные версии для Windows и Linux — <a href="#download" id="to_download">ниже</a>.</p>
+                <picture>
+                    <source srcset="overview-dark.png" media="(prefers-color-scheme: dark)" />
+                    <img class="shot" src="overview.png" width="1275" height="720" alt="Эпюр и 3D-вид: пересечение прямой с плоскостью" />
+                </picture>
             </div>
-            <p class="hint"><label><input type="checkbox" id="skip_landing" /> Сразу открывать веб-версию</label>
-                · эта страница снова — «Справка → О программе и скачивание»</p>
-
-            <img class="shot" src="overview.png" alt="Эпюр и 3D-вид: пересечение прямой с плоскостью" loading="lazy" />
-
+        </div>
+        <main class="wrap">
             <h2>Что умеет</h2>
             <div class="grid">
                 <div><b>Эпюр и 3D вместе</b>Проекции на π₁, π₂, π₃ и наглядное изображение синхронны: сдвиньте точку — пересчитается всё построение.</div>
@@ -147,30 +192,32 @@
                 <div><b>Оформление по ГОСТ</b>Лист А4–А2 с рамкой и основной надписью, линии по ГОСТ 2.303, шрифт ГОСТ 2.304 тип Б; экспорт в PDF, SVG, DXF и PNG.</div>
             </div>
 
-            <h2 id="download">Скачать настольную версию</h2>
+            <h2 id="download">Настольная версия</h2>
             <div class="dl">
                 <div class="card" id="card_windows">
-                    <h3>Windows 10 и 11 (64 бит)</h3>
-                    <p>Один файл <code>ProjectDraft.exe</code> в архиве, установка не нужна. Если SmartScreen предупредит
-                        о неизвестном издателе — «Подробнее» → «Выполнить в любом случае».</p>
-                    <a class="btn" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-windows-x64.zip">Скачать .zip</a>
+                    <h3>Windows 10 и 11</h3>
+                    <p>64 бит. Один файл <code>ProjectDraft.exe</code> в архиве, установка не нужна. Если SmartScreen
+                        предупредит о неизвестном издателе — «Подробнее» → «Выполнить в любом случае».</p>
+                    <a class="btn" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-windows-x64.zip">Скачать для Windows<small id="size_windows">.zip</small></a>
                 </div>
                 <div class="card" id="card_linux">
-                    <h3>Linux (x86-64)</h3>
-                    <p>Ubuntu 22.04 и новее, Debian 12, Fedora, Arch и др.; X11 и Wayland. Распакуйте и запустите
-                        <code>./project-draft</code> или установите в меню приложений: <code>sh install.sh</code>.</p>
-                    <a class="btn" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-linux-x64.tar.gz">Скачать .tar.gz</a>
+                    <h3>Linux</h3>
+                    <p>x86-64: Ubuntu 22.04 и новее, Debian 12, Fedora, Arch и др.; X11 и Wayland. Запуск —
+                        <code>./project-draft</code>, установка в меню приложений — <code>sh install.sh</code>.</p>
+                    <a class="btn" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-linux-x64.tar.gz">Скачать для Linux<small id="size_linux">.tar.gz</small></a>
                 </div>
             </div>
-            <p class="hint">Настольная версия работает без интернета; «Открыть» и «Сохранить» — через диалоги системы.
+            <p class="note">Работает без интернета; «Открыть» и «Сохранить» — через диалоги системы.
                 <span id="build_info"></span> Все сборки — на странице <a href="https://github.com/MisanaProger/Project-Draft/releases">выпусков</a>.</p>
-
-            <footer>
+        </main>
+        <footer>
+            <div class="wrap">
                 Исходный код — <a href="https://github.com/MisanaProger/Project-Draft">GitHub</a> (MIT).
                 Шрифт OpenGost Type B — SIL OFL 1.1.
                 Для ИИ-агентов: <a href="llms.txt">llms.txt</a>, <a href="SKILL.md">SKILL.md</a>.
-            </footer>
-        </div>
+                Эта страница снова — «Справка → О программе и скачивание».
+            </div>
+        </footer>
     </section>
     <script>
         // Стартовая страница. Не показывается, если адрес открывает сцену (#…), если в адресе
@@ -199,11 +246,15 @@
                 if (c) c.focus();
             }
             document.getElementById("open_app").addEventListener("click", openApp);
-            window.addEventListener("hashchange", function () { if (location.hash.length > 1) openApp(); });
-            // кнопка своей системы — выделена
+            window.addEventListener("hashchange", function () { if (location.hash.length > 1 && location.hash !== "#download") openApp(); });
+            // карточка своей системы — выделена
             var ua = navigator.userAgent;
             var os = /Windows/i.test(ua) ? "windows" : (/Linux/i.test(ua) && !/Android/i.test(ua)) ? "linux" : null;
-            if (os) document.getElementById("dl_" + os).classList.add("os");
+            if (os) document.getElementById("card_" + os).classList.add("mine");
+            document.getElementById("to_download").addEventListener("click", function (e) {
+                e.preventDefault();
+                document.getElementById("download").scrollIntoView({ behavior: "smooth" });
+            });
             // дата и размер последней сборки (если GitHub доступен)
             fetch("https://api.github.com/repos/MisanaProger/Project-Draft/releases/tags/desktop-latest")
                 .then(function (r) { return r.ok ? r.json() : null; })
@@ -212,11 +263,11 @@
                     var d = new Date(rel.published_at || rel.created_at);
                     var mb = function (n) { return (n / 1048576).toFixed(1).replace(".", ",") + " МБ"; };
                     rel.assets.forEach(function (a) {
-                        var id = /windows/.test(a.name) ? "dl_windows" : /linux/.test(a.name) ? "dl_linux" : null;
-                        if (id) document.getElementById(id).querySelector("small").textContent = mb(a.size);
+                        var os = /windows/.test(a.name) ? "windows" : /linux/.test(a.name) ? "linux" : null;
+                        if (os) document.getElementById("size_" + os).textContent = (os === "windows" ? ".zip, " : ".tar.gz, ") + mb(a.size);
                     });
                     document.getElementById("build_info").textContent =
-                        "Последняя сборка — " + d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }) + ".";
+                        "Последняя сборка — " + d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }).replace(/\s*г\.?$/, "") + " г.";
                 })
                 .catch(function () {});
         })();

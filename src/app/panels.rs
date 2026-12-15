@@ -25,9 +25,21 @@ impl DgApp {
                 let img = egui::ColorImage::from_rgba_unmultiplied([n, n], LOGO_RGBA);
                 ui.ctx().load_texture("logo", img, egui::TextureOptions::LINEAR)
             });
+            let compact = super::is_compact(ui.ctx());
+            // дерево построений: показать / скрыть (на телефоне по умолчанию скрыто)
+            let tree_open = self.tree_open.unwrap_or(!compact);
+            if ui
+                .add(egui::Button::new(RichText::new("☰").size(16.0)).frame(false))
+                .on_hover_text(crate::i18n::tr("Дерево построений: показать или скрыть"))
+                .clicked()
+            {
+                self.tree_open = Some(!tree_open);
+            }
             ui.add(egui::Image::new((logo.id(), egui::vec2(20.0, 20.0))))
                 .on_hover_text(crate::i18n::tr("Project Draft — начертательная геометрия"));
-            ui.label(RichText::new("Project Draft").strong());
+            if !compact {
+                ui.label(RichText::new("Project Draft").strong());
+            }
             ui.separator();
             ui.menu_button(crate::i18n::tr("Файл"), |ui| {
                 if ui.button(crate::i18n::tr("Пример: пересечение прямой с плоскостью")).clicked() {
@@ -170,8 +182,7 @@ impl DgApp {
             ui.menu_button(crate::i18n::tr("Вид"), |ui| {
                 let s = &mut self.settings;
                 if ui.checkbox(&mut s.dark, "Тёмная тема").changed() {
-                    set_dark(s.dark);
-                    ui.ctx().set_visuals(if s.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+                    apply_theme(ui.ctx(), s.dark);
                 }
                 if ui.button(crate::i18n::tr("Язык: English")).on_hover_text(crate::i18n::tr("Interface language / язык интерфейса (перевод частичный)")).clicked() {
                     s.english = !s.english;
