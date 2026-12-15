@@ -103,8 +103,21 @@
         #landing .btn.primary small { color: var(--on-accent-muted); }
         #landing .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
         #landing .opt { font-size: 14px; color: var(--muted); margin: 14px 0 0; }
-        #landing .opt label { cursor: pointer; user-select: none; }
-        #landing .opt input { vertical-align: -2px; margin-right: 6px; }
+        #landing .opt label { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;
+            -webkit-tap-highlight-color: transparent; }
+        #landing .opt label:hover { color: var(--fg); }
+        #landing .opt input { appearance: none; -webkit-appearance: none; flex: none; position: relative; margin: 0;
+            width: 38px; height: 22px; border-radius: 11px; cursor: pointer;
+            background: var(--btn-line); transition: background .2s ease, box-shadow .2s ease; }
+        #landing .opt input::before { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+            border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35);
+            transition: transform .2s cubic-bezier(.3,1.4,.6,1); }
+        #landing .opt label:hover input:not(:checked) { background: var(--btn-hover); }
+        #landing .opt input:checked { background: var(--accent); }
+        #landing .opt input:checked::before { transform: translateX(16px); }
+        #landing .opt input:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent); }
+        #landing .opt input:checked + span { color: var(--fg); }
+        @media (prefers-reduced-motion: reduce) { #landing .opt input, #landing .opt input::before { transition: none; } }
         #landing .shot { display: block; width: 100%; height: auto; margin: 32px 0 0; border-radius: 12px;
             border: 1px solid var(--line); box-shadow: var(--shadow); }
         #landing main { padding-bottom: 48px; }
@@ -159,7 +172,7 @@
                     <a class="btn desktop-dl" id="dl_windows" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-windows-x64.zip">Скачать для Windows<small>.zip, без установки</small></a>
                     <a class="btn desktop-dl" id="dl_linux" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-linux-x64.tar.gz">Скачать для Linux<small>.tar.gz, X11 и Wayland</small></a>
                 </div>
-                <p class="opt"><label><input type="checkbox" id="skip_landing" />Сразу открывать веб-версию</label></p>
+                <p class="opt"><label><input type="checkbox" role="switch" id="skip_landing" /><span>Сразу открывать веб-версию</span></label></p>
                 <p class="note mobile-only">На телефоне удобнее в горизонтальном положении; полностью — на компьютере
                     или планшете. Настольные версии для Windows и Linux — <a href="#download" id="to_download">ниже</a>.</p>
                 <picture>
