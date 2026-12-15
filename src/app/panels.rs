@@ -239,6 +239,14 @@ impl DgApp {
                     self.welcome = true;
                     ui.close();
                 }
+                // стартовая страница сайта: описание, скачивание настольной версии, вход в веб-версию;
+                // в настольной версии — она же в браузере (там и новые сборки)
+                if ui.button(crate::i18n::tr("О программе и скачивание…")).clicked() {
+                    let url = if cfg!(target_arch = "wasm32") { "./?home" } else { "https://misanaproger.github.io/Project-Draft/?home" };
+                    let open = if cfg!(target_arch = "wasm32") { egui::OpenUrl::same_tab(url) } else { egui::OpenUrl::new_tab(url) };
+                    ui.ctx().open_url(open);
+                    ui.close();
+                }
                 ui.separator();
                 ui.label(crate::i18n::tr("Эпюр: колесо — масштаб, перетаскивание фона — сдвиг, двойной щелчок — вписать."));
                 ui.label(crate::i18n::tr("3D: ЛКМ — вращение, ПКМ/Shift — сдвиг, колесо — масштаб."));

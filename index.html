@@ -50,6 +50,8 @@
     <link data-trunk rel="copy-file" href="llms.txt" />
     <link data-trunk rel="copy-file" href="skills/project-draft/SKILL.md" />
     <link rel="apple-touch-icon" href="logo-192.png" />
+    <link data-trunk rel="copy-file" href="docs/screenshots/overview.png" />
+    <link data-trunk rel="copy-file" href="docs/screenshots/sheet.png" />
 
     <style>
         html, body { overflow: hidden; margin: 0 !important; padding: 0 !important; height: 100%; width: 100%; }
@@ -62,10 +64,163 @@
             border: 3px solid #444; border-color: #444 transparent #444 transparent; animation: lds-dual-ring 1.2s linear infinite; }
         .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
         @keyframes lds-dual-ring { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        /* Стартовая страница: описание, скачивание, вход в веб-версию. Поверх приложения,
+           которое тем временем загружается; ссылки с #… открывают приложение сразу. */
+        #landing { position: fixed; inset: 0; z-index: 10; overflow-y: auto; background: #f6f6f2; color: #1d1f22;
+            font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Ubuntu, Roboto, sans-serif; }
+        #landing[hidden] { display: none; }
+        #landing .wrap { max-width: 1040px; margin: 0 auto; padding: 40px 24px 56px; }
+        #landing header { display: flex; align-items: center; gap: 20px; }
+        #landing header img { width: 72px; height: 72px; border-radius: 16px; }
+        #landing h1 { font-size: 34px; line-height: 1.15; margin: 0; letter-spacing: -0.01em; }
+        #landing .lead { font-size: 19px; color: #444a52; margin: 18px 0 26px; max-width: 760px; }
+        #landing .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+        #landing .btn { display: inline-flex; align-items: center; gap: 10px; padding: 12px 20px; border-radius: 10px;
+            border: 1px solid #c9ccd1; background: #fff; color: #1d1f22; font: inherit; font-weight: 600;
+            text-decoration: none; cursor: pointer; }
+        #landing .btn small { font-weight: 400; color: #6a7078; }
+        #landing .btn:hover { border-color: #8d939b; }
+        #landing .btn.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+        #landing .btn.primary:hover { background: #1a5fcc; }
+        #landing .btn.os { border-color: #1f6feb; }
+        #landing .hint { font-size: 14px; color: #6a7078; margin: 12px 0 0; }
+        #landing .shot { width: 100%; margin: 32px 0 8px; border-radius: 12px; border: 1px solid #dcdfe3;
+            box-shadow: 0 6px 24px rgba(0,0,0,.08); background: #fff; }
+        #landing h2 { font-size: 22px; margin: 36px 0 12px; }
+        #landing .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px 28px; }
+        #landing .grid div { padding: 14px 16px; border-radius: 10px; background: #fff; border: 1px solid #e3e5e8; }
+        #landing .grid b { display: block; margin-bottom: 2px; }
+        #landing .dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+        #landing .dl .card { padding: 18px; border-radius: 12px; background: #fff; border: 1px solid #e3e5e8; }
+        #landing .dl .card h3 { margin: 0 0 6px; font-size: 18px; }
+        #landing .dl .card p { margin: 0 0 12px; font-size: 14px; color: #555b63; }
+        #landing code { font-size: 13px; background: #eceef0; padding: 1px 5px; border-radius: 4px; }
+        #landing footer { margin-top: 40px; font-size: 14px; color: #6a7078; }
+        #landing a { color: #1f6feb; }
+        #landing label { font-size: 14px; color: #555b63; user-select: none; }
+        @media (prefers-color-scheme: dark) {
+            #landing { background: #1e2024; color: #e6e7e9; }
+            #landing .lead { color: #b8bcc2; }
+            #landing .btn, #landing .grid div, #landing .dl .card { background: #2a2d32; border-color: #3c4048; color: #e6e7e9; }
+            #landing .btn small, #landing .hint, #landing footer, #landing label, #landing .dl .card p { color: #9aa0a8; }
+            #landing .btn.primary { background: #2f7bf0; border-color: #2f7bf0; color: #fff; }
+            #landing code { background: #33363c; }
+            #landing a { color: #6aa6ff; }
+            #landing .shot { border-color: #3c4048; }
+        }
+        @media (max-width: 600px) { #landing h1 { font-size: 26px; } #landing .lead { font-size: 17px; } }
     </style>
 </head>
 <body>
     <canvas id="the_canvas_id"></canvas>
+    <section id="landing" hidden aria-label="Project Draft — описание и скачивание">
+        <div class="wrap">
+            <header>
+                <img src="logo-192.png" alt="" />
+                <div>
+                    <h1>Project Draft</h1>
+                    <div style="color:#6a7078">Начертательная геометрия: эпюр Монжа и 3D</div>
+                </div>
+            </header>
+            <p class="lead">Построения начертательной геометрии на комплексном чертеже и в 3D одновременно:
+                точки, прямые, плоскости, поверхности, их пересечения и развёртки, способы преобразования чертежа.
+                Решённые учебные примеры по шагам, задания с автопроверкой, лист с рамкой и основной надписью
+                по ЕСКД, экспорт в PDF, SVG и DXF. Бесплатно и без регистрации.</p>
+            <div class="actions">
+                <button class="btn primary" id="open_app" type="button">Открыть веб-версию <small style="color:#dce8ff">в браузере, без установки</small></button>
+                <a class="btn" id="dl_windows" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-windows-x64.zip">Скачать для Windows <small>.zip</small></a>
+                <a class="btn" id="dl_linux" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-linux-x64.tar.gz">Скачать для Linux <small>.tar.gz</small></a>
+            </div>
+            <p class="hint"><label><input type="checkbox" id="skip_landing" /> Сразу открывать веб-версию</label>
+                · эта страница снова — «Справка → О программе и скачивание»</p>
+
+            <img class="shot" src="overview.png" alt="Эпюр и 3D-вид: пересечение прямой с плоскостью" loading="lazy" />
+
+            <h2>Что умеет</h2>
+            <div class="grid">
+                <div><b>Эпюр и 3D вместе</b>Проекции на π₁, π₂, π₃ и наглядное изображение синхронны: сдвиньте точку — пересчитается всё построение.</div>
+                <div><b>Объекты</b>Точки, отрезки, прямые, плоскости (в том числе следами), кривые, поверхности вращения, линейчатые и кинематические, многогранники.</div>
+                <div><b>Задачи</b>Пересечения прямых, плоскостей и поверхностей способом посредников, сечения и их натуральная величина, развёртки, расстояния и углы.</div>
+                <div><b>Преобразование чертежа</b>Замена плоскостей проекций, вращение вокруг проецирующих осей и линий уровня, совмещение, плоскопараллельное перемещение.</div>
+                <div><b>Обучение</b>24 задания по темам курса с автопроверкой и подсказками, решённые примеры с пошаговыми пояснениями и озвучкой.</div>
+                <div><b>Оформление по ГОСТ</b>Лист А4–А2 с рамкой и основной надписью, линии по ГОСТ 2.303, шрифт ГОСТ 2.304 тип Б; экспорт в PDF, SVG, DXF и PNG.</div>
+            </div>
+
+            <h2 id="download">Скачать настольную версию</h2>
+            <div class="dl">
+                <div class="card" id="card_windows">
+                    <h3>Windows 10 и 11 (64 бит)</h3>
+                    <p>Один файл <code>ProjectDraft.exe</code> в архиве, установка не нужна. Если SmartScreen предупредит
+                        о неизвестном издателе — «Подробнее» → «Выполнить в любом случае».</p>
+                    <a class="btn" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-windows-x64.zip">Скачать .zip</a>
+                </div>
+                <div class="card" id="card_linux">
+                    <h3>Linux (x86-64)</h3>
+                    <p>Ubuntu 22.04 и новее, Debian 12, Fedora, Arch и др.; X11 и Wayland. Распакуйте и запустите
+                        <code>./project-draft</code> или установите в меню приложений: <code>sh install.sh</code>.</p>
+                    <a class="btn" href="https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-linux-x64.tar.gz">Скачать .tar.gz</a>
+                </div>
+            </div>
+            <p class="hint">Настольная версия работает без интернета; «Открыть» и «Сохранить» — через диалоги системы.
+                <span id="build_info"></span> Все сборки — на странице <a href="https://github.com/MisanaProger/Project-Draft/releases">выпусков</a>.</p>
+
+            <footer>
+                Исходный код — <a href="https://github.com/MisanaProger/Project-Draft">GitHub</a> (MIT).
+                Шрифт OpenGost Type B — SIL OFL 1.1.
+                Для ИИ-агентов: <a href="llms.txt">llms.txt</a>, <a href="SKILL.md">SKILL.md</a>.
+            </footer>
+        </div>
+    </section>
+    <script>
+        // Стартовая страница. Не показывается, если адрес открывает сцену (#…), если в адресе
+        // ?app (установленное приложение) или если выбрано «Сразу открывать веб-версию»;
+        // ?home показывает её всегда.
+        (function () {
+            var landing = document.getElementById("landing");
+            var q = location.search;
+            var stored = false;
+            try { stored = localStorage.getItem("pd-open-app") === "1"; } catch (e) {}
+            var force = /[?&]home\b/.test(q);
+            if (!force && (location.hash.length > 1 || /[?&]app\b/.test(q) || stored)) {
+                landing.remove();
+                return;
+            }
+            landing.hidden = false;
+            var skip = document.getElementById("skip_landing");
+            skip.checked = stored;
+            skip.addEventListener("change", function () {
+                try { localStorage.setItem("pd-open-app", skip.checked ? "1" : "0"); } catch (e) {}
+            });
+            function openApp() {
+                landing.hidden = true;
+                if (force) history.replaceState(null, "", location.pathname + location.hash);
+                var c = document.getElementById("the_canvas_id");
+                if (c) c.focus();
+            }
+            document.getElementById("open_app").addEventListener("click", openApp);
+            window.addEventListener("hashchange", function () { if (location.hash.length > 1) openApp(); });
+            // кнопка своей системы — выделена
+            var ua = navigator.userAgent;
+            var os = /Windows/i.test(ua) ? "windows" : (/Linux/i.test(ua) && !/Android/i.test(ua)) ? "linux" : null;
+            if (os) document.getElementById("dl_" + os).classList.add("os");
+            // дата и размер последней сборки (если GitHub доступен)
+            fetch("https://api.github.com/repos/MisanaProger/Project-Draft/releases/tags/desktop-latest")
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (rel) {
+                    if (!rel || !rel.assets) return;
+                    var d = new Date(rel.published_at || rel.created_at);
+                    var mb = function (n) { return (n / 1048576).toFixed(1).replace(".", ",") + " МБ"; };
+                    rel.assets.forEach(function (a) {
+                        var id = /windows/.test(a.name) ? "dl_windows" : /linux/.test(a.name) ? "dl_linux" : null;
+                        if (id) document.getElementById(id).querySelector("small").textContent = mb(a.size);
+                    });
+                    document.getElementById("build_info").textContent =
+                        "Последняя сборка — " + d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }) + ".";
+                })
+                .catch(function () {});
+        })();
+    </script>
     <!-- Текст для тех, кто читает страницу без JavaScript (поисковики, ИИ-агенты):
          приложение рисует интерфейс на холсте WebGL, поэтому в HTML его не видно. -->
     <main id="static_info" class="sr-only">

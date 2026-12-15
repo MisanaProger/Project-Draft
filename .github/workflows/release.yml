@@ -1,15 +1,23 @@
 name: Desktop builds
 
-# Настольные версии для Windows и Linux. При пуше тега v* (например, v0.2.0)
-# архивы прикладываются к выпуску (Releases); при ручном запуске — только к
-# запуску workflow (Actions → Desktop builds → Artifacts).
+# Настольные версии для Windows и Linux.
+# - пуш в main: архивы обновляются в выпуске desktop-latest — на них ведут
+#   постоянные ссылки «Скачать» на сайте (…/releases/download/desktop-latest/…);
+# - тег v* (например, v0.2.0): отдельный выпуск с архивами;
+# - pull request и ручной запуск: архивы — в Artifacts запуска.
 on:
   push:
+    branches: [main]
     tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -64,3 +72,31 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.archive }}
+
+  # последняя сборка из main — выпуск desktop-latest (тег переносится на новый коммит,
+  # архивы с теми же именами заменяются)
+  latest:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Move tag desktop-latest
+        run: |
+          git tag -f desktop-latest
+          git push -f origin desktop-latest
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-latest
+          name: Настольная версия (последняя сборка)
+          body: |
+            Последняя сборка из ветки main (${{ github.sha }}).
+            Windows: распакуйте project-draft-windows-x64.zip и запустите ProjectDraft.exe.
+            Linux: распакуйте project-draft-linux-x64.tar.gz, запустите ./project-draft или sh install.sh.
+            Веб-версия: https://misanaproger.github.io/Project-Draft/
+          make_latest: true
+          files: dist/*

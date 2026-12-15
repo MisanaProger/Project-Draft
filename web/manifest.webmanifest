@@ -3,7 +3,7 @@
   "short_name": "Project Draft",
   "description": "Эпюр Монжа и 3D: точки, прямые, плоскости, поверхности, пересечения, способы преобразования чертежа, задания с автопроверкой.",
   "lang": "ru",
-  "start_url": "./",
+  "start_url": "./?app",
   "scope": "./",
   "display": "standalone",
   "background_color": "#f6f6f2",

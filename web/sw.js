@@ -2,7 +2,7 @@
 // Страница — «сначала сеть» (чтобы получать обновления), остальное (wasm, js, шрифты,
 // значки) — из кэша с фоновым обновлением. Имена wasm/js у trunk содержат хэш, поэтому
 // старые версии вытесняются сами: кэш чистится при смене CACHE.
-const CACHE = "project-draft-v1";
+const CACHE = "project-draft-v2";
 
 self.addEventListener("install", () => self.skipWaiting());
 

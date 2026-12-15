@@ -803,9 +803,14 @@ trunk serve            # http://127.0.0.1:8080
 
 То же приложение работает и как обычная программа — без браузера и интернета.
 Готовые архивы собирает workflow `.github/workflows/release.yml` («Desktop builds»):
-при пуше тега `v*` (например, `git tag v0.2.0 && git push origin v0.2.0`) они
-прикладываются к выпуску на странице **Releases**, при ручном запуске
-(**Actions → Desktop builds → Run workflow**) — к запуску, в раздел **Artifacts**.
+
+* при каждом пуше в `main` — обновляет выпуск **desktop-latest**; на него ведут постоянные
+  ссылки «Скачать» на стартовой странице сайта:
+  `https://github.com/MisanaProger/Project-Draft/releases/download/desktop-latest/project-draft-windows-x64.zip`
+  и `…/project-draft-linux-x64.tar.gz`;
+* при пуше тега `v*` (например, `git tag v0.2.0 && git push origin v0.2.0`) — отдельный выпуск;
+* в pull request и при ручном запуске (**Actions → Desktop builds → Run workflow**) — архивы
+  в разделе **Artifacts** запуска.
 
 | Архив | Что внутри |
 |---|---|
@@ -856,7 +861,14 @@ cargo run -p pd_core --bin pd-check -- prompt cone-section -v 17 my.json  # во
 ## Публикация на GitHub Pages
 
 Workflow `.github/workflows/pages.yml` собирает проект через `trunk build --release`
-и публикует папку `dist` при пуше в `main`. В настройках репозитория выберите
+и публикует папку `dist` при пуше в `main`.
+
+Сайт открывается **стартовой страницей**: описание, кнопка «Открыть веб-версию» и ссылки на
+скачивание версий для Windows и Linux (приложение тем временем загружается в фоне). Ссылки
+с фрагментом (`#example=…`, `#draw=…`, `#task=…`) открывают приложение сразу; `?app` —
+тоже (так запускается установленное веб-приложение), `?home` — всегда показывает стартовую
+страницу («Справка → О программе и скачивание»). Галочка «Сразу открывать веб-версию»
+запоминается в браузере. В настройках репозитория выберите
 **Settings → Pages → Source: GitHub Actions**.
 
 Workflow `.github/workflows/ci.yml` на каждый pull request и пуш в другие ветки проверяет
