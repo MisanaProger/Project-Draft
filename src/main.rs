@@ -1,5 +1,9 @@
 //! Визуализатор начертательной геометрии.
-//! Сборка под веб: `trunk build --release` (см. README).
+//! Сборка под веб: `trunk build --release`; настольная версия (Windows, Linux):
+//! `cargo build --release` (см. README).
+
+// В Windows без окна консоли рядом с программой (в отладочной сборке консоль остаётся — для журнала).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod common;

@@ -779,7 +779,7 @@ x, y, z считаются смещениями от выбранной точк
 * Состояние приложения (сцена, настройки, свои задания) сохраняется автоматически каждые
   5 секунд и при закрытии; в браузере — в localStorage, поэтому случайно закрытая вкладка
   построение не теряет.
-* **«Файл → Сохранить сцену в файл…»** — JSON-файл сцены (в браузере — скачивание);
+* **«Файл → Сохранить сцену в файл…»** — JSON-файл сцены (в браузере — скачивание, в настольной версии — диалог «Сохранить»);
   **«Открыть сцену из файла…»** — загрузка такого файла. Текстом сцену по-прежнему можно
   скопировать и вставить в окне «Экспорт / импорт JSON…».
 
@@ -793,8 +793,41 @@ cargo install --locked trunk
 trunk serve            # http://127.0.0.1:8080
 ```
 
-Нативная версия (для отладки): `cargo run --release`. Тесты: `cargo test --workspace`.
+Тесты: `cargo test --workspace`.
 Проверки, как в CI: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`.
+
+### Настольная версия: Windows и Linux
+
+То же приложение работает и как обычная программа — без браузера и интернета.
+Готовые архивы собирает workflow `.github/workflows/release.yml` («Desktop builds»):
+при пуше тега `v*` (например, `git tag v0.2.0 && git push origin v0.2.0`) они
+прикладываются к выпуску на странице **Releases**, при ручном запуске
+(**Actions → Desktop builds → Run workflow**) — к запуску, в раздел **Artifacts**.
+
+| Архив | Что внутри |
+|---|---|
+| `project-draft-windows-x64.zip` | `ProjectDraft.exe` — один файл, установка не нужна; значок, без окна консоли |
+| `project-draft-linux-x64.tar.gz` | `project-draft`, ярлык `.desktop`, значок и `install.sh` (установка в `~/.local` с пунктом в меню приложений) |
+
+Отличия от веб-версии: «Открыть…» и «Сохранить…» (сцена, задания, PNG, SVG, PDF, DXF) —
+системные диалоги (в Linux — через xdg-desktop-portal), настройки и последняя сцена
+хранятся в `%APPDATA%\dg_visualizer` (Windows) или `~/.local/share/dg_visualizer` (Linux),
+озвучки нет (она использует синтез речи браузера). Первым аргументом командной строки
+можно передать файл сцены `.json` или фрагмент ссылки: `project-draft example=hw3`.
+
+Собрать самому:
+
+```sh
+cargo run --release                     # запустить на этой машине (Windows, Linux, macOS)
+cargo build --release                   # target/release/dg_visualizer(.exe)
+# Windows-версия из Linux: нужен MinGW (apt install gcc-mingw-w64-x86-64)
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+В Linux для сборки дополнительных пакетов не нужно; для запуска — OpenGL (Mesa) и libxkbcommon,
+они есть в любом настольном дистрибутиве. Файл `packaging/README.txt` кладётся в архивы
+как краткая инструкция для пользователя.
 
 ### Проверка решений без интерфейса: `pd-check`
 
@@ -824,8 +857,8 @@ Workflow `.github/workflows/pages.yml` собирает проект через 
 **Settings → Pages → Source: GitHub Actions**.
 
 Workflow `.github/workflows/ci.yml` на каждый pull request и пуш в другие ветки проверяет
-форматирование (`cargo fmt`), предупреждения clippy (в том числе для wasm) и запускает тесты,
-включая сравнение экспорта с эталонами.
+форматирование (`cargo fmt`), предупреждения clippy (в том числе для wasm и для Windows) и
+запускает тесты, включая сравнение экспорта с эталонами.
 
 ## Структура
 
@@ -833,6 +866,8 @@ Workflow `.github/workflows/ci.yml` на каждый pull request и пуш в 
 llms.txt                    описание для ИИ-агентов (копируется на сайт)
 web/piper.js, piper-worker.js  нейросетевой голос озвучки (Piper в браузере)
 skills/project-draft/SKILL.md  навык для ИИ-агентов (на сайте — SKILL.md)
+build.rs                    значок и сведения о программе для .exe (Windows)
+packaging/                  README для архивов; linux/ — ярлык .desktop, значок, install.sh
 src/
   main.rs     точка входа (web и native)
   app.rs      приложение: состояние, главный цикл, файлы
